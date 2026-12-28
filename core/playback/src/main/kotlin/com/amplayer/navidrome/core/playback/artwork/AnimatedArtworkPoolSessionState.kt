@@ -1,16 +1,67 @@
 package com.amplayer.navidrome.core.playback.artwork
 
+/**
+ * Immutable live state exposed by [AnimatedArtworkVideoPool] to UI hosts.
+ * [firstFrameRendered] transitions to `true` STRICTLY inside `Player.Listener.onRenderedFirstFrame()`
+ * (never on `Player.STATE_READY`) so static-to-dynamic handoff never flashes black or blank frames.
+ */
+data class AnimatedArtworkDecoderState(
+    val owner: AnimatedArtworkOwner = AnimatedArtworkOwner.NONE,
+    val requestKey: String? = null,
+    val requestGeneration: Long = 0L,
+    val firstFrameRendered: Boolean = false,
+    val isDecoding: Boolean = false,
+    val hasAttachedSurface: Boolean = false,
+    val videoAspectRatio: Float? = null,
+    val hasError: Boolean = false,
+    val errorCode: String? = null,
+) {
+    val activeDecoderCount: Int
+        get() = if (isDecoding && hasAttachedSurface && !hasError) 1 else 0
+}
+
+/** Full acquire parameters retained when Album Detail defers behind active Now Playing. */
+internal data class AnimatedArtworkAcquireRequest(
+    val owner: AnimatedArtworkOwner,
+    val requestKey: String,
+    val generation: Long,
+    val mediaUrl: String,
+    val headers: Map<String, String>,
+    val allowDiskCacheWrite: Boolean,
+    val cacheOnly: Boolean,
+    val mimeType: String?,
+)
+
 /** Queued Album Detail acquire deferred while Now Playing still owns the sole decoder. */
 data class PendingAnimatedArtworkAcquire(
     val owner: AnimatedArtworkOwner,
     val requestKey: String,
     val mediaUrl: String,
     val generation: Long,
+    val cacheOnly: Boolean = false,
 )
+
+/** Acquire dispatch path chosen from pure session state and ExoPlayer idle status. */
+enum class AnimatedArtworkAcquireMode {
+    IGNORE,
+    DEFER_ALBUM_UNDER_PLAYER,
+    RESUME_SAME_OWNER_MEDIA,
+    HOT_SWAP_PREPARED_MEDIA,
+    COLD_PREPARE,
+}
+
+/** Release dispatch path chosen from pure session state, pending handback, and surface validity. */
+enum class AnimatedArtworkReleaseMode {
+    IGNORE_INACTIVE,
+    WARM_HANDBACK,
+    WARM_PAUSE,
+    FULL_STOP,
+}
 
 /**
  * Pure session state tracking decoder ownership, desired playback intent, per-owner surface
- * availability, and deterministic PLAYER -> ALBUM handback across overlay cycles.
+ * availability, warm prepared media for same-URL cross-owner hot-swap, and deterministic
+ * PLAYER -> ALBUM handback across overlay cycles.
  */
 data class AnimatedArtworkPoolSessionState(
     val activeOwner: AnimatedArtworkOwner = AnimatedArtworkOwner.NONE,
@@ -26,6 +77,8 @@ data class AnimatedArtworkPoolSessionState(
     val albumSurfaceValid: Boolean = false,
     val playerSurfaceValid: Boolean = false,
     val pendingAlbumAcquire: PendingAnimatedArtworkAcquire? = null,
+    val preparedMediaUrl: String? = null,
+    val preparedCacheOnly: Boolean = false,
 ) {
     val activeDecoderCount: Int
         get() = if (isDecoding && hasValidSurface && boundSurfaceOwner == activeOwner && !hasError) 1 else 0
@@ -52,17 +105,70 @@ data class AnimatedArtworkPoolSessionState(
         requestKey: String,
         mediaUrl: String,
         generation: Long,
+        cacheOnly: Boolean = this.preparedCacheOnly,
     ): Boolean = activeOwner == owner &&
         this.requestKey == requestKey &&
         this.mediaUrl == mediaUrl &&
         this.generation == generation &&
-        !hasError
+        preparedMediaUrl == mediaUrl &&
+        !hasError &&
+        (!cacheOnly || preparedCacheOnly == cacheOnly)
+
+    /**
+     * Returns true when the currently prepared media source can transfer to another owner/surface
+     * without tearing down and rebuilding the decoder.
+     */
+    fun canHotSwapPreparedMedia(mediaUrl: String, cacheOnly: Boolean = false): Boolean =
+        preparedMediaUrl == mediaUrl &&
+            !hasError &&
+            (!cacheOnly || preparedCacheOnly == cacheOnly)
+
+    fun decideAcquireMode(
+        owner: AnimatedArtworkOwner,
+        requestKey: String,
+        mediaUrl: String,
+        generation: Long,
+        cacheOnly: Boolean,
+        playerNotIdle: Boolean,
+    ): AnimatedArtworkAcquireMode = when {
+        owner == AnimatedArtworkOwner.NONE -> AnimatedArtworkAcquireMode.IGNORE
+        owner == AnimatedArtworkOwner.ALBUM && activeOwner == AnimatedArtworkOwner.PLAYER ->
+            AnimatedArtworkAcquireMode.DEFER_ALBUM_UNDER_PLAYER
+        isSamePreparedMedia(owner, requestKey, mediaUrl, generation, cacheOnly) ->
+            AnimatedArtworkAcquireMode.RESUME_SAME_OWNER_MEDIA
+        playerNotIdle && canHotSwapPreparedMedia(mediaUrl, cacheOnly) ->
+            AnimatedArtworkAcquireMode.HOT_SWAP_PREPARED_MEDIA
+        else -> AnimatedArtworkAcquireMode.COLD_PREPARE
+    }
+
+    fun decideReleaseMode(
+        owner: AnimatedArtworkOwner,
+        playerNotIdle: Boolean,
+        hasPendingAlbumHandback: Boolean,
+        pendingMediaUrl: String?,
+        pendingCacheOnly: Boolean,
+        albumSurfaceValidNow: Boolean,
+    ): AnimatedArtworkReleaseMode {
+        if (activeOwner != owner) return AnimatedArtworkReleaseMode.IGNORE_INACTIVE
+        if (owner == AnimatedArtworkOwner.PLAYER && playerNotIdle) {
+            if (hasPendingAlbumHandback && pendingMediaUrl != null &&
+                canHotSwapPreparedMedia(pendingMediaUrl, pendingCacheOnly)
+            ) {
+                return AnimatedArtworkReleaseMode.WARM_HANDBACK
+            }
+            if (!hasPendingAlbumHandback && albumSurfaceValidNow && preparedMediaUrl != null && !hasError) {
+                return AnimatedArtworkReleaseMode.WARM_PAUSE
+            }
+        }
+        return AnimatedArtworkReleaseMode.FULL_STOP
+    }
 
     fun onAcquire(
         owner: AnimatedArtworkOwner,
         requestKey: String,
         mediaUrl: String,
         generation: Long,
+        cacheOnly: Boolean = false,
     ): AnimatedArtworkPoolSessionState {
         if (owner == AnimatedArtworkOwner.NONE) return this
         if (owner == AnimatedArtworkOwner.ALBUM && activeOwner == AnimatedArtworkOwner.PLAYER) {
@@ -72,13 +178,14 @@ data class AnimatedArtworkPoolSessionState(
                     requestKey = requestKey,
                     mediaUrl = mediaUrl,
                     generation = generation,
+                    cacheOnly = cacheOnly,
                 ),
             )
         }
         val ownerSurfaceValid = hasValidSurfaceFor(owner)
         val effectiveBoundOwner = if (ownerSurfaceValid) owner else AnimatedArtworkOwner.NONE
         val clearedPending = if (owner == AnimatedArtworkOwner.ALBUM) null else pendingAlbumAcquire
-        if (isSamePreparedMedia(owner, requestKey, mediaUrl, generation)) {
+        if (isSamePreparedMedia(owner, requestKey, mediaUrl, generation, cacheOnly)) {
             return copy(
                 desiredPlayingOwner = owner,
                 boundSurfaceOwner = effectiveBoundOwner,
@@ -98,6 +205,38 @@ data class AnimatedArtworkPoolSessionState(
             isDecoding = false,
             hasError = false,
             pendingAlbumAcquire = clearedPending,
+            preparedMediaUrl = mediaUrl,
+            preparedCacheOnly = cacheOnly,
+        )
+    }
+
+    /**
+     * Transfers ownership to [owner] while retaining the warm [preparedMediaUrl], resetting only
+     * [hasRenderedFrameForMedia] so the destination surface emits its own first-frame callback.
+     */
+    fun onHotSwapOwner(
+        owner: AnimatedArtworkOwner,
+        requestKey: String,
+        mediaUrl: String,
+        generation: Long,
+    ): AnimatedArtworkPoolSessionState {
+        if (owner == AnimatedArtworkOwner.NONE) return this
+        val ownerSurfaceValid = hasValidSurfaceFor(owner)
+        val effectiveBoundOwner = if (ownerSurfaceValid) owner else AnimatedArtworkOwner.NONE
+        val clearedPending = if (owner == AnimatedArtworkOwner.ALBUM) null else pendingAlbumAcquire
+        return copy(
+            activeOwner = owner,
+            desiredPlayingOwner = owner,
+            requestKey = requestKey,
+            mediaUrl = mediaUrl,
+            generation = generation,
+            boundSurfaceOwner = effectiveBoundOwner,
+            hasValidSurface = ownerSurfaceValid,
+            hasRenderedFrameForMedia = false,
+            isDecoding = false,
+            hasError = false,
+            pendingAlbumAcquire = clearedPending,
+            preparedMediaUrl = preparedMediaUrl ?: mediaUrl,
         )
     }
 
@@ -115,8 +254,8 @@ data class AnimatedArtworkPoolSessionState(
         if (owner == AnimatedArtworkOwner.NONE) return this
         val nextAlbumValid = if (owner == AnimatedArtworkOwner.ALBUM) valid else albumSurfaceValid
         val nextPlayerValid = if (owner == AnimatedArtworkOwner.PLAYER) valid else playerSurfaceValid
-        if (owner == AnimatedArtworkOwner.ALBUM && activeOwner == AnimatedArtworkOwner.PLAYER) {
-            return copy(albumSurfaceValid = nextAlbumValid)
+        if (activeOwner != AnimatedArtworkOwner.NONE && activeOwner != owner) {
+            return copy(albumSurfaceValid = nextAlbumValid, playerSurfaceValid = nextPlayerValid)
         }
         return copy(
             boundSurfaceOwner = if (valid) owner else AnimatedArtworkOwner.NONE,
@@ -152,9 +291,27 @@ data class AnimatedArtworkPoolSessionState(
             isDecoding = isPlaying && hasValidSurface && boundSurfaceOwner == activeOwner && !hasError,
         )
 
+    fun onError(): AnimatedArtworkPoolSessionState = copy(
+        desiredPlayingOwner = AnimatedArtworkOwner.NONE,
+        hasRenderedFrameForMedia = false,
+        isDecoding = false,
+        hasError = true,
+        preparedMediaUrl = null,
+        preparedCacheOnly = false,
+    )
+
+    fun clearPreparedMedia(): AnimatedArtworkPoolSessionState = copy(
+        preparedMediaUrl = null,
+        preparedCacheOnly = false,
+    )
+
+    fun onWarmReleaseExpired(): AnimatedArtworkPoolSessionState =
+        if (activeOwner != AnimatedArtworkOwner.NONE) this else clearPreparedMedia()
+
     fun onRelease(
         owner: AnimatedArtworkOwner,
         clearStoredSurface: Boolean = false,
+        keepPreparedWarm: Boolean = false,
     ): AnimatedArtworkPoolSessionState {
         val nextAlbumValid = if (clearStoredSurface && owner == AnimatedArtworkOwner.ALBUM) false else albumSurfaceValid
         val nextPlayerValid = if (clearStoredSurface && owner == AnimatedArtworkOwner.PLAYER) false else playerSurfaceValid
@@ -175,14 +332,19 @@ data class AnimatedArtworkPoolSessionState(
             )
         }
         if (clearedSurface.activeOwner != owner) return clearedSurface
+        val preservePrepared = keepPreparedWarm && !hasError && preparedMediaUrl != null
         return clearedSurface.copy(
             activeOwner = AnimatedArtworkOwner.NONE,
             desiredPlayingOwner = AnimatedArtworkOwner.NONE,
             requestKey = null,
             mediaUrl = null,
+            boundSurfaceOwner = AnimatedArtworkOwner.NONE,
+            hasValidSurface = false,
             hasRenderedFrameForMedia = false,
             isDecoding = false,
             hasError = false,
+            preparedMediaUrl = if (preservePrepared) preparedMediaUrl else null,
+            preparedCacheOnly = if (preservePrepared) preparedCacheOnly else false,
         )
     }
 }

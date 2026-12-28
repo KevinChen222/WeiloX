@@ -74,6 +74,7 @@ import com.amplayer.navidrome.core.lyrics.ui.PositionProvider
 import com.amplayer.navidrome.core.lyrics.ui.appleMusicLyricsControlsFadeSpring
 import com.amplayer.navidrome.core.lyrics.ui.rememberLyricsControlsAutoHideState
 import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerContentRevealProvider
+import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerDynamicMorphBackdropAlphaProvider
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackUiState
@@ -163,6 +164,7 @@ fun NowPlayingFullScreen(
     val contextMenu = LocalAmContextMenuState.current
     val toastController = LocalWeiloToastController.current
     val revealProvider = LocalMiniPlayerContentRevealProvider.current
+    val dynamicMorphBackdropAlphaProvider = LocalMiniPlayerDynamicMorphBackdropAlphaProvider.current
     val volumeController = rememberSystemVolumeController()
     val highRefreshBurstController = rememberHighRefreshBurstController()
     var isLyricsHighRefreshBurstActive by remember { mutableStateOf(false) }
@@ -540,31 +542,22 @@ fun NowPlayingFullScreen(
         ProvideWeiloMochiBackdrop(nowPlayingMenuBackdrop) {
             Box(modifier = modifier.fillMaxSize().onGloballyPositioned { fullScreenRootCoords = it }.testTag("now_playing_console")) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .liquidGlassSource(
-                            backdrop = nowPlayingMenuBackdrop,
-                            enabled = isMenuBackdropActive,
-                            freezeRecording = { shouldFreezeMenuBackdrop },
-                        ),
+                    modifier = Modifier.fillMaxSize().liquidGlassSource(
+                        backdrop = nowPlayingMenuBackdrop, enabled = isMenuBackdropActive,
+                        freezeRecording = { shouldFreezeMenuBackdrop },
+                    ),
                 ) {
-                    NowPlayingBackdropLayer(
-                        ambient = ambient,
-                        coverArtId = currentSong?.coverArtId ?: "default",
-                        isPlaying = playbackState.isPlaying,
-                        isExpanded = isExpanded && isMorphSettled,
-                        isDarkTheme = colors.isDark,
-                        isOledMode = colors.isOled,
-                        isWideLayout = isWideLayout,
-                        detailProgressProvider = { detailProgress.value },
-                        isPausedByModal = isLyricsAutoHideBlocked || isAnchoredOverlayMounted,
-                        cacheFramesAcrossHighRefresh = isLyricsHighRefreshBurstActive,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .liquidGlassSource(
+                    Box(Modifier.fillMaxSize().graphicsLayer { alpha = dynamicMorphBackdropAlphaProvider().coerceIn(0f, 1f) }) {
+                        NowPlayingBackdropLayer(
+                            ambient = ambient, coverArtId = currentSong?.coverArtId ?: "default",
+                            isPlaying = playbackState.isPlaying, isExpanded = isExpanded && isMorphSettled,
+                            isDarkTheme = colors.isDark, isOledMode = colors.isOled, isWideLayout = isWideLayout,
+                            detailProgressProvider = { detailProgress.value },
+                            isPausedByModal = isLyricsAutoHideBlocked || isAnchoredOverlayMounted,
+                            cacheFramesAcrossHighRefresh = isLyricsHighRefreshBurstActive,
+                            modifier = Modifier.fillMaxSize().liquidGlassSource(
                                 backdrop = activeNowPlayingBackdrop, enabled = isInternalBackdropNeeded,
-                                invalidationEpoch = lyricsBackdropInvalidationEpoch,
-                                syncStandaloneConsumers = true,
+                                invalidationEpoch = lyricsBackdropInvalidationEpoch, syncStandaloneConsumers = true,
                                 freezeRecording = {
                                     shouldFreezeLyricsBackdropRecording(
                                         isPortraitLyricsFocusFrozen, allowLyricsBackdropThrottleStatic,
@@ -572,13 +565,13 @@ fun NowPlayingFullScreen(
                                         System.nanoTime() - lyricsBackdropEpochTracker.epochNanos,
                                     )
                                 },
-                            )
-                            .testTag("fluid_artwork_background"),
-                    )
-                    NowPlayingAnimatedArtworkBackdropLayer(
-                        animatedArtwork, isWideLayout, playbackState.isPlaying, isPortraitSubViewActive,
-                        { detailProgress.value }, { compactHeaderArtRect != null }, Modifier.fillMaxSize(),
-                    )
+                            ).testTag("fluid_artwork_background"),
+                        )
+                        NowPlayingAnimatedArtworkBackdropLayer(
+                            animatedArtwork, isWideLayout, playbackState.isPlaying, isPortraitSubViewActive,
+                            { detailProgress.value }, { compactHeaderArtRect != null }, Modifier.fillMaxSize(), isMorphSettled,
+                        )
+                    }
                     // Z3 behind Column(.statusBarsPadding()) so drag handle, controls, compact
                     // header text, lyrics/queue, scrubber, transport, volume, and dock stay in front.
                     NowPlayingAnimatedSubViewMorphOverlay(

@@ -1,0 +1,341 @@
+package com.amplayer.navidrome.core.miniplayer
+
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.util.lerp
+import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
+
+/**
+ * Single-frame 120Hz geometry and zero-gap alpha state for the double-layer nested dynamic
+ * tall-card MiniPlayer <-> Now Playing morph.
+ */
+@Immutable
+data class MiniPlayerDynamicMorphFrame(
+    /** Inner rounded tall-card clip rect growing from resting `miniArtworkRect` -> `fullRect`. */
+    val innerCardRect: Rect,
+    /** Hardware corner radius (px) for [innerCardRect], settling smoothly to `0f` at `p == 1f`. */
+    val cardCornerPx: Float,
+    /** Uniform top-center content scale (`max(w/fullW, h/fullH)`) covering [innerCardRect]. */
+    val contentScale: Float,
+    /** Horizontal translation (px) aligning the top-center pivot to `innerCardRect.center.x`. */
+    val contentTranslationX: Float,
+    /** Vertical translation (px) aligning the top edge (`y = 0`) to `innerCardRect.top`. */
+    val contentTranslationY: Float,
+    /** Outer frosted glass capsule, shadow, and highlight multiplier (`1f -> 0f` on expand). */
+    val outerVesselAlpha: Float,
+    /** Brief `1:1` launch/landing thumbnail crossfade alpha painted over the opaque tall card. */
+    val launchThumbCrossfadeAlpha: Float,
+    /** Layer 2.5 tall-card opacity (`1f` through `p = 0.92f`, handing off `1f -> 0f` by `0.996f`). */
+    val tallCardLayerAlpha: Float,
+    /** Layer 3 settled backdrop opacity (`0f -> 1f` over `p in [0.84f, 0.985f]`). */
+    val settledBackdropAlpha: Float,
+    /** Whether [innerCardRect] + [cardCornerPx] hardware clip should be active on this frame. */
+    val clipCard: Boolean,
+)
+
+/**
+ * Pure-Kotlin 120Hz single-source `sheetState.progress` (`p in 0f..1f`) math for iOS-style
+ * double-layer nested dynamic tall-card MiniPlayer <-> Now Playing morphing.
+ *
+ * Invariants:
+ * 1. **0px anchor parity**: At `p = 0f`, `innerCardRect == miniArtworkRect` and
+ *    `cardCornerPx == 6.5dp`; at `p = 1f`, `innerCardRect == fullContainerRect`,
+ *    `cardCornerPx == 0f`, `contentScale == 1f`, and `contentTranslation == (0, 0)`.
+ * 2. **Strict C0/C1 continuity & zero reverse-drag geometry jump**: `innerCardRect`,
+ *    `cardCornerPx`, `contentScale`, `tallCardLayerAlpha`, and `settledBackdropAlpha` are pure
+ *    C1-smooth functions of `p`, invariant to direction flips during mid-flight drag reversals.
+ * 3. **Zero opacity vacuum**: Layer 2.5 stays `1f` opaque through `p = 0.92f` while Layer 3's
+ *    settled backdrop ramps `0f -> 1f` across `[0.84f, 0.985f]` before Layer 2.5 hands off
+ *    `1f -> 0f` across `[0.92f, 0.996f]`.
+ */
+@Immutable
+object MiniPlayerDynamicMorphMath {
+    const val INNER_LEFT_END_PROGRESS: Float = 0.72f
+    const val INNER_BOTTOM_END_PROGRESS: Float = 0.68f
+    const val INNER_RIGHT_C1: Float = 0.28f
+    const val INNER_RIGHT_C2: Float = 0.98f
+    const val INNER_TOP_C1: Float = 0.22f
+    const val INNER_TOP_C2: Float = 0.96f
+
+    const val PEAK_FLIGHT_CORNER_DP: Float = 32f
+    const val CORNER_PEAK_PROGRESS: Float = 0.45f
+    const val CORNER_FLUSH_START_PROGRESS: Float = 0.96f
+
+    const val OUTER_VESSEL_EXPAND_START: Float = 0.08f
+    const val OUTER_VESSEL_EXPAND_END: Float = 0.36f
+    const val OUTER_VESSEL_COLLAPSE_HIGH: Float = 0.38f
+    const val OUTER_VESSEL_COLLAPSE_LOW: Float = 0.06f
+
+    const val LAUNCH_THUMB_EXPAND_END: Float = 0.20f
+    const val LAUNCH_THUMB_COLLAPSE_HIGH: Float = 0.22f
+    const val LAUNCH_THUMB_COLLAPSE_LOW: Float = 0.02f
+
+    const val SETTLED_BACKDROP_FADE_START: Float = 0.84f
+    const val SETTLED_BACKDROP_FADE_END: Float = 0.985f
+    const val TALL_CARD_HANDOFF_START: Float = 0.92f
+    const val TALL_CARD_HANDOFF_END: Float = MiniPlayerMorphEngine.SETTLED_HANDOFF_PROGRESS
+
+    fun computeFrame(
+        rawProgress: Float,
+        direction: MiniPlayerMorphDirection,
+        miniArtworkRect: Rect,
+        fullContainerRect: Rect,
+        screenCornerRadiusPx: Float,
+        densityPxPerDp: Float,
+        isDragging: Boolean = false,
+        expandedHandoffLatched: Boolean = false,
+    ): MiniPlayerDynamicMorphFrame {
+        if (expandedHandoffLatched && !isDragging) {
+            return MiniPlayerDynamicMorphFrame(
+                innerCardRect = fullContainerRect,
+                cardCornerPx = 0f,
+                contentScale = 1f,
+                contentTranslationX = 0f,
+                contentTranslationY = 0f,
+                outerVesselAlpha = 0f,
+                launchThumbCrossfadeAlpha = 0f,
+                tallCardLayerAlpha = 0f,
+                settledBackdropAlpha = 1f,
+                clipCard = false,
+            )
+        }
+
+        val dp = if (densityPxPerDp.isFinite()) densityPxPerDp.coerceAtLeast(1f) else 1f
+        val overshoot = AmJellyPhysics.decomposeOvershoot(rawProgress)
+        val p = overshoot.clamped
+        val upperBreach = overshoot.upperBreach
+        val lowerBreach = overshoot.lowerBreach
+
+        val coverDipYPx = if (direction == MiniPlayerMorphDirection.COLLAPSING && lowerBreach > 0f) {
+            val rawBottomDipPx = lowerBreach * 84f * dp
+            val maxBottomDipPx = MiniPlayerMorphEngine.MAX_COLLAPSE_CUSHION_BOTTOM_DIP_DP * dp
+            val cushionScale = if (rawBottomDipPx > maxBottomDipPx && rawBottomDipPx > 0f) {
+                maxBottomDipPx / rawBottomDipPx
+            } else {
+                1f
+            }
+            lowerBreach * 80f * dp * cushionScale
+        } else {
+            0f
+        }
+
+        val xLeftT = AmJellyPhysics.smoothstep((p / INNER_LEFT_END_PROGRESS).coerceIn(0f, 1f))
+        val xRightT = AmJellyPhysics.cubicBezier1D(p, INNER_RIGHT_C1, INNER_RIGHT_C2)
+        val topT = AmJellyPhysics.cubicBezier1D(p, INNER_TOP_C1, INNER_TOP_C2)
+        val bottomT = AmJellyPhysics.easeOutQuad((p / INNER_BOTTOM_END_PROGRESS).coerceIn(0f, 1f))
+
+        val left = lerp(miniArtworkRect.left, fullContainerRect.left, xLeftT)
+        val right = lerp(miniArtworkRect.right, fullContainerRect.right, xRightT).coerceAtLeast(left + 1f)
+        val top = lerp(miniArtworkRect.top, fullContainerRect.top, topT) + coverDipYPx
+        val bottom = (lerp(miniArtworkRect.bottom, fullContainerRect.bottom, bottomT) + coverDipYPx)
+            .coerceAtLeast(top + 1f)
+        val innerCardRect = Rect(left = left, top = top, right = right, bottom = bottom)
+
+        val cardCornerPx = computeCardCornerPx(
+            progress = p,
+            innerCardRect = innerCardRect,
+            screenCornerRadiusPx = screenCornerRadiusPx,
+            densityPxPerDp = dp,
+            upperBreach = upperBreach,
+            isDragging = isDragging,
+        )
+
+        val fullW = if (fullContainerRect.width.isFinite()) fullContainerRect.width.coerceAtLeast(1f) else 1f
+        val fullH = if (fullContainerRect.height.isFinite()) fullContainerRect.height.coerceAtLeast(1f) else 1f
+        val contentScale = maxOf(innerCardRect.width / fullW, innerCardRect.height / fullH)
+            .coerceIn(0.01f, 4f)
+        val contentTranslationX = innerCardRect.center.x - fullContainerRect.center.x
+        val contentTranslationY = innerCardRect.top - fullContainerRect.top
+
+        val outerVesselAlpha = computeOuterVesselAlpha(progress = p, direction = direction)
+        val launchThumbCrossfadeAlpha = computeLaunchThumbCrossfadeAlpha(progress = p, direction = direction)
+        val tallCardLayerAlpha = computeTallCardLayerAlpha(progress = p)
+        val settledBackdropAlpha = computeSettledBackdropAlpha(progress = p)
+        val clipCard = p < MiniPlayerMorphEngine.SETTLED_HANDOFF_PROGRESS ||
+            upperBreach > 0.0005f ||
+            lowerBreach > 0.0005f
+
+        return MiniPlayerDynamicMorphFrame(
+            innerCardRect = innerCardRect,
+            cardCornerPx = cardCornerPx,
+            contentScale = contentScale,
+            contentTranslationX = contentTranslationX,
+            contentTranslationY = contentTranslationY,
+            outerVesselAlpha = outerVesselAlpha,
+            launchThumbCrossfadeAlpha = launchThumbCrossfadeAlpha,
+            tallCardLayerAlpha = tallCardLayerAlpha,
+            settledBackdropAlpha = settledBackdropAlpha,
+            clipCard = clipCard,
+        )
+    }
+
+    /**
+     * C1-continuous corner radius progression: `6.5dp` resting mini thumb -> mid-flight
+     * `max(32dp, screenCornerRadiusPx)` at `p = 0.45f` -> `screenCornerRadiusPx` at `p = 0.96f`
+     * -> flush `0f` at settled `p == 1f`.
+     */
+    fun computeCardCornerPx(
+        progress: Float,
+        innerCardRect: Rect,
+        screenCornerRadiusPx: Float,
+        densityPxPerDp: Float,
+        upperBreach: Float = 0f,
+        isDragging: Boolean = false,
+    ): Float {
+        val p = sanitizeUnit(progress)
+        val dp = if (densityPxPerDp.isFinite()) densityPxPerDp.coerceAtLeast(1f) else 1f
+        val miniCornerPx = MiniPlayerMorphEngine.MINI_ARTWORK_CORNER_DP * dp
+        val safeScreenCornerPx = if (screenCornerRadiusPx.isFinite()) screenCornerRadiusPx.coerceAtLeast(0f) else 0f
+        val peakCornerPx = maxOf(PEAK_FLIGHT_CORNER_DP * dp, safeScreenCornerPx)
+
+        val rawCorner = when {
+            p >= 1f && !isDragging && upperBreach <= 0.0005f -> 0f
+            p <= CORNER_PEAK_PROGRESS -> {
+                val t = AmJellyPhysics.smoothstep((p / CORNER_PEAK_PROGRESS).coerceIn(0f, 1f))
+                lerp(miniCornerPx, peakCornerPx, t)
+            }
+            p <= CORNER_FLUSH_START_PROGRESS -> {
+                val span = (CORNER_FLUSH_START_PROGRESS - CORNER_PEAK_PROGRESS).coerceAtLeast(1e-4f)
+                val t = AmJellyPhysics.smoothstep(((p - CORNER_PEAK_PROGRESS) / span).coerceIn(0f, 1f))
+                lerp(peakCornerPx, safeScreenCornerPx, t)
+            }
+            else -> {
+                val span = (1f - CORNER_FLUSH_START_PROGRESS).coerceAtLeast(1e-4f)
+                val t = AmJellyPhysics.smoothstep(((p - CORNER_FLUSH_START_PROGRESS) / span).coerceIn(0f, 1f))
+                lerp(safeScreenCornerPx, 0f, t)
+            }
+        }
+        val maxLegalCorner = (minOf(innerCardRect.width, innerCardRect.height) * 0.5f).coerceAtLeast(0f)
+        return rawCorner.coerceIn(0f, maxLegalCorner)
+    }
+
+    /**
+     * Outer frosted glass capsule opacity multiplier:
+     * - Expand: recedes smoothly `1f -> 0f` over `p in [0.08f, 0.36f]`.
+     * - Collapse: returns smoothly `0f -> 1f` over `p in [0.38f, 0.06f]`.
+     */
+    fun computeOuterVesselAlpha(
+        progress: Float,
+        direction: MiniPlayerMorphDirection,
+    ): Float {
+        val p = sanitizeUnit(progress)
+        return if (direction == MiniPlayerMorphDirection.EXPANDING) {
+            val span = (OUTER_VESSEL_EXPAND_END - OUTER_VESSEL_EXPAND_START).coerceAtLeast(1e-4f)
+            (1f - AmJellyPhysics.smoothstep(((p - OUTER_VESSEL_EXPAND_START) / span).coerceIn(0f, 1f)))
+                .coerceIn(0f, 1f)
+        } else {
+            val span = (OUTER_VESSEL_COLLAPSE_HIGH - OUTER_VESSEL_COLLAPSE_LOW).coerceAtLeast(1e-4f)
+            (1f - AmJellyPhysics.smoothstep(((p - OUTER_VESSEL_COLLAPSE_LOW) / span).coerceIn(0f, 1f)))
+                .coerceIn(0f, 1f)
+        }
+    }
+
+    /**
+     * Brief `1:1` launch/landing thumbnail crossfade alpha painted over the opaque inner tall card:
+     * - Expand: dissolves smoothly `1f -> 0f` over `p in [0.00f, 0.20f]`.
+     * - Collapse: returns smoothly `0f -> 1f` over `p in [0.22f, 0.02f]`.
+     */
+    fun computeLaunchThumbCrossfadeAlpha(
+        progress: Float,
+        direction: MiniPlayerMorphDirection,
+    ): Float {
+        val p = sanitizeUnit(progress)
+        return if (direction == MiniPlayerMorphDirection.EXPANDING) {
+            (1f - AmJellyPhysics.smoothstep((p / LAUNCH_THUMB_EXPAND_END).coerceIn(0f, 1f)))
+                .coerceIn(0f, 1f)
+        } else {
+            val span = (LAUNCH_THUMB_COLLAPSE_HIGH - LAUNCH_THUMB_COLLAPSE_LOW).coerceAtLeast(1e-4f)
+            (1f - AmJellyPhysics.smoothstep(((p - LAUNCH_THUMB_COLLAPSE_LOW) / span).coerceIn(0f, 1f)))
+                .coerceIn(0f, 1f)
+        }
+    }
+
+    /**
+     * Layer 3 settled `NowPlayingFullScreen` backdrop opacity (`0f -> 1f` over `p in [0.84f, 0.985f]`).
+     */
+    fun computeSettledBackdropAlpha(progress: Float): Float {
+        val p = sanitizeUnit(progress)
+        val span = (SETTLED_BACKDROP_FADE_END - SETTLED_BACKDROP_FADE_START).coerceAtLeast(1e-4f)
+        return AmJellyPhysics.smoothstep(((p - SETTLED_BACKDROP_FADE_START) / span).coerceIn(0f, 1f))
+            .coerceIn(0f, 1f)
+    }
+
+    /**
+     * Layer 2.5 tall-card opacity: stays `1f` opaque through `p = 0.92f` then hands off `1f -> 0f`
+     * over `p in [0.92f, 0.996f]` onto the hot-swapped live `TextureView`.
+     */
+    fun computeTallCardLayerAlpha(progress: Float): Float {
+        val p = sanitizeUnit(progress)
+        val span = (TALL_CARD_HANDOFF_END - TALL_CARD_HANDOFF_START).coerceAtLeast(1e-4f)
+        return (1f - AmJellyPhysics.smoothstep(((p - TALL_CARD_HANDOFF_START) / span).coerceIn(0f, 1f)))
+            .coerceIn(0f, 1f)
+    }
+
+    private fun sanitizeUnit(value: Float): Float =
+        if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
+}
+
+/**
+ * Per-frame zero-allocation memo cache for [MiniPlayerDynamicMorphMath.computeFrame] shared across
+ * Layer 1.5, Layer 2, Layer 2.5, Layer 3, and Layer 4 in [UnifiedMiniPlayerHost].
+ */
+internal class DynamicMorphFrameMemo {
+    private var lastRawProgressBits: Int = 0
+    private var lastDirection: MiniPlayerMorphDirection? = null
+    private var lastIsDragging: Boolean = false
+    private var lastLatched: Boolean = false
+    private var lastMiniArtRect: Rect? = null
+    private var lastFullRect: Rect? = null
+    private var lastScreenCornerBits: Int = 0
+    private var lastDensityBits: Int = 0
+    private var lastFrame: MiniPlayerDynamicMorphFrame? = null
+
+    fun getOrCompute(
+        rawProgress: Float,
+        direction: MiniPlayerMorphDirection,
+        isDragging: Boolean,
+        latched: Boolean,
+        miniArtRect: Rect,
+        fullRect: Rect,
+        screenCornerRadiusPx: Float,
+        densityPxPerDp: Float,
+    ): MiniPlayerDynamicMorphFrame {
+        val cached = lastFrame
+        val progressBits = rawProgress.toRawBits()
+        val cornerBits = screenCornerRadiusPx.toRawBits()
+        val densityBits = densityPxPerDp.toRawBits()
+        if (
+            cached != null &&
+            progressBits == lastRawProgressBits &&
+            direction == lastDirection &&
+            isDragging == lastIsDragging &&
+            latched == lastLatched &&
+            miniArtRect == lastMiniArtRect &&
+            fullRect == lastFullRect &&
+            cornerBits == lastScreenCornerBits &&
+            densityBits == lastDensityBits
+        ) {
+            return cached
+        }
+        val computed = MiniPlayerDynamicMorphMath.computeFrame(
+            rawProgress = rawProgress,
+            direction = direction,
+            miniArtworkRect = miniArtRect,
+            fullContainerRect = fullRect,
+            screenCornerRadiusPx = screenCornerRadiusPx,
+            densityPxPerDp = densityPxPerDp,
+            isDragging = isDragging,
+            expandedHandoffLatched = latched,
+        )
+        lastRawProgressBits = progressBits
+        lastDirection = direction
+        lastIsDragging = isDragging
+        lastLatched = latched
+        lastMiniArtRect = miniArtRect
+        lastFullRect = fullRect
+        lastScreenCornerBits = cornerBits
+        lastDensityBits = densityBits
+        lastFrame = computed
+        return computed
+    }
+}

@@ -439,4 +439,295 @@ class AnimatedArtworkVideoPoolPolicyTest {
         assertFalse(snap.cacheHit)
         assertFalse(snap.visualDynamicActive)
     }
+
+    @Test
+    fun `album to player same mediaUrl hot-swap preserves prepared media and awaits new surface first frame`() {
+        val sharedUrl = "https://cdn.example.com/albums/sos/motion.mp4"
+        var session = AnimatedArtworkPoolSessionState()
+
+        // 1. Album Detail cold-acquires, binds surface, and renders first frame
+        assertEquals(
+            AnimatedArtworkAcquireMode.COLD_PREPARE,
+            session.decideAcquireMode(AnimatedArtworkOwner.ALBUM, "srv:sos:album", sharedUrl, 1L, cacheOnly = false, playerNotIdle = false),
+        )
+        session = session.onAcquire(AnimatedArtworkOwner.ALBUM, "srv:sos:album", sharedUrl, 1L, cacheOnly = false)
+        session = session.onSurfaceAttached(AnimatedArtworkOwner.ALBUM, valid = true)
+        session = session.onFirstFrameRendered()
+        assertEquals(1, session.activeDecoderCount)
+        assertEquals(sharedUrl, session.preparedMediaUrl)
+        assertTrue(session.canHotSwapPreparedMedia(sharedUrl, cacheOnly = false))
+
+        // 2. Now Playing opens -> ALBUM pauses while prepared media remains warm; PLAYER surface attaches ahead of acquire
+        session = session.onPause(AnimatedArtworkOwner.ALBUM)
+        assertEquals(0, session.activeDecoderCount)
+        assertEquals(sharedUrl, session.preparedMediaUrl)
+        session = session.onSurfaceAttached(AnimatedArtworkOwner.PLAYER, valid = true)
+        assertEquals(AnimatedArtworkOwner.ALBUM, session.boundSurfaceOwner)
+        assertTrue(session.hasValidSurfaceFor(AnimatedArtworkOwner.ALBUM))
+        assertTrue(session.hasValidSurfaceFor(AnimatedArtworkOwner.PLAYER))
+
+        // 3. PLAYER acquires exact same mediaUrl -> chooses HOT_SWAP_PREPARED_MEDIA (no decoder rebuild)
+        assertEquals(
+            AnimatedArtworkAcquireMode.HOT_SWAP_PREPARED_MEDIA,
+            session.decideAcquireMode(AnimatedArtworkOwner.PLAYER, "srv:sos:player", sharedUrl, 2L, cacheOnly = false, playerNotIdle = true),
+        )
+        session = session.onHotSwapOwner(AnimatedArtworkOwner.PLAYER, "srv:sos:player", sharedUrl, 2L)
+        assertEquals(AnimatedArtworkOwner.PLAYER, session.activeOwner)
+        assertEquals(AnimatedArtworkOwner.PLAYER, session.desiredPlayingOwner)
+        assertEquals("srv:sos:player", session.requestKey)
+        assertEquals(2L, session.generation)
+        assertEquals(sharedUrl, session.preparedMediaUrl)
+        assertEquals(AnimatedArtworkOwner.PLAYER, session.boundSurfaceOwner)
+        assertTrue(session.hasValidSurface)
+        assertFalse("Hot-swap must reset first-frame latch until destination surface renders", session.hasRenderedFrameForMedia)
+        assertFalse(session.firstFrameReady)
+        assertTrue(session.hasValidSurfaceFor(AnimatedArtworkOwner.ALBUM))
+
+        // 4. ~1 VSync later destination surface emits onRenderedFirstFrame -> live with 1 decoder
+        session = session.onFirstFrameRendered()
+        assertTrue(session.firstFrameReady)
+        assertEquals(1, session.activeDecoderCount)
+
+        // 5. Hot-swap when destination surface is NOT yet attached clears bound surface and resumes once attached
+        var deferredSurface = AnimatedArtworkPoolSessionState()
+            .onAcquire(AnimatedArtworkOwner.ALBUM, "srv:sos:album", sharedUrl, 1L)
+            .onSurfaceAttached(AnimatedArtworkOwner.ALBUM, valid = true)
+            .onFirstFrameRendered()
+            .onHotSwapOwner(AnimatedArtworkOwner.PLAYER, "srv:sos:player", sharedUrl, 2L)
+        assertEquals(AnimatedArtworkOwner.NONE, deferredSurface.boundSurfaceOwner)
+        assertFalse(deferredSurface.hasValidSurface)
+        assertEquals(0, deferredSurface.activeDecoderCount)
+        deferredSurface = deferredSurface.onSurfaceAttached(AnimatedArtworkOwner.PLAYER, valid = true)
+        assertTrue(deferredSurface.shouldResumeOnSurfaceAttach(AnimatedArtworkOwner.PLAYER))
+        deferredSurface = deferredSurface.onFirstFrameRendered()
+        assertEquals(1, deferredSurface.activeDecoderCount)
+        assertTrue(deferredSurface.firstFrameReady)
+    }
+
+    @Test
+    fun `player warm release drops activeDecoderCount to zero immediately and enables one-frame-later album hot-swap`() {
+        val sharedUrl = "https://cdn.example.com/albums/sos/motion.mp4"
+        var session = AnimatedArtworkPoolSessionState()
+            .onAcquire(AnimatedArtworkOwner.ALBUM, "srv:sos:album", sharedUrl, 1L)
+            .onSurfaceAttached(AnimatedArtworkOwner.ALBUM, valid = true)
+            .onFirstFrameRendered()
+            .onHotSwapOwner(AnimatedArtworkOwner.PLAYER, "srv:sos:player", sharedUrl, 2L)
+            .onSurfaceAttached(AnimatedArtworkOwner.PLAYER, valid = true)
+            .onFirstFrameRendered()
+        assertEquals(1, session.activeDecoderCount)
+
+        // 1. PLAYER releases while ALBUM surface is still valid underneath -> WARM_PAUSE (no stop/clearMediaItems)
+        assertEquals(
+            AnimatedArtworkReleaseMode.WARM_PAUSE,
+            session.decideReleaseMode(
+                owner = AnimatedArtworkOwner.PLAYER,
+                playerNotIdle = true,
+                hasPendingAlbumHandback = false,
+                pendingMediaUrl = null,
+                pendingCacheOnly = false,
+                albumSurfaceValidNow = true,
+            ),
+        )
+        session = session.onRelease(AnimatedArtworkOwner.PLAYER, clearStoredSurface = true, keepPreparedWarm = true)
+        assertEquals(AnimatedArtworkOwner.NONE, session.activeOwner)
+        assertEquals(AnimatedArtworkOwner.NONE, session.desiredPlayingOwner)
+        assertFalse(session.isDecoding)
+        assertFalse(session.hasValidSurface)
+        assertEquals(0, session.activeDecoderCount)
+        assertFalse(session.firstFrameReady)
+        assertEquals(sharedUrl, session.preparedMediaUrl)
+        assertTrue(session.hasValidSurfaceFor(AnimatedArtworkOwner.ALBUM))
+        assertFalse(session.hasValidSurfaceFor(AnimatedArtworkOwner.PLAYER))
+        assertTrue(session.canHotSwapPreparedMedia(sharedUrl, cacheOnly = false))
+
+        // 2. Duplicate PLAYER release from DisposableEffect.onDispose is ignored and preserves warm state
+        assertEquals(
+            AnimatedArtworkReleaseMode.IGNORE_INACTIVE,
+            session.decideReleaseMode(
+                owner = AnimatedArtworkOwner.PLAYER,
+                playerNotIdle = true,
+                hasPendingAlbumHandback = false,
+                pendingMediaUrl = null,
+                pendingCacheOnly = false,
+                albumSurfaceValidNow = true,
+            ),
+        )
+        session = session.onRelease(AnimatedArtworkOwner.PLAYER, clearStoredSurface = true, keepPreparedWarm = false)
+        assertEquals(sharedUrl, session.preparedMediaUrl)
+
+        // 3. One frame later ALBUM re-acquires same mediaUrl -> HOT_SWAP_PREPARED_MEDIA binds preserved ALBUM surface
+        assertEquals(
+            AnimatedArtworkAcquireMode.HOT_SWAP_PREPARED_MEDIA,
+            session.decideAcquireMode(AnimatedArtworkOwner.ALBUM, "srv:sos:album", sharedUrl, 3L, cacheOnly = false, playerNotIdle = true),
+        )
+        session = session.onHotSwapOwner(AnimatedArtworkOwner.ALBUM, "srv:sos:album", sharedUrl, 3L)
+        assertEquals(AnimatedArtworkOwner.ALBUM, session.activeOwner)
+        assertEquals(AnimatedArtworkOwner.ALBUM, session.boundSurfaceOwner)
+        assertTrue(session.hasValidSurface)
+        assertFalse(session.hasRenderedFrameForMedia)
+        assertEquals(sharedUrl, session.preparedMediaUrl)
+        session = session.onFirstFrameRendered()
+        assertEquals(1, session.activeDecoderCount)
+        assertTrue(session.firstFrameReady)
+    }
+
+    @Test
+    fun `warm release 500ms cleanup clears prepared state when unclaimed and is a no-op once re-acquired`() {
+        assertEquals(500L, AnimatedArtworkVideoPool.WARM_RELEASE_TIMEOUT_MS)
+        val sharedUrl = "https://cdn.example.com/albums/sos/motion.mp4"
+        var session = AnimatedArtworkPoolSessionState()
+            .onAcquire(AnimatedArtworkOwner.ALBUM, "srv:sos:album", sharedUrl, 1L, cacheOnly = true)
+            .onSurfaceAttached(AnimatedArtworkOwner.ALBUM, valid = true)
+            .onHotSwapOwner(AnimatedArtworkOwner.PLAYER, "srv:sos:player", sharedUrl, 2L)
+            .onSurfaceAttached(AnimatedArtworkOwner.PLAYER, valid = true)
+            .onFirstFrameRendered()
+            .onRelease(AnimatedArtworkOwner.PLAYER, clearStoredSurface = true, keepPreparedWarm = true)
+
+        assertEquals(0, session.activeDecoderCount)
+        assertTrue(session.canHotSwapPreparedMedia(sharedUrl, cacheOnly = true))
+
+        // 500ms cleanup fires while unclaimed -> prepared media & cacheOnly are cleared
+        val expired = session.onWarmReleaseExpired()
+        assertEquals(null, expired.preparedMediaUrl)
+        assertFalse(expired.preparedCacheOnly)
+        assertFalse(expired.canHotSwapPreparedMedia(sharedUrl, cacheOnly = true))
+        assertTrue(expired.hasValidSurfaceFor(AnimatedArtworkOwner.ALBUM))
+        assertEquals(
+            AnimatedArtworkAcquireMode.COLD_PREPARE,
+            expired.decideAcquireMode(AnimatedArtworkOwner.ALBUM, "srv:sos:album", sharedUrl, 3L, cacheOnly = true, playerNotIdle = true),
+        )
+
+        // If ALBUM already re-acquired before the 500ms runnable executes, expiration is a no-op
+        val reacquired = session.onHotSwapOwner(AnimatedArtworkOwner.ALBUM, "srv:sos:album", sharedUrl, 3L)
+        assertEquals(sharedUrl, reacquired.onWarmReleaseExpired().preparedMediaUrl)
+
+        // Non-warm release (e.g. no valid ALBUM surface underneath) immediately clears prepared state
+        val fullReleased = AnimatedArtworkPoolSessionState()
+            .onAcquire(AnimatedArtworkOwner.PLAYER, "srv:sos:player", sharedUrl, 1L, cacheOnly = true)
+            .onSurfaceAttached(AnimatedArtworkOwner.PLAYER, valid = true)
+            .onFirstFrameRendered()
+            .onRelease(AnimatedArtworkOwner.PLAYER, clearStoredSurface = true, keepPreparedWarm = false)
+        assertEquals(null, fullReleased.preparedMediaUrl)
+        assertFalse(fullReleased.preparedCacheOnly)
+        assertEquals(0, fullReleased.activeDecoderCount)
+    }
+
+    @Test
+    fun `hot-swap forces cold rebuild when mediaUrl differs, hasError is true, or cacheOnly tightens`() {
+        val urlA = "https://cdn.example.com/albums/a/motion.mp4"
+        val urlB = "https://cdn.example.com/albums/b/motion.mp4"
+        val preparedOnline = AnimatedArtworkPoolSessionState()
+            .onAcquire(AnimatedArtworkOwner.ALBUM, "srv:a:album", urlA, 1L, cacheOnly = false)
+            .onSurfaceAttached(AnimatedArtworkOwner.ALBUM, valid = true)
+            .onFirstFrameRendered()
+
+        // 1. Different mediaUrl -> rejected, forces COLD_PREPARE
+        assertFalse(preparedOnline.canHotSwapPreparedMedia(urlB, cacheOnly = false))
+        assertEquals(
+            AnimatedArtworkAcquireMode.COLD_PREPARE,
+            preparedOnline.decideAcquireMode(AnimatedArtworkOwner.PLAYER, "srv:b:player", urlB, 2L, cacheOnly = false, playerNotIdle = true),
+        )
+
+        // 2. Tightening cacheOnly (online -> cacheOnly) -> rejected so offline Wi-Fi-only policy never streams
+        assertFalse(preparedOnline.canHotSwapPreparedMedia(urlA, cacheOnly = true))
+        assertEquals(
+            AnimatedArtworkAcquireMode.COLD_PREPARE,
+            preparedOnline.decideAcquireMode(AnimatedArtworkOwner.PLAYER, "srv:a:player", urlA, 2L, cacheOnly = true, playerNotIdle = true),
+        )
+
+        // 3. Relaxing cacheOnly (cacheOnly -> online) -> permitted
+        val preparedCached = AnimatedArtworkPoolSessionState()
+            .onAcquire(AnimatedArtworkOwner.ALBUM, "srv:a:album", urlA, 1L, cacheOnly = true)
+            .onSurfaceAttached(AnimatedArtworkOwner.ALBUM, valid = true)
+            .onFirstFrameRendered()
+        assertTrue(preparedCached.canHotSwapPreparedMedia(urlA, cacheOnly = true))
+        assertTrue(preparedCached.canHotSwapPreparedMedia(urlA, cacheOnly = false))
+
+        // 4. Error state clears preparedMediaUrl and blocks hot-swap & warm-release
+        val errored = preparedOnline.onError()
+        assertTrue(errored.hasError)
+        assertEquals(null, errored.preparedMediaUrl)
+        assertEquals(0, errored.activeDecoderCount)
+        assertFalse(errored.canHotSwapPreparedMedia(urlA, cacheOnly = false))
+        assertEquals(
+            AnimatedArtworkAcquireMode.COLD_PREPARE,
+            errored.decideAcquireMode(AnimatedArtworkOwner.PLAYER, "srv:a:player", urlA, 2L, cacheOnly = false, playerNotIdle = true),
+        )
+
+        // Even with defensive non-null preparedMediaUrl while hasError == true, hot-swap and warm-release stay blocked
+        val erroredPlayerWithUrl = preparedOnline.copy(activeOwner = AnimatedArtworkOwner.PLAYER, hasError = true)
+        assertFalse(erroredPlayerWithUrl.canHotSwapPreparedMedia(urlA, cacheOnly = false))
+        assertEquals(
+            AnimatedArtworkReleaseMode.FULL_STOP,
+            erroredPlayerWithUrl.decideReleaseMode(
+                owner = AnimatedArtworkOwner.PLAYER,
+                playerNotIdle = true,
+                hasPendingAlbumHandback = false,
+                pendingMediaUrl = null,
+                pendingCacheOnly = false,
+                albumSurfaceValidNow = true,
+            ),
+        )
+        val releasedAfterError = erroredPlayerWithUrl.onRelease(AnimatedArtworkOwner.PLAYER, keepPreparedWarm = true)
+        assertEquals(null, releasedAfterError.preparedMediaUrl)
+        assertFalse(releasedAfterError.preparedCacheOnly)
+        val recovered = errored.onAcquire(AnimatedArtworkOwner.ALBUM, "srv:b:album", urlB, 3L, cacheOnly = false)
+        assertFalse(recovered.hasError)
+        assertEquals(urlB, recovered.preparedMediaUrl)
+    }
+
+    @Test
+    fun `player release with pending album acquire uses warm handback for same url and full stop for different url`() {
+        val urlA = "https://cdn.example.com/albums/a/motion.mp4"
+        val urlB = "https://cdn.example.com/albums/b/motion.mp4"
+        var session = AnimatedArtworkPoolSessionState()
+            .onAcquire(AnimatedArtworkOwner.ALBUM, "srv:a:album", urlA, 1L)
+            .onSurfaceAttached(AnimatedArtworkOwner.ALBUM, valid = true)
+            .onHotSwapOwner(AnimatedArtworkOwner.PLAYER, "srv:a:player", urlA, 2L)
+            .onSurfaceAttached(AnimatedArtworkOwner.PLAYER, valid = true)
+            .onFirstFrameRendered()
+
+        // Same mediaUrl queued on ALBUM -> WARM_HANDBACK preserves prepared media and hot-swaps directly
+        session = session.onAcquire(AnimatedArtworkOwner.ALBUM, "srv:a:album", urlA, 3L)
+        val pendingSame = session.pendingAlbumAcquire!!
+        assertEquals(
+            AnimatedArtworkReleaseMode.WARM_HANDBACK,
+            session.decideReleaseMode(
+                owner = AnimatedArtworkOwner.PLAYER,
+                playerNotIdle = true,
+                hasPendingAlbumHandback = true,
+                pendingMediaUrl = pendingSame.mediaUrl,
+                pendingCacheOnly = pendingSame.cacheOnly,
+                albumSurfaceValidNow = true,
+            ),
+        )
+        session = session.onRelease(AnimatedArtworkOwner.PLAYER, clearStoredSurface = true, keepPreparedWarm = true)
+        assertEquals(0, session.activeDecoderCount)
+        assertEquals(urlA, session.preparedMediaUrl)
+        session = session.onHotSwapOwner(pendingSame.owner, pendingSame.requestKey, pendingSame.mediaUrl, pendingSame.generation)
+        assertEquals(AnimatedArtworkOwner.ALBUM, session.activeOwner)
+        assertEquals(AnimatedArtworkOwner.ALBUM, session.boundSurfaceOwner)
+        assertEquals(null, session.pendingAlbumAcquire)
+        session = session.onFirstFrameRendered()
+        assertEquals(1, session.activeDecoderCount)
+
+        // Different mediaUrl queued on ALBUM -> FULL_STOP clears prepared state for cold rebuild
+        val diffSession = AnimatedArtworkPoolSessionState()
+            .onAcquire(AnimatedArtworkOwner.PLAYER, "srv:b:player", urlB, 4L)
+            .onSurfaceAttached(AnimatedArtworkOwner.PLAYER, valid = true)
+            .onFirstFrameRendered()
+            .onAcquire(AnimatedArtworkOwner.ALBUM, "srv:a:album", urlA, 5L)
+        val pendingDiff = diffSession.pendingAlbumAcquire!!
+        assertEquals(
+            AnimatedArtworkReleaseMode.FULL_STOP,
+            diffSession.decideReleaseMode(
+                owner = AnimatedArtworkOwner.PLAYER,
+                playerNotIdle = true,
+                hasPendingAlbumHandback = true,
+                pendingMediaUrl = pendingDiff.mediaUrl,
+                pendingCacheOnly = pendingDiff.cacheOnly,
+                albumSurfaceValidNow = true,
+            ),
+        )
+    }
 }

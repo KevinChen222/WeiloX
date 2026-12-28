@@ -31,11 +31,13 @@ import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -45,10 +47,18 @@ class QuickPlayQueueCoordinatorTest {
 
     private class ContinuationPlaybackHarnessController(
         val queue: DualTierQueueManager = DualTierQueueManager(),
+        private val deferPlaySongs: Boolean = false,
     ) {
         val stateFlow = MutableStateFlow(PlaybackUiState())
         val appendCalls = CopyOnWriteArrayList<Triple<String, List<String>, QueueSourceContext?>>()
         val playSingleSongOnlyCalls = CopyOnWriteArrayList<String>()
+        private val pendingPlayActions = ArrayDeque<() -> Unit>()
+
+        fun flushNextPendingPlay(): Boolean {
+            val next = pendingPlayActions.removeFirstOrNull() ?: return false
+            next()
+            return true
+        }
 
         private fun syncState() {
             val snap = queue.snapshot.value
@@ -70,8 +80,11 @@ class QuickPlayQueueCoordinatorTest {
                     val startIndex = args[1] as Int
                     val sourceContext = args[2] as QueueSourceContext?
                     val shuffle = args[3] as Boolean
-                    queue.setQueue(songs, startIndex, sourceContext, shuffle)
-                    syncState()
+                    val commit = {
+                        queue.setQueue(songs, startIndex, sourceContext, shuffle)
+                        syncState()
+                    }
+                    if (deferPlaySongs) pendingPlayActions.addLast(commit) else commit()
                     Unit
                 }
                 "playSingleSongOnly" -> {
@@ -105,6 +118,7 @@ class QuickPlayQueueCoordinatorTest {
     private fun TestScope.createHarness(
         sources: List<MusicSource>,
         isOfflineMode: () -> Boolean = { false },
+        deferPlaySongs: Boolean = false,
     ): CoordinatorHarness {
         val base = createPluginCoordinatorHarness(
             sources = sources,
@@ -124,7 +138,7 @@ class QuickPlayQueueCoordinatorTest {
             updatePluginLibraryState = base.coordinator::updateState,
             onPluginPlaylistSongCountSynced = base.coordinator::syncPlaylistSongCount,
         )
-        val playback = ContinuationPlaybackHarnessController()
+        val playback = ContinuationPlaybackHarnessController(deferPlaySongs = deferPlaySongs)
         val quickPlay = QuickPlayQueueCoordinator(
             scope = base.coordinatorScope,
             activeServer = base.activeServer,
@@ -349,6 +363,123 @@ class QuickPlayQueueCoordinatorTest {
                 assertEquals(listOf("solo-1"), h.playback.queue.currentSnapshot.items.map { it.song.id })
                 assertEquals(0, hookCalls.get())
                 assertEquals(0, albumCalls.get())
+            } finally {
+                h.base.coordinatorScope.coroutineContext[Job]?.cancelChildren()
+            }
+        }
+
+    @Test
+    fun `playSongWithContinuation awaits async playSongs commit when hook returns immediately`() =
+        runTest(StandardTestDispatcher()) {
+            val p1 = song("bv1_p1", serverAId)
+            val p2 = song("bv1_p2", serverAId)
+            val p3 = song("bv1_p3", serverAId)
+            val expectedCtx = QueueSourceContext("BV1 Multi-P", QueueSourceType.ALBUM, "bv1")
+
+            val source = object : FakePluginMusicSource(
+                serverAId,
+                fullCapabilities.copy(supportsPlaybackContinuation = true),
+            ) {
+                override suspend fun getPlaybackContinuation(
+                    song: Song,
+                    context: PluginPlaybackContinuationContext,
+                ): Result<PluginPlaybackContinuationResult> = Result.success(
+                    PluginPlaybackContinuationResult(
+                        songs = persistentListOf(p2, p3),
+                        sourceContext = expectedCtx,
+                    ),
+                )
+            }
+
+            val h = createHarness(listOf(source), deferPlaySongs = true)
+            try {
+                // Cold start: playSongs has not committed yet when getPlaybackContinuation resolves.
+                h.quickPlay.playSongWithContinuation(p1, entryPoint = "search")
+                runCurrent()
+                advanceTimeBy(200L)
+                runCurrent()
+                assertNull(h.playback.stateFlow.value.queueSnapshot.currentItem)
+                assertTrue(h.playback.appendCalls.isEmpty())
+
+                // Once PlaybackEngine commits playSongs asynchronously, continuation appends cleanly.
+                assertTrue(h.playback.flushNextPendingPlay())
+                advanceUntilIdle()
+                val firstQueueItemId = h.playback.queue.currentSnapshot.currentItem!!.queueItemId
+                assertEquals(1, h.playback.appendCalls.size)
+                assertEquals(firstQueueItemId, h.playback.appendCalls[0].first)
+                assertEquals(listOf("bv1_p1", "bv1_p2", "bv1_p3"), h.playback.queue.currentSnapshot.items.map { it.song.id })
+                assertEquals(
+                    listOf(QueueSection.CURRENT, QueueSection.CONTINUATION, QueueSection.CONTINUATION),
+                    h.playback.queue.currentSnapshot.items.map { it.section },
+                )
+                assertEquals(expectedCtx, h.playback.queue.currentSnapshot.sourceContext)
+
+                // Re-playing the same song waits for a new queueItemId rather than matching previousQueueItemId.
+                h.quickPlay.playSongWithContinuation(p1, entryPoint = "search")
+                runCurrent()
+                assertEquals(1, h.playback.appendCalls.size)
+
+                assertTrue(h.playback.flushNextPendingPlay())
+                advanceUntilIdle()
+                val secondQueueItemId = h.playback.queue.currentSnapshot.currentItem!!.queueItemId
+                assertNotEquals(firstQueueItemId, secondQueueItemId)
+                assertEquals(2, h.playback.appendCalls.size)
+                assertEquals(secondQueueItemId, h.playback.appendCalls[1].first)
+                assertEquals(listOf("bv1_p1", "bv1_p2", "bv1_p3"), h.playback.queue.currentSnapshot.items.map { it.song.id })
+            } finally {
+                h.base.coordinatorScope.coroutineContext[Job]?.cancelChildren()
+            }
+        }
+
+    @Test
+    fun `rapid song switch cancels pending async playSongs continuation wait and blocks stale append`() =
+        runTest(StandardTestDispatcher()) {
+            val s1 = song("s1", serverAId)
+            val s1Next = song("s1_p2", serverAId)
+            val s2 = song("s2", serverAId)
+            val s2Next = song("s2_p2", serverAId)
+
+            val source = object : FakePluginMusicSource(
+                serverAId,
+                fullCapabilities.copy(supportsPlaybackContinuation = true),
+            ) {
+                override suspend fun getPlaybackContinuation(
+                    song: Song,
+                    context: PluginPlaybackContinuationContext,
+                ): Result<PluginPlaybackContinuationResult> = when (song.id) {
+                    "s1" -> Result.success(PluginPlaybackContinuationResult(persistentListOf(s1Next)))
+                    "s2" -> Result.success(PluginPlaybackContinuationResult(persistentListOf(s2Next)))
+                    else -> Result.success(PluginPlaybackContinuationResult())
+                }
+            }
+
+            val h = createHarness(listOf(source), deferPlaySongs = true)
+            try {
+                // S1 continuation resolves immediately and awaits S1's async playSongs commit.
+                h.quickPlay.playSongWithContinuation(s1, entryPoint = "search")
+                runCurrent()
+                assertTrue(h.playback.appendCalls.isEmpty())
+
+                // Rapid switch to S2 cancels S1's continuation wait before S1 commits.
+                h.quickPlay.playSongWithContinuation(s2, entryPoint = "search")
+                runCurrent()
+
+                // S1's earlier queued playSongs commits first: neither S1 nor S2 may append to it.
+                assertTrue(h.playback.flushNextPendingPlay())
+                runCurrent()
+                assertEquals(listOf("s1"), h.playback.queue.currentSnapshot.items.map { it.song.id })
+                assertTrue(h.playback.appendCalls.isEmpty())
+
+                // S2's playSongs commits next: only S2's continuation appends.
+                assertTrue(h.playback.flushNextPendingPlay())
+                advanceUntilIdle()
+                assertEquals(1, h.playback.appendCalls.size)
+                assertEquals(listOf("s2_p2"), h.playback.appendCalls[0].second)
+                assertEquals(listOf("s2", "s2_p2"), h.playback.queue.currentSnapshot.items.map { it.song.id })
+                assertEquals(
+                    listOf(QueueSection.CURRENT, QueueSection.CONTINUATION),
+                    h.playback.queue.currentSnapshot.items.map { it.section },
+                )
             } finally {
                 h.base.coordinatorScope.coroutineContext[Job]?.cancelChildren()
             }

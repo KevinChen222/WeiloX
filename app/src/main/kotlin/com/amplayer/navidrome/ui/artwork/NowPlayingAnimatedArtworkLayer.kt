@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,20 +22,18 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalView
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkFeatheredFrozenFrame
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkMeltGradientCanvas
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
+import com.amplayer.navidrome.core.designsystem.components.NowPlayingBaseMeltCanvas
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler
-import com.amplayer.navidrome.core.designsystem.theme.NowPlayingMeltGradientSpec
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkOwner
@@ -159,6 +156,11 @@ internal fun rememberNowPlayingAnimatedArtworkState(
     return NowPlayingAnimatedArtworkBinding(runtime, state, frameHolder, syntheticAlbum, songsList)
 }
 
+internal fun shouldRunDeferredNowPlayingWarmCapture(
+    isMorphSettled: Boolean,
+    isDecoderFirstFrameLive: Boolean,
+): Boolean = isMorphSettled && isDecoderFirstFrameLive
+
 @Composable
 internal fun NowPlayingAnimatedArtworkBackdropLayer(
     binding: NowPlayingAnimatedArtworkBinding,
@@ -168,15 +170,31 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
     detailProgressProvider: () -> Float,
     hasCompactRectProvider: () -> Boolean,
     modifier: Modifier = Modifier,
+    isMorphSettled: Boolean = true,
 ) {
     val runtime = binding.runtime
     val pageState = binding.pageState
     val frameHolder = binding.frameHolder
     if (runtime == null || !pageState.transition.hasAsset) return
-    val meltSpec = pageState.nowPlayingMeltSpec
     val requestKey = pageState.transition.requestKey
     val rootView = LocalView.current
     var layerWindowBounds by remember { mutableStateOf<Rect?>(null) }
+
+    // Seed Frame 0 from an active AlbumDetail live frame for the same album/song to cover
+    // the ~1 VSync surface hot-swap with zero black flash.
+    val albumKey = binding.album?.let(::buildAnimatedArtworkAlbumKey)
+        ?: requestKey?.removeSuffix(":${AnimatedArtworkOwner.PLAYER.wireKey}")
+    val liveHandoffSeed = remember(runtime, requestKey, albumKey, pageState.spec?.preferredVideoUrl(preferTall = true)) {
+        if (requestKey == null || frameHolder.frameFor(requestKey) != null) null
+        else runtime.liveHandoff.peekFor(
+            albumKey = albumKey,
+            mediaUrl = pageState.spec?.preferredVideoUrl(preferTall = true),
+            captureFrame = true,
+        )
+    }
+    if (requestKey != null && liveHandoffSeed?.frameBitmap != null && frameHolder.frameFor(requestKey) == null) {
+        frameHolder.stageFrame(requestKey, liveHandoffSeed.frameBitmap)
+    }
 
     // Subscribe strictly to visibility threshold crossings so 120Hz handoff frames never recompose.
     val shouldRenderDynamicLayer by remember(pageState.handoffProgressProvider) {
@@ -193,11 +211,11 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
     fun captureLiveTextureNow(): ImageBitmap? =
         captureTopmostVisibleTextureFrame(rootView, layerWindowBounds, pageState.videoAspectRatio)
 
-    // Warm-capture once after first live frame renders so pause/sub-view entry has a frame ready
-    // on Frame 0, and persist poster + detected border trim off-main so even the first cold load
-    // trims baked-in uniform top/bottom strips immediately.
-    LaunchedEffect(requestKey, pageState.isDecoderFirstFrameLive, layerWindowBounds != null) {
-        if (!pageState.isDecoderFirstFrameLive) return@LaunchedEffect
+    // Defer main-thread GPU readback and warm disk persistence strictly until the expand morph
+    // settles and ExoPlayer has composited its first live frame, then analyze the real 3:4 video
+    // bottom edge off-main and refresh pageState.edgeSample immediately.
+    LaunchedEffect(requestKey, isMorphSettled, pageState.isDecoderFirstFrameLive, layerWindowBounds != null) {
+        if (!shouldRunDeferredNowPlayingWarmCapture(isMorphSettled, pageState.isDecoderFirstFrameLive)) return@LaunchedEffect
         // Wait one VSync after onRenderedFirstFrame so TextureView has composited frame 0.
         withFrameNanos { }
         val captured = frameHolder.frameFor(requestKey)
@@ -207,19 +225,19 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
         val needsWarmRecord = !warmRecordedForKey &&
             (!pageState.isCachedHit || pageState.cachedPosterBitmap == null || pageState.edgeSample == null)
         if (captured != null && album != null && spec != null && needsWarmRecord) {
-            val detected = runtime.recordWarmArtwork(
+            val analysis = runtime.recordWarmArtwork(
                 album = album, songs = binding.songs, spec = spec,
-                capturedImageBitmap = captured, edgeSample = pageState.edgeSample,
+                capturedImageBitmap = captured, edgeSample = null,
             )
             warmRecordedForKey = true
-            pageState.onEdgeMarginsDetected(detected)
+            pageState.onVideoArtworkAnalyzed(analysis)
         }
     }
 
     val enteringPause = prevAudioPlaying[0] && !isAudioPlaying
     val enteringSubView = !prevSubViewBlocking[0] && isSubViewBlocking
     val justLostLiveDecoder = prevDecoderLive[0] && !pageState.isDecoderFirstFrameLive
-    val needsImmediateCapture = shouldRenderDynamicLayer && (
+    val needsImmediateCapture = isMorphSettled && shouldRenderDynamicLayer && (
         ((enteringPause || enteringSubView) && (pageState.isDecoderFirstFrameLive || prevDecoderLive[0])) ||
             (justLostLiveDecoder && frameHolder.frameFor(requestKey) == null)
         )
@@ -234,6 +252,20 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
     SideEffect {
         if (immediateCaptured != null) {
             frameHolder.commitFrame(requestKey, immediateCaptured)
+        } else if (requestKey != null && liveHandoffSeed != null) {
+            if (liveHandoffSeed.frameBitmap != null && frameHolder.frameFor(requestKey) === liveHandoffSeed.frameBitmap) {
+                frameHolder.commitFrame(requestKey, liveHandoffSeed.frameBitmap)
+            }
+            val missingEdge = pageState.edgeSample == null && liveHandoffSeed.edgeSample != null
+            val missingMargins = !pageState.edgeMargins.hasTrim && liveHandoffSeed.edgeMargins.hasTrim
+            if (missingEdge || missingMargins) {
+                pageState.onVideoArtworkAnalyzed(
+                    WarmArtworkAnalysisResult(
+                        edgeMargins = if (missingMargins) liveHandoffSeed.edgeMargins else pageState.edgeMargins,
+                        videoEdgeSample = if (missingEdge) liveHandoffSeed.edgeSample else null,
+                    ),
+                )
+            }
         }
         if (!pageState.isDecoderFirstFrameLive) {
             frameHolder.needsFrozenFallbackUntilLiveDecode = true
@@ -287,11 +319,16 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
             viewportAspectRatio = viewportAspect,
             isNowPlaying = true,
         )
+        val meltSpec = remember(pageState.edgeSample, stageFraction, pageState.nowPlayingMeltSpec) {
+            pageState.edgeSample?.let { AnimatedArtworkEdgeSampler.buildNowPlayingMeltSpec(it, stageFraction = stageFraction) }
+                ?: pageState.nowPlayingMeltSpec
+        }
         val videoStageHeight = maxHeight * stageFraction
 
         if (meltSpec != null && shouldRenderDynamicLayer) {
             NowPlayingBaseMeltCanvas(
                 meltSpec = meltSpec,
+                stageFraction = stageFraction,
                 alphaProvider = meltAlphaProvider,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -320,7 +357,7 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
             runtime = runtime,
             owner = AnimatedArtworkOwner.PLAYER,
             videoAspectRatio = pageState.videoAspectRatio,
-            featherBottomFraction = AnimatedArtworkEdgeSampler.FEATHER_BOTTOM_FRACTION,
+            featherBottomFraction = AnimatedArtworkEdgeSampler.NOW_PLAYING_FEATHER_BOTTOM_FRACTION,
             edgeMargins = pageState.edgeMargins,
             alphaProvider = {
                 if (shouldShowFrozenFrame || isRestingArtworkHiddenForSubView()) {
@@ -336,7 +373,7 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
         if (frozenFrameToRender != null) {
             AnimatedArtworkFeatheredFrozenFrame(
                 bitmap = frozenFrameToRender,
-                featherBottomFraction = AnimatedArtworkEdgeSampler.FEATHER_BOTTOM_FRACTION,
+                featherBottomFraction = AnimatedArtworkEdgeSampler.NOW_PLAYING_FEATHER_BOTTOM_FRACTION,
                 edgeMargins = pageState.edgeMargins,
                 alphaProvider = { if (isRestingArtworkHiddenForSubView()) 0f else pageState.snapshot.dynamicArtworkAlpha },
                 modifier = stageTransformModifier,
@@ -352,69 +389,4 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
             )
         }
     }
-}
-
-/**
- * Zero-allocation base edge-melt backdrop mounted behind the feathered artwork stage in both
- * [NowPlayingAnimatedArtworkBackdropLayer] and [NowPlayingAnimatedSubViewMorphOverlay] so the
- * resting backdrop and shrinking tall card match bit-for-bit on handoff.
- */
-@Composable
-internal fun NowPlayingBaseMeltCanvas(
-    meltSpec: NowPlayingMeltGradientSpec,
-    alphaProvider: () -> Float,
-    modifier: Modifier = Modifier,
-) {
-    val baseStops = remember(meltSpec) {
-        arrayOf(
-            0.00f to meltSpec.midBridgeColor,
-            0.46f to meltSpec.midBridgeColor,
-            0.78f to meltSpec.bottomAnchorColor,
-            1.00f to meltSpec.bottomAnchorColor,
-        )
-    }
-    Spacer(
-        modifier = modifier
-            .graphicsLayer { alpha = alphaProvider().coerceIn(0f, 1f) }
-            .drawWithCache {
-                val baseBrush = if (size.width > 1f && size.height > 1f) {
-                    Brush.verticalGradient(colorStops = baseStops, startY = 0f, endY = size.height)
-                } else {
-                    null
-                }
-                val glowRadius = maxOf(size.width * 0.90f, size.height * 0.52f)
-                val centerY = size.height * 0.68f
-                val leftGlow = if (meltSpec.hasHorizontalHueSplit && size.width > 1f && size.height > 1f) {
-                    Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.00f to meltSpec.leftBottomColor.copy(alpha = 0.52f),
-                            0.55f to meltSpec.leftBottomColor.copy(alpha = 0.20f),
-                            1.00f to Color.Transparent,
-                        ),
-                        center = Offset(0f, centerY),
-                        radius = glowRadius,
-                    )
-                } else {
-                    null
-                }
-                val rightGlow = if (meltSpec.hasHorizontalHueSplit && size.width > 1f && size.height > 1f) {
-                    Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.00f to meltSpec.rightBottomColor.copy(alpha = 0.52f),
-                            0.55f to meltSpec.rightBottomColor.copy(alpha = 0.20f),
-                            1.00f to Color.Transparent,
-                        ),
-                        center = Offset(size.width, centerY),
-                        radius = glowRadius,
-                    )
-                } else {
-                    null
-                }
-                onDrawBehind {
-                    if (baseBrush != null) drawRect(brush = baseBrush)
-                    if (leftGlow != null) drawRect(brush = leftGlow)
-                    if (rightGlow != null) drawRect(brush = rightGlow)
-                }
-            },
-    )
 }

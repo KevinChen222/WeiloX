@@ -17,10 +17,8 @@ import android.view.Surface
 import android.view.TextureView
 import android.widget.FrameLayout
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.statusBars
@@ -28,17 +26,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkTopBorderDetector
-import com.amplayer.navidrome.core.designsystem.theme.MeltGradientStop
 import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkOwner
 import kotlin.math.abs
@@ -207,9 +201,9 @@ internal class FeatheredAnimatedArtworkView(
     }
 
     /**
-     * Applies a single-pass AGSL progressive blur over the bottom ~26% of [textureView] on API 33+,
-     * rebuilt only on size/fraction changes (zero per-frame allocations at 120Hz). Older APIs
-     * rely on the wider 34% multi-stop feather gradient seamlessly dissolving into the melt layer.
+     * Applies a single-pass AGSL progressive blur over the bottom `(featherBottomFraction * 0.82f)`
+     * band (capped at `24%`) of [textureView] on API 33+, rebuilt only on size/fraction changes
+     * (zero per-frame allocations at 120Hz).
      */
     private fun updateBottomProgressiveBlur(viewWidth: Int, viewHeight: Int) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
@@ -222,7 +216,7 @@ internal class FeatheredAnimatedArtworkView(
             }
             return
         }
-        val blurBandFraction = featherBottomFraction.coerceAtMost(MAX_PROGRESSIVE_BLUR_BAND_FRACTION)
+        val blurBandFraction = computeProgressiveBlurBandFraction(featherBottomFraction)
         if (cachedBlurWidth == viewWidth &&
             cachedBlurHeight == viewHeight &&
             abs(cachedBlurFraction - blurBandFraction) < 0.001f
@@ -255,16 +249,20 @@ internal class FeatheredAnimatedArtworkView(
 
     companion object {
         const val DEFAULT_FEATHER_BOTTOM_FRACTION: Float = AnimatedArtworkEdgeSampler.FEATHER_BOTTOM_FRACTION
-        // Wide gentle S-curve alpha decay across bottom ~34% reaching 0x00 cleanly before bottom edge.
-        internal val FEATHER_STOP_FRACTIONS: FloatArray =
-            floatArrayOf(0.00f, 0.16f, 0.34f, 0.52f, 0.70f, 0.85f, 0.95f, 1.00f)
-        internal val FEATHER_STOP_ALPHAS: FloatArray =
-            floatArrayOf(1.000f, 0.949f, 0.820f, 0.600f, 0.322f, 0.102f, 0.000f, 0.000f)
-        private val FEATHER_STOP_COLORS: IntArray = intArrayOf(
-            0xFFFFFFFF.toInt(), 0xF2FFFFFF.toInt(), 0xD1FFFFFF.toInt(), 0x99FFFFFF.toInt(),
-            0x52FFFFFF, 0x1AFFFFFF, 0x00FFFFFF, 0x00FFFFFF,
-        )
-        private const val MAX_PROGRESSIVE_BLUR_BAND_FRACTION: Float = 0.28f
+        internal val FEATHER_STOP_FRACTIONS: FloatArray
+            get() = AnimatedArtworkEdgeSampler.FEATHER_STOP_FRACTIONS
+        internal val FEATHER_STOP_ALPHAS: FloatArray
+            get() = AnimatedArtworkEdgeSampler.FEATHER_STOP_ALPHAS
+        private val FEATHER_STOP_COLORS: IntArray = IntArray(AnimatedArtworkEdgeSampler.FEATHER_STOP_ALPHAS.size) { idx ->
+            val alphaByte = (AnimatedArtworkEdgeSampler.FEATHER_STOP_ALPHAS[idx] * 255f + 0.5f).toInt().coerceIn(0, 255)
+            (alphaByte shl 24) or 0x00FFFFFF
+        }
+        internal const val PROGRESSIVE_BLUR_BAND_RATIO: Float = 0.82f
+        internal const val MAX_PROGRESSIVE_BLUR_BAND_FRACTION: Float = 0.24f
+
+        internal fun computeProgressiveBlurBandFraction(featherBottomFraction: Float): Float =
+            (featherBottomFraction.coerceIn(0f, 0.45f) * PROGRESSIVE_BLUR_BAND_RATIO)
+                .coerceAtMost(MAX_PROGRESSIVE_BLUR_BAND_FRACTION)
         private val PROGRESSIVE_BOTTOM_BLUR_AGSL: String = """
             uniform shader content;
             uniform float2 resolution;
@@ -384,101 +382,4 @@ internal fun AnimatedArtworkTopStatusBarScrim(
         if (size.width <= 1f || size.height <= 1f) return@Canvas
         drawRect(brush = Brush.verticalGradient(colorStops = stops, startY = 0f, endY = size.height))
     }
-}
-
-@Composable
-internal fun AnimatedArtworkMeltGradientCanvas(
-    centerStops: List<MeltGradientStop>,
-    leftStops: List<MeltGradientStop>,
-    rightStops: List<MeltGradientStop>,
-    hasHorizontalHueSplit: Boolean,
-    topScrimStops: List<MeltGradientStop> = emptyList(),
-    alphaProvider: () -> Float,
-    modifier: Modifier = Modifier,
-    scrollOffsetPxProvider: (() -> Float)? = null,
-    splitGlowAlphaMultiplierProvider: (() -> Float)? = null,
-) {
-    val centerPairs = remember(centerStops) { centerStops.map { it.fraction to it.color }.toTypedArray() }
-    val leftBottom = remember(leftStops) { leftStops.lastOrNull()?.color }
-    val rightBottom = remember(rightStops) { rightStops.lastOrNull()?.color }
-    val topPairs = remember(topScrimStops) { topScrimStops.map { it.fraction to it.color }.toTypedArray() }
-    val solidEndColor = remember(centerStops) { centerStops.lastOrNull()?.color }
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .graphicsLayer { alpha = alphaProvider().coerceIn(0f, 1f) }
-            .drawWithCache {
-                val centerBrush = if (size.width > 1f && size.height > 1f && centerPairs.isNotEmpty()) {
-                    Brush.verticalGradient(colorStops = centerPairs, startY = 0f, endY = size.height)
-                } else {
-                    null
-                }
-                val topBrush = if (size.width > 1f && size.height > 1f && topPairs.isNotEmpty()) {
-                    Brush.verticalGradient(colorStops = topPairs, startY = 0f, endY = size.height)
-                } else {
-                    null
-                }
-                val glowRadius = maxOf(size.width * 0.85f, size.height * 0.42f)
-                val baseGlowCenterY = size.height * 0.74f
-                val leftGlowBrush = if (hasHorizontalHueSplit && leftBottom != null && size.width > 1f && size.height > 1f) {
-                    Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.00f to leftBottom.copy(alpha = 0.32f),
-                            0.55f to leftBottom.copy(alpha = 0.12f),
-                            1.00f to Color.Transparent,
-                        ),
-                        center = Offset(0f, baseGlowCenterY),
-                        radius = glowRadius,
-                    )
-                } else {
-                    null
-                }
-                val rightGlowBrush = if (hasHorizontalHueSplit && rightBottom != null && size.width > 1f && size.height > 1f) {
-                    Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.00f to rightBottom.copy(alpha = 0.32f),
-                            0.55f to rightBottom.copy(alpha = 0.12f),
-                            1.00f to Color.Transparent,
-                        ),
-                        center = Offset(size.width, baseGlowCenterY),
-                        radius = glowRadius,
-                    )
-                } else {
-                    null
-                }
-                onDrawBehind {
-                    if (size.width <= 1f || size.height <= 1f) return@onDrawBehind
-                    if (topBrush != null) {
-                        drawRect(brush = topBrush)
-                    }
-                    val scrollShift = (scrollOffsetPxProvider?.invoke() ?: 0f)
-                        .let { if (it.isFinite()) it.coerceAtLeast(0f) else 0f }
-                    if (centerBrush != null) {
-                        when {
-                            scrollShift <= 0.5f -> drawRect(brush = centerBrush)
-                            scrollShift >= size.height && solidEndColor != null -> drawRect(color = solidEndColor)
-                            else -> withTransform({ translate(top = -scrollShift) }) {
-                                drawRect(brush = centerBrush, topLeft = Offset(0f, scrollShift), size = size)
-                            }
-                        }
-                    }
-                    val glowMult = (splitGlowAlphaMultiplierProvider?.invoke() ?: 1f)
-                        .let { if (it.isFinite()) it.coerceIn(0f, 1f) else 1f }
-                    if (leftGlowBrush != null && rightGlowBrush != null && glowMult > 0.002f &&
-                        baseGlowCenterY - scrollShift + glowRadius > 0f
-                    ) {
-                        if (scrollShift <= 0.5f) {
-                            drawRect(brush = leftGlowBrush, alpha = glowMult)
-                            drawRect(brush = rightGlowBrush, alpha = glowMult)
-                        } else {
-                            withTransform({ translate(top = -scrollShift) }) {
-                                drawRect(brush = leftGlowBrush, topLeft = Offset(0f, scrollShift), size = size, alpha = glowMult)
-                                drawRect(brush = rightGlowBrush, topLeft = Offset(0f, scrollShift), size = size, alpha = glowMult)
-                            }
-                        }
-                    }
-                }
-            },
-    )
 }

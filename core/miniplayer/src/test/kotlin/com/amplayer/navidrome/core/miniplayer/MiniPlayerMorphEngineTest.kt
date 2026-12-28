@@ -322,10 +322,10 @@ class MiniPlayerMorphEngineTest {
         )
 
         // EXPANDING: miniChrome fades swiftly over [0.00, 0.12] so the expanding thumbnail never
-        // cuts into title text; fullContent reveals over [0.42, 0.88] -> already active at p=0.50!
+        // cuts into title text; fullContent reveals over [0.34, 0.84] -> already active at p=0.50!
         val expMiniGone = frameAt(0.12f, MiniPlayerMorphDirection.EXPANDING)
         assertEquals(0f, expMiniGone.miniChromeAlpha, 1e-4f)
-        val expEarly = frameAt(0.24f, MiniPlayerMorphDirection.EXPANDING)
+        val expEarly = frameAt(0.34f, MiniPlayerMorphDirection.EXPANDING)
         assertEquals(0f, expEarly.miniChromeAlpha, 1e-4f)
         assertEquals(0f, expEarly.fullContentAlpha, 1e-4f)
 
@@ -350,7 +350,7 @@ class MiniPlayerMorphEngineTest {
             expMid.fullBackgroundAlpha > 0.5f,
         )
 
-        val expDone = frameAt(0.88f, MiniPlayerMorphDirection.EXPANDING)
+        val expDone = frameAt(0.84f, MiniPlayerMorphDirection.EXPANDING)
         assertEquals(1f, expDone.fullContentAlpha, 1e-4f)
         assertEquals(1f, expDone.fullBackgroundAlpha, 1e-4f)
 
@@ -1492,20 +1492,21 @@ class MiniPlayerMorphEngineTest {
     }
 
     @Test
-    fun `programmatic expand and collapse springs scale stiffness by 1_44x (1_2x faster) while drag-release stays unchanged`() {
-        assertEquals(1.2f, PROGRAMMATIC_SHEET_SPEED_MULTIPLIER, 1e-6f)
-        assertEquals(1.44f, PROGRAMMATIC_SHEET_STIFFNESS_MULTIPLIER, 1e-6f)
+    fun `programmatic expand keeps 1_0x smooth damped cadence while programmatic collapse accelerates 1_15x`() {
+        assertEquals(1.0f, PROGRAMMATIC_EXPAND_STIFFNESS_MULTIPLIER, 1e-6f)
+        assertEquals(1.15f, PROGRAMMATIC_COLLAPSE_SPEED_MULTIPLIER, 1e-6f)
+        assertEquals(1.3225f, PROGRAMMATIC_COLLAPSE_STIFFNESS_MULTIPLIER, 1e-6f)
 
-        // 1. Programmatic expand scales stiffness by exact 1.44x and preserves damping & threshold
+        // 1. Programmatic expand preserves 1.0x stiffness, damping & threshold (unified ~360-400ms iOS cadence)
         for (vel in listOf(0f, 1.5f, 4.5f)) {
             val dragExpand = resolveAdaptiveSheetExpandProfile(vel)
             val progExpand = resolveProgrammaticSheetExpandProfile(vel)
             assertEquals(dragExpand.dampingRatio, progExpand.dampingRatio, 1e-6f)
             assertEquals(dragExpand.visibilityThreshold, progExpand.visibilityThreshold, 1e-6f)
-            assertEquals(dragExpand.stiffness * 1.44f, progExpand.stiffness, 1e-3f)
+            assertEquals(dragExpand.stiffness * 1.0f, progExpand.stiffness, 1e-3f)
         }
 
-        // 2. Programmatic collapse scales stiffness by exact 1.44x for both cushion and quick-settle branches
+        // 2. Programmatic collapse scales stiffness by exact 1.15^2 (1.3225x) for both cushion & quick-settle
         val cushionBase = MiniPlayerMorphEngine.selectCollapseProfiles(startProgress = 1f, initialVerticalVelocity = 0f).vertical
         for (vel in listOf(0f, -2.0f, -4.5f)) {
             val dragCollapse = resolveAdaptiveSheetCollapseProfile(vel, cushionBase)
@@ -1516,7 +1517,7 @@ class MiniPlayerMorphEngineTest {
             )
             assertEquals(dragCollapse.dampingRatio, progCollapse.dampingRatio, 1e-6f)
             assertEquals(dragCollapse.visibilityThreshold, progCollapse.visibilityThreshold, 1e-6f)
-            assertEquals(dragCollapse.stiffness * 1.44f, progCollapse.stiffness, 1e-3f)
+            assertEquals(dragCollapse.stiffness * PROGRAMMATIC_COLLAPSE_STIFFNESS_MULTIPLIER, progCollapse.stiffness, 1e-3f)
         }
         val quickBase = MiniPlayerMorphEngine.CollapseQuickSettleProfile
         val progQuick = resolveProgrammaticSheetCollapseProfile(
@@ -1525,18 +1526,18 @@ class MiniPlayerMorphEngineTest {
             usesCushionRebound = false,
         )
         assertEquals(quickBase.dampingRatio, progQuick.dampingRatio, 1e-6f)
-        assertEquals(quickBase.stiffness * 1.44f, progQuick.stiffness, 1e-3f)
+        assertEquals(quickBase.stiffness * PROGRAMMATIC_COLLAPSE_STIFFNESS_MULTIPLIER, progQuick.stiffness, 1e-3f)
 
-        // 3. Simulated 120Hz tap expand/collapse trajectories complete ~1.2x faster with clean handoff
-        val baseTapExpand = resolveAdaptiveSheetExpandProfile(0f)
+        // 3. Simulated 120Hz tap expand reaches 95% within 330..420ms; collapse completes ~1.15x faster
         val progTapExpand = resolveProgrammaticSheetExpandProfile(0f)
-        val baseExpandTraj = AmJellyPhysics.simulateSpringTrajectory(0f, 1f, baseTapExpand, durationSeconds = 1.0f, fps = 120)
         val progExpandTraj = AmJellyPhysics.simulateSpringTrajectory(0f, 1f, progTapExpand, durationSeconds = 1.0f, fps = 120)
-        val baseExpand95 = baseExpandTraj.indexOfFirst { it >= 0.95f }
         val progExpand95 = progExpandTraj.indexOfFirst { it >= 0.95f }
-        assertTrue(baseExpand95 > 0 && progExpand95 > 0)
-        val expandSpeedup = baseExpand95.toFloat() / progExpand95.toFloat()
-        assertTrue("Programmatic expand must be ~1.2x faster (actual=${expandSpeedup}x)", expandSpeedup in 1.15f..1.25f)
+        assertTrue("Programmatic tap expand must reach 95%", progExpand95 > 0)
+        val progExpand95Ms = progExpand95 * (1000f / 120f)
+        assertTrue(
+            "Programmatic tap expand 95% settle time must be in 330..420ms (actual=${progExpand95Ms}ms)",
+            progExpand95Ms in 330f..420f,
+        )
 
         val baseTapCollapse = resolveAdaptiveSheetCollapseProfile(0f, cushionBase)
         val progTapCollapse = resolveProgrammaticSheetCollapseProfile(0f, cushionBase, usesCushionRebound = true)
@@ -1546,7 +1547,7 @@ class MiniPlayerMorphEngineTest {
         val progCollapse05 = progCollapseTraj.indexOfFirst { it <= 0.05f }
         assertTrue(baseCollapse05 > 0 && progCollapse05 > 0)
         val collapseSpeedup = baseCollapse05.toFloat() / progCollapse05.toFloat()
-        assertTrue("Programmatic collapse must be ~1.2x faster (actual=${collapseSpeedup}x)", collapseSpeedup in 1.15f..1.25f)
+        assertTrue("Programmatic collapse must be ~1.15x faster (actual=${collapseSpeedup}x)", collapseSpeedup in 1.10f..1.20f)
     }
 
     @Test

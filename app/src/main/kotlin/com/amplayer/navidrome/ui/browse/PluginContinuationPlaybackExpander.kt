@@ -7,6 +7,7 @@ import com.amplayer.navidrome.core.model.QueueSourceType
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackController
+import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.source.PluginPlaybackContinuationContext
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.ui.plugin.PLUGIN_PLAYBACK_MAX_TRACKS
@@ -15,7 +16,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Resolves optional continuation tracks after single-song playback via Hybrid precedence:
@@ -87,17 +92,16 @@ internal class PluginContinuationPlaybackExpander(
                     if (generation.get() != token || !isSessionCurrent()) return@launch
                     val songs = sanitizeContinuationSongs(song, resolved.first)
                     if (songs.isEmpty()) return@launch
-                    val expectedQueueItemId = immediateQueueItemId
-                        ?: playbackController.playbackState.value.queueSnapshot.currentItem
-                            ?.takeIf {
-                                it.song.serverId == song.serverId &&
-                                    it.song.id == song.id &&
-                                    it.queueItemId != previousQueueItemId
-                            }
-                            ?.queueItemId
-                        ?: return@launch
+                    val expectedQueueItemId = awaitCommittedQueueItemId(
+                        song = song,
+                        previousQueueItemId = previousQueueItemId,
+                        immediateQueueItemId = immediateQueueItemId,
+                        token = token,
+                        isSessionCurrent = isSessionCurrent,
+                    ) ?: return@launch
+                    coroutineContext.ensureActive()
                     val liveCurrentId = playbackController.playbackState.value.queueSnapshot.currentItem?.queueItemId
-                    if (liveCurrentId != null && liveCurrentId != expectedQueueItemId) return@launch
+                    if (liveCurrentId != expectedQueueItemId) return@launch
                     if (generation.get() != token || !isSessionCurrent()) return@launch
                     playbackController.appendContinuationSongs(
                         expectedCurrentQueueItemId = expectedQueueItemId,
@@ -177,5 +181,34 @@ internal class PluginContinuationPlaybackExpander(
                 if (seen.add(item.serverId to item.id)) add(item)
             }
         }
+    }
+
+    private suspend fun awaitCommittedQueueItemId(
+        song: Song,
+        previousQueueItemId: String?,
+        immediateQueueItemId: String?,
+        token: Long,
+        isSessionCurrent: () -> Boolean,
+    ): String? {
+        if (immediateQueueItemId != null) return immediateQueueItemId
+        fun PlaybackUiState.matchingQueueItemId(): String? =
+            queueSnapshot.currentItem
+                ?.takeIf {
+                    it.song.serverId == song.serverId &&
+                        it.song.id == song.id &&
+                        it.queueItemId != previousQueueItemId
+                }
+                ?.queueItemId
+        playbackController.playbackState.value.matchingQueueItemId()?.let { return it }
+        return withTimeoutOrNull(COMMIT_WAIT_TIMEOUT_MS) {
+            playbackController.playbackState
+                .takeWhile { generation.get() == token && isSessionCurrent() }
+                .mapNotNull { it.matchingQueueItemId() }
+                .firstOrNull()
+        }
+    }
+
+    private companion object {
+        const val COMMIT_WAIT_TIMEOUT_MS = 5_000L
     }
 }
