@@ -12,6 +12,7 @@ ALLOWED_BARE_SUBCOMMANDS = frozenset({
     "start-server",
     "kill-server",
     "version",
+    "mdns",
 })
 SHELL_SEPARATORS = frozenset({"&&", "||", ";", "|", "&", "\n", "(", ")"})
 CONTROL_KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!"})
@@ -172,7 +173,7 @@ def main() -> int:
             "decision": "deny",
             "reason": (
                 f"禁止执行不带 `-s <serial>` 的裸 adb 命令（命中 `{violation}`；"
-                "仅放行 devices / start-server / kill-server / version）。"
+                "仅放行 devices / start-server / kill-server / version / mdns）。"
                 "请先运行 `adb devices -l` 确认目标序列号，再使用 `adb -s <serial> <subcommand>`。"
             ),
         })
