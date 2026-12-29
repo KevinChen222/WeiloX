@@ -46,6 +46,35 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
+internal fun applyPluginLikedOverlay(
+    state: PlaybackUiState,
+    pluginServerId: ServerId?,
+    likedSongIds: Set<String>,
+    hasAuthoritativeLikes: Boolean,
+): PlaybackUiState {
+    val current = state.currentSong
+    return if (current != null &&
+        current.serverId.isPluginId &&
+        current.serverId == pluginServerId &&
+        (hasAuthoritativeLikes || current.id in likedSongIds)
+    ) {
+        val liked = current.id in likedSongIds
+        if (current.isStarred != liked) state.copy(currentSong = current.copy(isStarred = liked)) else state
+    } else {
+        state
+    }
+}
+
+internal fun resolveNowPlayingPlaybackStateSnapshot(
+    playbackState: PlaybackUiState,
+    pluginLibraryState: PluginLibraryState,
+): PlaybackUiState = applyPluginLikedOverlay(
+    state = playbackState.withoutTickingPosition(),
+    pluginServerId = pluginLibraryState.serverId,
+    likedSongIds = pluginLibraryState.likedSongIds,
+    hasAuthoritativeLikes = pluginLibraryState.hasLoadedLikedSongIds || pluginLibraryState.likedSongsPage > 0,
+)
+
 /**
  * Cohesive builder for Room catalog/Paging 3 streams (strictly short-circuited on plugins with
  * `supportsFullCatalogSync == false` except lightweight `observeDevicePlaylists`) and non-ticking
@@ -100,21 +129,19 @@ internal class CatalogBrowseFlows(
             .map { Triple(it.serverId, it.likedSongIds, it.hasLoadedLikedSongIds || it.likedSongsPage > 0) }
             .distinctUntilChanged(),
     ) { state, (pluginServerId, likedSongIds, hasAuthoritativeLikes) ->
-        val current = state.currentSong
-        if (current != null &&
-            current.serverId.isPluginId &&
-            current.serverId == pluginServerId &&
-            (hasAuthoritativeLikes || current.id in likedSongIds)
-        ) {
-            val liked = current.id in likedSongIds
-            if (current.isStarred != liked) state.copy(currentSong = current.copy(isStarred = liked)) else state
-        } else {
-            state
-        }
+        applyPluginLikedOverlay(
+            state = state,
+            pluginServerId = pluginServerId,
+            likedSongIds = likedSongIds,
+            hasAuthoritativeLikes = hasAuthoritativeLikes,
+        )
     }.distinctUntilChanged().stateIn(
         scope = scope,
-        started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = playbackState.value.withoutTickingPosition(),
+        started = SharingStarted.Eagerly,
+        initialValue = resolveNowPlayingPlaybackStateSnapshot(
+            playbackState = playbackState.value,
+            pluginLibraryState = pluginLibraryState.value,
+        ),
     )
 
     val playbackPositionMs: StateFlow<Long> = playbackState

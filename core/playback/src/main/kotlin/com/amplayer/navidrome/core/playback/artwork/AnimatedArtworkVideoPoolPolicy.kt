@@ -194,6 +194,30 @@ object AnimatedArtworkVideoPoolPolicy {
             pauseReason = effectiveReason,
         )
     }
+
+    /**
+     * Pure ownership guard ensuring an occluded/paused [AnimatedArtworkOwner.ALBUM] surface cannot
+     * overwrite a diagnostics bridge snapshot already owned by [AnimatedArtworkOwner.PLAYER] or
+     * cleared to [AnimatedArtworkOwner.NONE] while Now Playing is expanded.
+     */
+    fun shouldAllowDiagnosticsUpdate(
+        currentOwner: AnimatedArtworkOwner,
+        incomingOwner: AnimatedArtworkOwner,
+        incomingPhase: AnimatedArtworkPlaybackPhase,
+        incomingActiveDecoders: Int,
+        incomingPauseReason: String? = null,
+        nowPlayingExpanded: Boolean = false,
+    ): Boolean {
+        if (incomingOwner != AnimatedArtworkOwner.ALBUM) return true
+        val isStoppedOrOccluded = incomingActiveDecoders == 0 ||
+            incomingPhase == AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK ||
+            incomingPhase == AnimatedArtworkPlaybackPhase.IDLE ||
+            incomingPauseReason == REASON_OCCLUDED_BY_NOW_PLAYING
+        if (!isStoppedOrOccluded) return true
+        if (currentOwner == AnimatedArtworkOwner.PLAYER) return false
+        if (nowPlayingExpanded && currentOwner != AnimatedArtworkOwner.ALBUM) return false
+        return true
+    }
 }
 
 /** Reconciled telemetry output guaranteeing `phase == PLAYING` implies `activeDecoders == 1`. */
@@ -255,7 +279,14 @@ object AnimatedArtworkDiagnosticsBridge {
     private var totalErrors: Int = 0
     private var cacheHit: Boolean = false
     private var visualDynamicActive: Boolean = false
+    private var nowPlayingExpanded: Boolean = false
     private val events = ArrayDeque<AnimatedArtworkDiagnosticEvent>(MAX_RECENT_EVENTS)
+
+    fun setNowPlayingExpanded(expanded: Boolean) {
+        synchronized(lock) {
+            nowPlayingExpanded = expanded
+        }
+    }
 
     fun updateState(
         owner: AnimatedArtworkOwner,
@@ -271,6 +302,17 @@ object AnimatedArtworkDiagnosticsBridge {
         val clampedDecoders = activeDecoders.coerceIn(0, AnimatedArtworkVideoPoolPolicy.MAX_ACTIVE_DECODERS)
         val safeReason = sanitizeReason(pauseReason)
         synchronized(lock) {
+            if (!AnimatedArtworkVideoPoolPolicy.shouldAllowDiagnosticsUpdate(
+                    currentOwner = this.owner,
+                    incomingOwner = owner,
+                    incomingPhase = phase,
+                    incomingActiveDecoders = clampedDecoders,
+                    incomingPauseReason = safeReason,
+                    nowPlayingExpanded = this.nowPlayingExpanded,
+                )
+            ) {
+                return
+            }
             val prevPhase = this.phase
             this.owner = owner
             this.phase = phase
@@ -348,6 +390,7 @@ object AnimatedArtworkDiagnosticsBridge {
             totalErrors = 0
             cacheHit = false
             visualDynamicActive = false
+            nowPlayingExpanded = false
             events.clear()
         }
     }

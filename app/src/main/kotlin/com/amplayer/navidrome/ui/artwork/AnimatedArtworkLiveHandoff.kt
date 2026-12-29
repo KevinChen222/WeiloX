@@ -128,9 +128,10 @@ class AnimatedArtworkLiveHandoffSlot {
         albumKey: String?,
         mediaUrl: String?,
     ): Boolean {
-        if (!albumKey.isNullOrBlank() && entry.albumKey == albumKey) return true
-        if (!mediaUrl.isNullOrBlank() && entry.mediaUrl != null && entry.mediaUrl == mediaUrl) return true
-        return false
+        if (!albumKey.isNullOrBlank()) {
+            return entry.albumKey == albumKey
+        }
+        return !mediaUrl.isNullOrBlank() && entry.mediaUrl != null && entry.mediaUrl == mediaUrl
     }
 }
 
@@ -153,19 +154,23 @@ internal fun buildDynamicArtworkSnapshotFromSources(
     warmHit: WarmCachedArtwork?,
     fallbackEdgeSample: AnimatedArtworkEdgeSample? = null,
     viewportAspectRatio: Float = 0.45f,
+    expectedAlbumKey: String? = null,
 ): MiniPlayerDynamicArtworkSnapshot? {
-    if (liveHit == null && warmHit == null) return null
-    val posterBitmap = liveHit?.frameBitmap ?: warmHit?.posterBitmap
+    val verifiedLiveHit = liveHit?.takeIf {
+        expectedAlbumKey.isNullOrBlank() || it.albumKey == expectedAlbumKey
+    }
+    if (verifiedLiveHit == null && warmHit == null) return null
+    val posterBitmap = verifiedLiveHit?.frameBitmap ?: warmHit?.posterBitmap
     val edgeMargins = when {
-        liveHit != null && liveHit.edgeMargins.hasTrim -> liveHit.edgeMargins
+        verifiedLiveHit != null && verifiedLiveHit.edgeMargins.hasTrim -> verifiedLiveHit.edgeMargins
         warmHit != null && warmHit.edgeMargins.hasTrim -> warmHit.edgeMargins
-        liveHit != null -> liveHit.edgeMargins
+        verifiedLiveHit != null -> verifiedLiveHit.edgeMargins
         else -> warmHit?.edgeMargins ?: VideoEdgeMargins()
     }
-    val videoAspectRatio = liveHit?.videoAspectRatio
+    val videoAspectRatio = verifiedLiveHit?.videoAspectRatio
         ?: warmHit?.spec?.normalizedAspectRatio
         ?: posterBitmap?.takeIf { it.height > 0 }?.let { it.width.toFloat() / it.height.toFloat() }
-    val resolvedEdgeSample = liveHit?.edgeSample ?: warmHit?.edgeSample ?: fallbackEdgeSample
+    val resolvedEdgeSample = verifiedLiveHit?.edgeSample ?: warmHit?.edgeSample ?: fallbackEdgeSample
     val stageFraction = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(
         videoAspectRatio = videoAspectRatio,
         viewportAspectRatio = viewportAspectRatio,
@@ -210,9 +215,13 @@ internal fun AnimatedArtworkRuntime.peekActiveDynamicSnapshotForSongSync(
 ): MiniPlayerDynamicArtworkSnapshot? {
     if (song == null || !prefs.enabled) return null
     val albumKey = buildAnimatedArtworkAlbumKey(song)
+    val resolvedAlbumId = song.albumId?.takeIf { it.isNotBlank() } ?: song.id
+    val expectedWarmKeyPrefix = "${song.serverId.value}|$resolvedAlbumId|"
     val warmHit = lookupCachedForSongSync(song, prefs, includePoster = true)
+        ?.takeIf { it.cacheKey.startsWith(expectedWarmKeyPrefix) }
     val warmUrl = warmHit?.spec?.preferredVideoUrl(preferTall = true)
     val liveHit = liveHandoff.peekFor(albumKey = albumKey, mediaUrl = warmUrl, captureFrame = true)
+        ?.takeIf { it.albumKey == albumKey }
     if (liveHit == null && warmHit == null) return null
     val fallbackSample = if (liveHit?.edgeSample == null && warmHit?.edgeSample == null) {
         fallbackStaticBitmap?.let(::extractEdgeSampleFromBitmap)
@@ -224,6 +233,7 @@ internal fun AnimatedArtworkRuntime.peekActiveDynamicSnapshotForSongSync(
         warmHit = warmHit,
         fallbackEdgeSample = fallbackSample,
         viewportAspectRatio = viewportAspectRatio,
+        expectedAlbumKey = albumKey,
     )
 }
 

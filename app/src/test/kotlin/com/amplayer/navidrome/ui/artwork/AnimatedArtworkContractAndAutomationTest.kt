@@ -12,11 +12,13 @@ import com.amplayer.navidrome.backup.AmPlayerBackupPayload
 import com.amplayer.navidrome.backup.BackupManager
 import com.amplayer.navidrome.backup.V2ExportAssessment
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
+import com.amplayer.navidrome.core.designsystem.cover.NowPlayingLiveCoverPainterHolder
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSample
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkContentBounds
 import com.amplayer.navidrome.core.designsystem.theme.HctColorMath
 import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
+import com.amplayer.navidrome.core.miniplayer.MiniPlayerMorphDirection
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -24,6 +26,7 @@ import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkDiagnosticsBridge
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkOwner
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkPlaybackPhase
+import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkVideoPoolPolicy
 import com.amplayer.navidrome.core.source.AnimatedArtworkSourceKind
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.MusicSource
@@ -35,11 +38,17 @@ import com.amplayer.navidrome.core.source.PluginPreviewInfo
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.data.AnimatedArtworkPrefsSnapshot
+import com.amplayer.navidrome.ui.MiniPlayerSnapshot
+import com.amplayer.navidrome.ui.browse.resolveNowPlayingPlaybackStateSnapshot
+import com.amplayer.navidrome.ui.plugin.PluginLibraryState
+import com.amplayer.navidrome.ui.reconcileNowPlayingFrame0PlaybackState
+import com.amplayer.navidrome.ui.resolveVerifiedDynamicArtworkSong
 import com.amplayer.navidrome.ui.settings.SettingsAutomationContributor
 import com.amplayer.navidrome.ui.settings.TARGET_ANIMATED_ARTWORK_ENABLED
 import com.amplayer.navidrome.ui.settings.TARGET_ANIMATED_ARTWORK_EXTERNAL_ENABLED
 import com.amplayer.navidrome.ui.settings.TARGET_ANIMATED_ARTWORK_EXTERNAL_URL
 import com.amplayer.navidrome.ui.settings.TARGET_ANIMATED_ARTWORK_WIFI_ONLY
+import com.amplayer.navidrome.ui.shouldClaimNowPlayingArtworkOcclusion
 import java.io.File
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -1047,7 +1056,18 @@ class AnimatedArtworkContractAndAutomationTest {
             edgeSample = liveEdge, edgeMargins = liveMargins, videoAspectRatio = 0.75f,
         )
         assertTrue(slot.matchesAlbumOrMedia(keyA))
-        assertTrue(slot.matchesAlbumOrMedia(albumKey = "other:id", mediaUrl = "https://cdn.example.com/sos-3x4.mp4"))
+        assertFalse(
+            "Non-blank mismatched albumKey MUST NOT bypass identity match via shared mediaUrl",
+            slot.matchesAlbumOrMedia(albumKey = "other:id", mediaUrl = "https://cdn.example.com/sos-3x4.mp4"),
+        )
+        assertNull(
+            "peekFor MUST reject mismatched non-blank albumKey even when mediaUrl matches",
+            slot.peekFor(albumKey = "other:id", mediaUrl = "https://cdn.example.com/sos-3x4.mp4"),
+        )
+        assertTrue(
+            "Null/blank albumKey may still fall back to mediaUrl lookup",
+            slot.matchesAlbumOrMedia(albumKey = null, mediaUrl = "https://cdn.example.com/sos-3x4.mp4"),
+        )
         assertFalse(slot.matchesAlbumOrMedia(keyB))
         assertNull(slot.peekFor(keyB))
 
@@ -1058,6 +1078,18 @@ class AnimatedArtworkContractAndAutomationTest {
         assertEquals(liveEdge, hitA.edgeSample)
         assertEquals(liveMargins, hitA.edgeMargins)
         assertEquals(0.75f, hitA.videoAspectRatio!!, 1e-4f)
+
+        // Snapshot combiner rejects liveHit when expectedAlbumKey does not match liveHit.albumKey
+        assertNull(
+            "Mismatched expectedAlbumKey must drop stale live handoff payload",
+            buildDynamicArtworkSnapshotFromSources(
+                liveHit = hitA,
+                warmHit = null,
+                fallbackEdgeSample = fallbackStaticEdge,
+                viewportAspectRatio = 0.45f,
+                expectedAlbumKey = keyB,
+            ),
+        )
 
         // Snapshot combiner prefers live AlbumDetail frame + edge over warm cache and computes stage-anchored meltSpec
         val warmHit = WarmCachedArtwork(
@@ -1174,5 +1206,178 @@ class AnimatedArtworkContractAndAutomationTest {
             FeatheredAnimatedArtworkView.computeProgressiveBlurBandFraction(0.40f),
             1e-4f,
         )
+    }
+
+    @Test
+    fun `verified dynamic song check frame-0 playback reconciliation and static cover occlusion eliminate stale cross-album bleed`() {
+        val srv1 = ServerId("plugin:demo@home")
+        val srv2 = ServerId("plugin:demo@office")
+        val dynamicSong = Song(
+            id = "song_dyn", serverId = srv1, title = "Dynamic", displayArtist = "Artist A",
+            albumId = "alb_dyn", albumTitle = "Dynamic Album", coverArtId = "cov_dyn",
+        )
+        val staticSong = Song(
+            id = "song_static", serverId = srv1, title = "Static", displayArtist = "Artist B",
+            albumId = "alb_static", albumTitle = "Static Album", coverArtId = "cov_static",
+        )
+        val staticMini = MiniPlayerSnapshot(
+            songId = staticSong.id, serverId = staticSong.serverId,
+            title = staticSong.title, displayArtist = staticSong.displayArtist,
+            coverArtId = staticSong.coverArtId, isPlaying = true, isBuffering = false, hasNext = true,
+        )
+
+        // 1. Identity verification rejects stale dynamicSong vs staticMini (D2.4 primary guard)
+        assertNull(resolveVerifiedDynamicArtworkSong(syncSong = dynamicSong, miniSnapshot = staticMini))
+        assertNull(
+            resolveVerifiedDynamicArtworkSong(
+                syncSong = staticSong.copy(serverId = srv2),
+                miniSnapshot = staticMini,
+            ),
+        )
+        assertNull(resolveVerifiedDynamicArtworkSong(syncSong = null, miniSnapshot = staticMini))
+        assertNull(resolveVerifiedDynamicArtworkSong(syncSong = staticSong, miniSnapshot = null))
+        assertEquals(staticSong, resolveVerifiedDynamicArtworkSong(syncSong = staticSong, miniSnapshot = staticMini))
+
+        // 2. Frame-0 NowPlaying reconciliation prevents flashing stale dynamicSong or stale isPlaying
+        val staleCollected = PlaybackUiState(currentSong = dynamicSong, isPlaying = true, positionMs = 0L)
+        val freshSync = resolveNowPlayingPlaybackStateSnapshot(
+            playbackState = PlaybackUiState(currentSong = staticSong, isPlaying = false, positionMs = 45_000L),
+            pluginLibraryState = PluginLibraryState(
+                serverId = srv1,
+                likedSongIds = kotlinx.collections.immutable.persistentSetOf(staticSong.id),
+                hasLoadedLikedSongIds = true,
+            ),
+        )
+        assertEquals(0L, freshSync.positionMs)
+        assertTrue(freshSync.currentSong!!.isStarred)
+        val reconciledOnMismatch = reconcileNowPlayingFrame0PlaybackState(staleCollected, freshSync)
+        assertEquals(staticSong.id, reconciledOnMismatch.currentSong?.id)
+        assertFalse(reconciledOnMismatch.isPlaying)
+
+        val synchronizedCollected = freshSync.copy(durationMs = 180_000L)
+        assertTrue(reconcileNowPlayingFrame0PlaybackState(synchronizedCollected, freshSync) === synchronizedCollected)
+
+        // 3. Overlay occlusion claims ALBUM pause on Frame 0 of EXPANDING and releases on collapse
+        assertTrue(
+            "Frame 0 of expand (isVisible=true, isExpanded=false, EXPANDING) must immediately claim occlusion",
+            shouldClaimNowPlayingArtworkOcclusion(
+                isVisible = true,
+                isExpanded = false,
+                morphDirection = MiniPlayerMorphDirection.EXPANDING,
+            ),
+        )
+        assertTrue(
+            shouldClaimNowPlayingArtworkOcclusion(
+                isVisible = true,
+                isExpanded = true,
+                morphDirection = MiniPlayerMorphDirection.COLLAPSING,
+            ),
+        )
+        assertFalse(
+            shouldClaimNowPlayingArtworkOcclusion(
+                isVisible = true,
+                isExpanded = false,
+                morphDirection = MiniPlayerMorphDirection.COLLAPSING,
+            ),
+        )
+        assertFalse(
+            shouldClaimNowPlayingArtworkOcclusion(
+                isVisible = false,
+                isExpanded = false,
+                morphDirection = MiniPlayerMorphDirection.EXPANDING,
+            ),
+        )
+
+        // 4. Ambient fallback priority (0) seeds live cover holder synchronously without downgrading thumbnail/hero
+        val holder = NowPlayingLiveCoverPainterHolder()
+        val key = "plugin:demo@home:cov_static"
+        val ambientPainter = androidx.compose.ui.graphics.painter.ColorPainter(Color.Red)
+        val thumbPainter = androidx.compose.ui.graphics.painter.ColorPainter(Color.Green)
+        val heroPainter = androidx.compose.ui.graphics.painter.ColorPainter(Color.Blue)
+        holder.publish(key, ambientPainter, priority = 0)
+        assertTrue(holder.peekPainter(key) === ambientPainter)
+        holder.publish(key, thumbPainter, priority = NowPlayingLiveCoverPainterHolder.PRIORITY_THUMBNAIL)
+        assertTrue(holder.peekPainter(key) === thumbPainter)
+        holder.publish(key, ambientPainter, priority = 0)
+        assertTrue("Ambient fallback must never downgrade thumbnail painter", holder.peekPainter(key) === thumbPainter)
+        holder.publish(key, heroPainter, priority = NowPlayingLiveCoverPainterHolder.PRIORITY_HERO)
+        assertTrue(holder.peekPainter(key) === heroPainter)
+    }
+
+    @Test
+    fun `paused cached player re-expand immediately triggers shouldRestorePausedPlayerHeldVisual and keeps audio_paused telemetry`() {
+        // When owner==PLAYER && isVisible && isCachedHit && !isAudioPlaying, shouldRestorePausedPlayerHeldVisual
+        // MUST trigger immediately even if beginCachedRequest already placed transition at PLAYING / 1f.
+        assertTrue(
+            shouldRestorePausedPlayerHeldVisual(
+                owner = AnimatedArtworkOwner.PLAYER,
+                isVisible = true,
+                effectiveOwnerEligible = false,
+                preserveVisualOnPause = true,
+                hasAsset = true,
+                isCachedHit = true,
+                hasCachedPoster = true,
+                transitionPhase = com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionPhase.PLAYING,
+                handoffProgress = 1f,
+                isAudioPlaying = false,
+            ),
+        )
+        // When audio IS playing (e.g. blocked only by lyrics/queue while already at PLAYING / 1f), do not spuriously re-trigger
+        assertFalse(
+            shouldRestorePausedPlayerHeldVisual(
+                owner = AnimatedArtworkOwner.PLAYER,
+                isVisible = true,
+                effectiveOwnerEligible = false,
+                preserveVisualOnPause = true,
+                hasAsset = true,
+                isCachedHit = true,
+                hasCachedPoster = true,
+                transitionPhase = com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionPhase.PLAYING,
+                handoffProgress = 1f,
+                isAudioPlaying = true,
+            ),
+        )
+        // Album owner never triggers player paused-visual restore
+        assertFalse(
+            shouldRestorePausedPlayerHeldVisual(
+                owner = AnimatedArtworkOwner.ALBUM,
+                isVisible = true,
+                effectiveOwnerEligible = false,
+                preserveVisualOnPause = true,
+                hasAsset = true,
+                isCachedHit = true,
+                hasCachedPoster = true,
+                transitionPhase = com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionPhase.PLAYING,
+                handoffProgress = 1f,
+                isAudioPlaying = false,
+            ),
+        )
+
+        // Simulate paused re-expand telemetry followed by occluded ALBUM no_asset attempt
+        AnimatedArtworkDiagnosticsBridge.setNowPlayingExpanded(true)
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.PLAYER,
+            phase = AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK,
+            activeDecoders = 0,
+            firstFrameRendered = false,
+            pauseReason = AnimatedArtworkVideoPoolPolicy.REASON_AUDIO_PAUSED,
+            cacheHit = true,
+            visualDynamicActive = true,
+        )
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.ALBUM,
+            phase = AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK,
+            activeDecoders = 0,
+            firstFrameRendered = false,
+            pauseReason = AnimatedArtworkVideoPoolPolicy.REASON_NO_ASSET,
+            eventName = "owner_paused",
+        )
+        val snap = AnimatedArtworkDiagnosticsBridge.snapshot()
+        assertEquals(AnimatedArtworkOwner.PLAYER, snap.owner)
+        assertEquals(AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK, snap.phase)
+        assertEquals(0, snap.activeDecoders)
+        assertEquals(AnimatedArtworkVideoPoolPolicy.REASON_AUDIO_PAUSED, snap.lastPauseReason)
+        assertTrue(snap.cacheHit)
+        assertTrue(snap.visualDynamicActive)
     }
 }

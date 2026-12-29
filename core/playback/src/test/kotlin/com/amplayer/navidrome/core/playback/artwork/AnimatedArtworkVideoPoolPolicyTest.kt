@@ -730,4 +730,140 @@ class AnimatedArtworkVideoPoolPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun `shouldAllowDiagnosticsUpdate and bridge block occluded album pause from clobbering player or expanded static telemetry`() {
+        // 1. Pure policy matrix
+        assertFalse(
+            "Occluded ALBUM pause must not overwrite PLAYER snapshot",
+            AnimatedArtworkVideoPoolPolicy.shouldAllowDiagnosticsUpdate(
+                currentOwner = AnimatedArtworkOwner.PLAYER,
+                incomingOwner = AnimatedArtworkOwner.ALBUM,
+                incomingPhase = AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK,
+                incomingActiveDecoders = 0,
+                incomingPauseReason = AnimatedArtworkVideoPoolPolicy.REASON_NO_ASSET,
+                nowPlayingExpanded = true,
+            ),
+        )
+        assertFalse(
+            "Occluded ALBUM pause must not overwrite cleared NONE snapshot while Now Playing is expanded",
+            AnimatedArtworkVideoPoolPolicy.shouldAllowDiagnosticsUpdate(
+                currentOwner = AnimatedArtworkOwner.NONE,
+                incomingOwner = AnimatedArtworkOwner.ALBUM,
+                incomingPhase = AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK,
+                incomingActiveDecoders = 0,
+                incomingPauseReason = AnimatedArtworkVideoPoolPolicy.REASON_OCCLUDED_BY_NOW_PLAYING,
+                nowPlayingExpanded = true,
+            ),
+        )
+        assertTrue(
+            "ALBUM already owning bridge MUST still be allowed to drop activeDecoders 1 -> 0 on preemption",
+            AnimatedArtworkVideoPoolPolicy.shouldAllowDiagnosticsUpdate(
+                currentOwner = AnimatedArtworkOwner.ALBUM,
+                incomingOwner = AnimatedArtworkOwner.ALBUM,
+                incomingPhase = AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK,
+                incomingActiveDecoders = 0,
+                incomingPauseReason = AnimatedArtworkVideoPoolPolicy.REASON_OCCLUDED_BY_NOW_PLAYING,
+                nowPlayingExpanded = true,
+            ),
+        )
+        assertTrue(
+            "ALBUM resuming live decode after collapse MUST be allowed",
+            AnimatedArtworkVideoPoolPolicy.shouldAllowDiagnosticsUpdate(
+                currentOwner = AnimatedArtworkOwner.NONE,
+                incomingOwner = AnimatedArtworkOwner.ALBUM,
+                incomingPhase = AnimatedArtworkPlaybackPhase.PLAYING,
+                incomingActiveDecoders = 1,
+                incomingPauseReason = null,
+                nowPlayingExpanded = false,
+            ),
+        )
+
+        // 2. End-to-end bridge scenario: paused PLAYER re-expand over animated Album Detail (D3.9 / S6)
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.ALBUM,
+            phase = AnimatedArtworkPlaybackPhase.PLAYING,
+            activeDecoders = 1,
+            firstFrameRendered = true,
+            cacheHit = true,
+            visualDynamicActive = true,
+        )
+        AnimatedArtworkDiagnosticsBridge.setNowPlayingExpanded(true)
+        // setNowPlayingExpanded(true) pauses active ALBUM decoder (1 -> 0) cleanly
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.ALBUM,
+            phase = AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK,
+            activeDecoders = 0,
+            firstFrameRendered = false,
+            pauseReason = AnimatedArtworkVideoPoolPolicy.REASON_OCCLUDED_BY_NOW_PLAYING,
+            eventName = "owner_paused",
+        )
+        assertEquals(0, AnimatedArtworkDiagnosticsBridge.snapshot().activeDecoders)
+
+        // PLAYER immediately publishes paused visual hold
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.PLAYER,
+            phase = AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK,
+            activeDecoders = 0,
+            firstFrameRendered = false,
+            pauseReason = AnimatedArtworkVideoPoolPolicy.REASON_AUDIO_PAUSED,
+            cacheHit = true,
+            visualDynamicActive = true,
+        )
+        // Late/occluded ALBUM pauseOwner(ALBUM, no_asset) MUST NOT clobber PLAYER snapshot
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.ALBUM,
+            phase = AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK,
+            activeDecoders = 0,
+            firstFrameRendered = false,
+            pauseReason = AnimatedArtworkVideoPoolPolicy.REASON_NO_ASSET,
+            eventName = "owner_paused",
+        )
+        val pausedSnap = AnimatedArtworkDiagnosticsBridge.snapshot()
+        assertEquals(AnimatedArtworkOwner.PLAYER, pausedSnap.owner)
+        assertEquals(AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK, pausedSnap.phase)
+        assertEquals(0, pausedSnap.activeDecoders)
+        assertEquals(AnimatedArtworkVideoPoolPolicy.REASON_AUDIO_PAUSED, pausedSnap.lastPauseReason)
+        assertTrue(pausedSnap.cacheHit)
+        assertTrue(pausedSnap.visualDynamicActive)
+
+        // 3. Static Now Playing expanded over animated Album Detail: NONE/IDLE cannot be overwritten by ALBUM
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.NONE,
+            phase = AnimatedArtworkPlaybackPhase.IDLE,
+            activeDecoders = 0,
+            firstFrameRendered = false,
+            pauseReason = AnimatedArtworkVideoPoolPolicy.REASON_NO_ASSET,
+            cacheHit = false,
+            visualDynamicActive = false,
+        )
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.ALBUM,
+            phase = AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK,
+            activeDecoders = 0,
+            firstFrameRendered = false,
+            pauseReason = AnimatedArtworkVideoPoolPolicy.REASON_OCCLUDED_BY_NOW_PLAYING,
+            eventName = "owner_paused",
+        )
+        val staticSnap = AnimatedArtworkDiagnosticsBridge.snapshot()
+        assertEquals(AnimatedArtworkOwner.NONE, staticSnap.owner)
+        assertEquals(AnimatedArtworkPlaybackPhase.IDLE, staticSnap.phase)
+        assertEquals(0, staticSnap.activeDecoders)
+        assertFalse(staticSnap.visualDynamicActive)
+
+        // 4. Collapse Now Playing -> ALBUM resumes decoding cleanly
+        AnimatedArtworkDiagnosticsBridge.setNowPlayingExpanded(false)
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.ALBUM,
+            phase = AnimatedArtworkPlaybackPhase.PLAYING,
+            activeDecoders = 1,
+            firstFrameRendered = true,
+            cacheHit = true,
+            visualDynamicActive = true,
+        )
+        val resumedAlbumSnap = AnimatedArtworkDiagnosticsBridge.snapshot()
+        assertEquals(AnimatedArtworkOwner.ALBUM, resumedAlbumSnap.owner)
+        assertEquals(AnimatedArtworkPlaybackPhase.PLAYING, resumedAlbumSnap.phase)
+        assertEquals(1, resumedAlbumSnap.activeDecoders)
+    }
 }

@@ -93,10 +93,22 @@ class AnimatedArtworkRuntime @Inject constructor(
 
     private val _nowPlayingExpanded = MutableStateFlow(false)
     val nowPlayingExpanded: StateFlow<Boolean> = _nowPlayingExpanded.asStateFlow()
+    private val expandedStateLock = Any()
+    private var layerNowPlayingExpanded: Boolean = false
+    private var overlayNowPlayingOccluding: Boolean = false
 
     fun setNowPlayingExpanded(expanded: Boolean) {
+        applyNowPlayingExpanded(synchronized(expandedStateLock) { layerNowPlayingExpanded = expanded; layerNowPlayingExpanded || overlayNowPlayingOccluding })
+    }
+
+    internal fun setNowPlayingOverlayOccluding(occluding: Boolean) {
+        applyNowPlayingExpanded(synchronized(expandedStateLock) { overlayNowPlayingOccluding = occluding; layerNowPlayingExpanded || overlayNowPlayingOccluding })
+    }
+
+    private fun applyNowPlayingExpanded(expanded: Boolean) {
         if (_nowPlayingExpanded.value == expanded) return
         _nowPlayingExpanded.value = expanded
+        AnimatedArtworkDiagnosticsBridge.setNowPlayingExpanded(expanded)
         if (expanded) videoPool.pauseOwner(AnimatedArtworkOwner.ALBUM, AnimatedArtworkVideoPoolPolicy.REASON_OCCLUDED_BY_NOW_PLAYING)
         else videoPool.releaseOwner(AnimatedArtworkOwner.PLAYER, AnimatedArtworkVideoPoolPolicy.REASON_NO_VISIBLE_OWNER)
     }
@@ -230,11 +242,8 @@ internal fun rememberAnimatedArtworkPageState(
     val effectiveKey = if (requestKey == null && prefs.enabled && lastVisibleRef[0]) lastActiveKeyRef[0] else requestKey
     if (requestKey != null) lastActiveKeyRef[0] = requestKey
 
-    val initialWarmHit = remember(
-        runtime, effectiveKey, localSongPathHint, prefs.enabled, prefs.externalSourceEnabled, prefs.externalEndpointUrl, reduceMotion,
-    ) {
-        if (!prefs.enabled || reduceMotion || requestKey == null || album == null) null
-        else runtime?.lookupCachedSync(album, songs, prefs)
+    val initialWarmHit = remember(runtime, effectiveKey, localSongPathHint, prefs.enabled, prefs.externalSourceEnabled, prefs.externalEndpointUrl, reduceMotion) {
+        if (!prefs.enabled || reduceMotion || requestKey == null || album == null) null else runtime?.lookupCachedSync(album, songs, prefs)
     }
     val startCached = initialWarmHit != null && prefs.enabled && !reduceMotion && effectiveKey != null
     val generationRef = remember { longArrayOf(0L) }
@@ -242,13 +251,9 @@ internal fun rememberAnimatedArtworkPageState(
         val nextGen = generationRef[0] + 1L; generationRef[0] = nextGen
         val base = AnimatedArtworkTransitionState(requestGeneration = nextGen - 1L)
         mutableStateOf(
-            if (startCached && effectiveKey != null) {
-                AnimatedArtworkTransitionMath.beginCachedRequest(
-                    previous = base, requestKey = effectiveKey,
-                    isEligible = isVisible && (owner != AnimatedArtworkOwner.PLAYER || (isAudioPlaying && !isSubViewBlocking)),
-                    pageTransitionSettled = pageTransitionSettled,
-                )
-            } else base,
+            if (startCached && effectiveKey != null) AnimatedArtworkTransitionMath.beginCachedRequest(
+                base, effectiveKey, isVisible && (owner != AnimatedArtworkOwner.PLAYER || (isAudioPlaying && !isSubViewBlocking)), pageTransitionSettled,
+            ) else base,
         )
     }
     var resolvedSpec by remember(effectiveKey) { mutableStateOf(if (startCached) initialWarmHit?.spec else null) }
@@ -265,16 +270,12 @@ internal fun rememberAnimatedArtworkPageState(
     val decision = AnimatedArtworkVideoPoolPolicy.evaluate(
         AnimatedArtworkEligibilityInput(
             featureEnabled = prefs.enabled, reduceMotionEnabled = reduceMotion, isAppForeground = isAppForeground,
-            isScreenInteractive = runtime?.isScreenInteractive() ?: true, wifiOnlyEnabled = prefs.wifiOnly,
-            isWifiConnected = runtime?.isWifiConnected() ?: true,
-            albumDetailVisible = owner == AnimatedArtworkOwner.ALBUM && isVisible,
-            albumDetailHasAsset = owner == AnimatedArtworkOwner.ALBUM && resolvedSpec?.hasPlayableVideo == true,
-            albumDetailIsRemoteAsset = owner == AnimatedArtworkOwner.ALBUM && isRemote,
-            albumDetailIsDiskCached = owner == AnimatedArtworkOwner.ALBUM && isDiskCached,
+            isScreenInteractive = runtime?.isScreenInteractive() ?: true, wifiOnlyEnabled = prefs.wifiOnly, isWifiConnected = runtime?.isWifiConnected() ?: true,
+            albumDetailVisible = owner == AnimatedArtworkOwner.ALBUM && isVisible, albumDetailHasAsset = owner == AnimatedArtworkOwner.ALBUM && resolvedSpec?.hasPlayableVideo == true,
+            albumDetailIsRemoteAsset = owner == AnimatedArtworkOwner.ALBUM && isRemote, albumDetailIsDiskCached = owner == AnimatedArtworkOwner.ALBUM && isDiskCached,
             nowPlayingExpanded = if (owner == AnimatedArtworkOwner.PLAYER) isVisible else nowPlayingExpanded,
             nowPlayingHasAsset = owner == AnimatedArtworkOwner.PLAYER && resolvedSpec?.hasPlayableVideo == true,
-            nowPlayingIsRemoteAsset = owner == AnimatedArtworkOwner.PLAYER && isRemote,
-            nowPlayingIsDiskCached = owner == AnimatedArtworkOwner.PLAYER && isDiskCached,
+            nowPlayingIsRemoteAsset = owner == AnimatedArtworkOwner.PLAYER && isRemote, nowPlayingIsDiskCached = owner == AnimatedArtworkOwner.PLAYER && isDiskCached,
             nowPlayingAudioPlaying = isAudioPlaying, nowPlayingSubViewBlocking = isSubViewBlocking,
         ),
     )
@@ -293,12 +294,10 @@ internal fun rememberAnimatedArtworkPageState(
         ) return@LaunchedEffect
         if (isCachedHit && resolvedSpec != null && transition.requestKey == requestKey && prefs.enabled && !reduceMotion) {
             if (cachedPosterBitmap == null && resolvedSpec?.sourceKind == AnimatedArtworkSourceKind.LOCAL_SIDECAR && !isOwnerEligible) {
-                val url = resolvedSpec?.preferredVideoUrl(true)
-                if (url != null && runtime != null && album != null) {
-                    runtime.warmCache.extractLocalSidecarPoster(url)?.let { bmp ->
+                resolvedSpec?.preferredVideoUrl(true)?.let { url ->
+                    if (runtime != null && album != null) runtime.warmCache.extractLocalSidecarPoster(url)?.let { bmp ->
                         val analysis = runtime.recordWarmArtwork(album, songs, resolvedSpec!!, bmp, edgeSample = null, prefs = prefs)
-                        edgeMargins = analysis.edgeMargins
-                        analysis.videoEdgeSample?.let { edgeSample = it; hasVideoEdgeSample = true }
+                        edgeMargins = analysis.edgeMargins; analysis.videoEdgeSample?.let { edgeSample = it; hasVideoEdgeSample = true }
                         cachedPosterBitmap = bmp.asImageBitmap()
                     }
                 }
@@ -335,10 +334,8 @@ internal fun rememberAnimatedArtworkPageState(
             val extracted = spec.preferredVideoUrl(true)?.let { runtime.warmCache.extractLocalSidecarPoster(it) }
             if (extracted != null && transition.requestGeneration == next.requestGeneration) {
                 val analysis = runtime.recordWarmArtwork(album, songs, spec, extracted, edgeSample = null, prefs = prefs)
-                edgeMargins = analysis.edgeMargins
-                analysis.videoEdgeSample?.let { edgeSample = it; hasVideoEdgeSample = true }
-                cachedPosterBitmap = extracted.asImageBitmap()
-                val nextGen = generationRef[0] + 1L; generationRef[0] = nextGen
+                edgeMargins = analysis.edgeMargins; analysis.videoEdgeSample?.let { edgeSample = it; hasVideoEdgeSample = true }
+                cachedPosterBitmap = extracted.asImageBitmap(); val nextGen = generationRef[0] + 1L; generationRef[0] = nextGen
                 transition = AnimatedArtworkTransitionMath.beginCachedRequest(
                     AnimatedArtworkTransitionState(requestGeneration = nextGen - 1L), requestKey, isEligible = false, pageTransitionSettled = pageTransitionSettled,
                 )
@@ -352,53 +349,52 @@ internal fun rememberAnimatedArtworkPageState(
         if (staticBitmap == null || staticBitmap.isRecycled) return@LaunchedEffect
         if ((isCachedHit || hasVideoEdgeSample) && edgeSample != null) { transition = AnimatedArtworkTransitionMath.onEdgeGradientReady(transition, gen, true); return@LaunchedEffect }
         withContext(Dispatchers.Default) { extractEdgeSampleFromBitmap(staticBitmap) }?.let { sample ->
-            if (!hasVideoEdgeSample) edgeSample = sample
-            transition = AnimatedArtworkTransitionMath.onEdgeGradientReady(transition, gen, true)
+            if (!hasVideoEdgeSample) edgeSample = sample; transition = AnimatedArtworkTransitionMath.onEdgeGradientReady(transition, gen, true)
         }
     }
 
     // 3. Synchronize page transition settle, eligibility, immediate disk decode, and decoder events.
     LaunchedEffect(pageTransitionSettled, preserveActivePlaybackDuringTransition, isCachedHit, preserveVisualOnPause) {
         transition = AnimatedArtworkTransitionMath.onPageTransitionSettled(
-            transition, pageTransitionSettled,
-            preserveActivePlaybackDuringTransition || isCachedHit || (owner == AnimatedArtworkOwner.PLAYER && preserveVisualOnPause),
+            transition, pageTransitionSettled, preserveActivePlaybackDuringTransition || isCachedHit || (owner == AnimatedArtworkOwner.PLAYER && preserveVisualOnPause),
         )
     }
     val effectiveOwnerEligible = isOwnerEligible && !isExiting
     val shouldRestorePausedVisual = shouldRestorePausedPlayerHeldVisual(
         owner, isVisible, effectiveOwnerEligible, preserveVisualOnPause, transition.hasAsset,
-        isCachedHit, cachedPosterBitmap != null, transition.phase, handoffAnim.value,
+        isCachedHit, cachedPosterBitmap != null, transition.phase, handoffAnim.value, isAudioPlaying,
     )
-    LaunchedEffect(
-        effectiveOwnerEligible, preserveVisualOnPause, isVisible, shouldRestorePausedVisual,
-        resolvedSpec, preferredUrl, transition.requestGeneration,
-    ) {
+    LaunchedEffect(effectiveOwnerEligible, preserveVisualOnPause, isVisible, nowPlayingExpanded, isAudioPlaying, shouldRestorePausedVisual, resolvedSpec, preferredUrl, transition.requestGeneration) {
         if (shouldRestorePausedVisual) {
-            if (cachedPosterBitmap == null && runtime != null && album != null) {
-                runtime.lookupCachedSync(album, songs, prefs)?.let { hit ->
-                    if (hit.edgeSample != null && edgeSample == null) edgeSample = hit.edgeSample
-                    if (hit.edgeMargins.hasTrim && !edgeMargins.hasTrim) edgeMargins = hit.edgeMargins
-                    cachedPosterBitmap = hit.posterBitmap; isCachedHit = true
-                }
+            if (cachedPosterBitmap == null && runtime != null && album != null) runtime.lookupCachedSync(album, songs, prefs)?.let { hit ->
+                if (hit.edgeSample != null && edgeSample == null) edgeSample = hit.edgeSample
+                if (hit.edgeMargins.hasTrim && !edgeMargins.hasTrim) edgeMargins = hit.edgeMargins
+                cachedPosterBitmap = hit.posterBitmap; isCachedHit = true
             }
-            transition = AnimatedArtworkTransitionMath.restoreHeldVisualState(transition, isEligible = false)
-            handoffAnim.snapTo(1f)
-        } else {
-            transition = AnimatedArtworkTransitionMath.onEligibilityChanged(transition, effectiveOwnerEligible, preserveVisualOnPause)
+            transition = AnimatedArtworkTransitionMath.restoreHeldVisualState(transition, isEligible = false); handoffAnim.snapTo(1f)
+        } else transition = AnimatedArtworkTransitionMath.onEligibilityChanged(transition, effectiveOwnerEligible, preserveVisualOnPause)
+        if (runtime != null) {
+            if (effectiveOwnerEligible && resolvedSpec != null && preferredUrl != null && requestKey != null) {
+                runtime.videoPool.acquireAndPlay(
+                    owner, requestKey, transition.requestGeneration, preferredUrl, resolvedSpec!!.headers,
+                    AnimatedArtworkCachePolicy.shouldWriteToDiskCache(resolvedSpec!!, preferredUrl),
+                    isRemote && prefs.wifiOnly && !runtime.isWifiConnected() && isDiskCached, resolvedSpec!!.mimeType,
+                )
+            } else if (owner == AnimatedArtworkOwner.ALBUM && nowPlayingExpanded) {
+                if (runtime.videoPool.state.value.owner == AnimatedArtworkOwner.ALBUM) {
+                    runtime.videoPool.pauseOwner(AnimatedArtworkOwner.ALBUM, AnimatedArtworkVideoPoolPolicy.REASON_OCCLUDED_BY_NOW_PLAYING)
+                }
+            } else {
+                val pauseReason = if (!isVisible && owner == AnimatedArtworkOwner.ALBUM) AnimatedArtworkVideoPoolPolicy.REASON_OCCLUDED_BY_MODAL else decision.pauseReason ?: "ineligible"
+                runtime.videoPool.pauseOwner(owner, pauseReason)
+            }
         }
-        if (runtime == null) return@LaunchedEffect
-        if (effectiveOwnerEligible && resolvedSpec != null && preferredUrl != null && requestKey != null) {
-            val allowWrite = AnimatedArtworkCachePolicy.shouldWriteToDiskCache(resolvedSpec!!, preferredUrl)
-            val cacheOnly = isRemote && prefs.wifiOnly && !runtime.isWifiConnected() && isDiskCached
-            runtime.videoPool.acquireAndPlay(
-                owner, requestKey, transition.requestGeneration, preferredUrl, resolvedSpec!!.headers,
-                allowWrite, cacheOnly, resolvedSpec!!.mimeType,
+        if (shouldRestorePausedVisual) {
+            val pausedReason = decision.pauseReason ?: if (!isAudioPlaying) AnimatedArtworkVideoPoolPolicy.REASON_AUDIO_PAUSED else "ineligible"
+            AnimatedArtworkDiagnosticsBridge.updateState(
+                AnimatedArtworkOwner.PLAYER, AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK, 0, false,
+                pausedReason, cacheHit = isCachedHit, visualDynamicActive = true,
             )
-        } else {
-            val pauseReason = if (!isVisible && owner == AnimatedArtworkOwner.ALBUM && !nowPlayingExpanded) {
-                AnimatedArtworkVideoPoolPolicy.REASON_OCCLUDED_BY_MODAL
-            } else decision.pauseReason ?: "ineligible"
-            runtime.videoPool.pauseOwner(owner, pauseReason)
         }
     }
     LaunchedEffect(decoderState, isOwnerEligible, transition.requestGeneration) {
@@ -478,11 +474,13 @@ internal fun shouldPreserveAnimatedVisualOnPause(
 internal fun shouldRestorePausedPlayerHeldVisual(
     owner: AnimatedArtworkOwner, isVisible: Boolean, effectiveOwnerEligible: Boolean, preserveVisualOnPause: Boolean,
     hasAsset: Boolean, isCachedHit: Boolean, hasCachedPoster: Boolean,
-    transitionPhase: AnimatedArtworkTransitionPhase, handoffProgress: Float,
-): Boolean = owner == AnimatedArtworkOwner.PLAYER && isVisible && !effectiveOwnerEligible &&
-    preserveVisualOnPause && hasAsset &&
-    (isCachedHit || hasCachedPoster || transitionPhase == AnimatedArtworkTransitionPhase.PAUSED_FALLBACK) &&
-    (transitionPhase == AnimatedArtworkTransitionPhase.PAUSED_FALLBACK || handoffProgress < AnimatedArtworkTransitionMath.COMPLETE_THRESHOLD)
+    transitionPhase: AnimatedArtworkTransitionPhase, handoffProgress: Float, isAudioPlaying: Boolean = false,
+): Boolean {
+    if (owner != AnimatedArtworkOwner.PLAYER || !isVisible || effectiveOwnerEligible || !preserveVisualOnPause || !hasAsset) return false
+    if (isCachedHit && !isAudioPlaying) return true
+    return (isCachedHit || hasCachedPoster || transitionPhase == AnimatedArtworkTransitionPhase.PAUSED_FALLBACK) &&
+        (transitionPhase == AnimatedArtworkTransitionPhase.PAUSED_FALLBACK || handoffProgress < AnimatedArtworkTransitionMath.COMPLETE_THRESHOLD)
+}
 
 private fun AnimatedArtworkTransitionPhase.toPlaybackPhase(): AnimatedArtworkPlaybackPhase = when (this) {
     AnimatedArtworkTransitionPhase.IDLE -> AnimatedArtworkPlaybackPhase.IDLE
