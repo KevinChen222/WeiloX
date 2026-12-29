@@ -11,9 +11,11 @@ class AlbumTrackNumberSlotWidthTest {
 
     @Test
     fun standardOneAndTwoDigitAlbumsPreserveDefaultSlotWidth() {
+        assertEquals(26.dp, ALBUM_TRACK_NUMBER_SLOT_WIDTH)
         assertEquals(ALBUM_TRACK_NUMBER_SLOT_WIDTH, resolveAlbumTrackNumberSlotWidth(0))
         assertEquals(ALBUM_TRACK_NUMBER_SLOT_WIDTH, resolveAlbumTrackNumberSlotWidth(1))
         assertEquals(ALBUM_TRACK_NUMBER_SLOT_WIDTH, resolveAlbumTrackNumberSlotWidth(2))
+        assertEquals(56.dp, ALBUM_TRACK_DIVIDER_START_INDENT)
         assertEquals(
             ALBUM_TRACK_DIVIDER_START_INDENT,
             resolveAlbumTrackDividerStartIndent(ALBUM_TRACK_NUMBER_SLOT_WIDTH),
@@ -34,9 +36,10 @@ class AlbumTrackNumberSlotWidthTest {
 
     @Test
     fun discGroupsComputeMaxWidthFromExplicitTrackNumbersAndFallbackIndices() {
-        val shortSongs = (1..12).map { idx -> fakeSong(id = "s$idx", trackNumber = idx) }
+        val shortSongs = (1..25).map { idx -> fakeSong(id = "s$idx", trackNumber = idx) }
         val shortGroups = shortSongs.groupBy { it.discNumber }.entries.toList()
-        assertEquals(22.dp, resolveAlbumTrackNumberSlotWidthForDiscGroups(shortGroups))
+        assertEquals(26.dp, resolveAlbumTrackNumberSlotWidthForDiscGroups(shortGroups))
+        assertEquals(56.dp, resolveAlbumTrackDividerStartIndent(resolveAlbumTrackNumberSlotWidthForDiscGroups(shortGroups)))
 
         val hundredSongs = (1..105).map { idx -> fakeSong(id = "h$idx", trackNumber = idx) }
         val hundredGroups = hundredSongs.groupBy { it.discNumber }.entries.toList()

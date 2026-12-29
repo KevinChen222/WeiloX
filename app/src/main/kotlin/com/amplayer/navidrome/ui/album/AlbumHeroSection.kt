@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -109,6 +110,20 @@ internal val ALBUM_HERO_TOP_OFFSET =
     DetailCornerChromeMetrics.TopOffset + DetailCornerChromeMetrics.ControlHeight + 24.dp
 internal val ALBUM_ACTION_BUTTON_HEIGHT = 48.dp
 internal val ALBUM_PLAY_BUTTON_WIDTH = 160.dp
+internal val ALBUM_HERO_METADATA_TOP_SPACING = 5.dp
+internal val ALBUM_HERO_METADATA_MIN_HEIGHT = 14.dp
+
+/**
+ * Reserves the metadata row slot while songs are still loading (`!hasSongs`) or whenever any
+ * metadata chip (genre, year, quality badge) is present, preventing Play/Shuffle vertical jumps
+ * on cold entry.
+ */
+internal fun shouldReserveAlbumHeroMetadataSlot(
+    hasSongs: Boolean,
+    hasGenre: Boolean,
+    hasYear: Boolean,
+    hasQualityBadges: Boolean,
+): Boolean = !hasSongs || hasGenre || hasYear || hasQualityBadges
 
 @Composable
 internal fun AlbumHeroSection(
@@ -334,67 +349,83 @@ internal fun AlbumHeroSection(
             )
         }
         val yearLabel = album.year?.takeIf { it > 0 }?.let { stringResource(R.string.bm_year_label, it) }
-        if (genreLabel != null || yearLabel != null || hasQualityBadges) {
-            Spacer(modifier = Modifier.height(5.dp))
-            val metaStyle = AmTheme.typography.caption1.copy(
-                fontSize = 11.sp,
-                lineHeight = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth().testTag("album_detail_metadata"),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
+        val hasMetadataContent = genreLabel != null || yearLabel != null || hasQualityBadges
+        val showMetadataSlot = shouldReserveAlbumHeroMetadataSlot(
+            hasSongs = songs.isNotEmpty(),
+            hasGenre = genreLabel != null,
+            hasYear = yearLabel != null,
+            hasQualityBadges = hasQualityBadges,
+        )
+        if (showMetadataSlot) {
+            Spacer(modifier = Modifier.height(ALBUM_HERO_METADATA_TOP_SPACING))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = ALBUM_HERO_METADATA_MIN_HEIGHT),
+                contentAlignment = Alignment.Center,
             ) {
-                if (genreLabel != null) {
-                    Text(
-                        text = genreLabel, style = metaStyle, color = metaInk,
-                        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                if (hasMetadataContent) {
+                    val metaStyle = AmTheme.typography.caption1.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
                     )
-                    if (yearLabel != null || hasQualityBadges) {
-                        Text(AlbumMetadataFormatter.METADATA_DOT_SEPARATOR, style = metaStyle, color = metaInk, maxLines = 1, softWrap = false)
-                    }
-                }
-                if (yearLabel != null) {
-                    Text(
-                        text = if (hasQualityBadges) "$yearLabel${AlbumMetadataFormatter.METADATA_DOT_SEPARATOR}" else yearLabel,
-                        style = metaStyle, color = metaInk, maxLines = 1, softWrap = false,
-                    )
-                }
-                qualityItems.forEachIndexed { index, (badge, qualityLabel) ->
-                    if (index > 0) {
-                        Text(AlbumMetadataFormatter.METADATA_DOT_SEPARATOR, style = metaStyle, color = metaInk, maxLines = 1, softWrap = false)
-                    }
-                    when {
-                        badge is AudioQualityBadge.DolbyAtmos -> {
-                            val fontScale = LocalDensity.current.fontScale
-                            val atmosMetrics = remember(fontScale) {
-                                NowPlayingIcons.computeDolbyAtmosWordmarkMetrics(
-                                    referenceFontSizeSp = 11.0f, fontScale = fontScale,
-                                    heightToFontRatio = 1.07f, extraBaselineBiasFraction = 0.035f,
-                                )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().testTag("album_detail_metadata"),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (genreLabel != null) {
+                            Text(
+                                text = genreLabel, style = metaStyle, color = metaInk,
+                                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (yearLabel != null || hasQualityBadges) {
+                                Text(AlbumMetadataFormatter.METADATA_DOT_SEPARATOR, style = metaStyle, color = metaInk, maxLines = 1, softWrap = false)
                             }
-                            Image(
-                                painter = rememberVectorPainter(NowPlayingIcons.DolbyAtmosWordmark),
-                                contentDescription = qualityLabel,
-                                colorFilter = ColorFilter.tint(metaInk),
-                                modifier = Modifier
-                                    .size(width = atmosMetrics.widthDp.dp, height = atmosMetrics.heightDp.dp)
-                                    .offset(y = atmosMetrics.verticalOffsetDp.dp),
+                        }
+                        if (yearLabel != null) {
+                            Text(
+                                text = if (hasQualityBadges) "$yearLabel${AlbumMetadataFormatter.METADATA_DOT_SEPARATOR}" else yearLabel,
+                                style = metaStyle, color = metaInk, maxLines = 1, softWrap = false,
                             )
                         }
-                        badge.isLossless -> {
-                            Image(
-                                painter = rememberVectorPainter(NowPlayingIcons.Lossless),
-                                contentDescription = null,
-                                colorFilter = ColorFilter.tint(metaInk),
-                                modifier = Modifier.size(width = 16.dp, height = 8.5.dp),
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(qualityLabel, style = metaStyle, color = metaInk, maxLines = 1, softWrap = false)
+                        qualityItems.forEachIndexed { index, (badge, qualityLabel) ->
+                            if (index > 0) {
+                                Text(AlbumMetadataFormatter.METADATA_DOT_SEPARATOR, style = metaStyle, color = metaInk, maxLines = 1, softWrap = false)
+                            }
+                            when {
+                                badge is AudioQualityBadge.DolbyAtmos -> {
+                                    val fontScale = LocalDensity.current.fontScale
+                                    val atmosMetrics = remember(fontScale) {
+                                        NowPlayingIcons.computeDolbyAtmosWordmarkMetrics(
+                                            referenceFontSizeSp = 11.0f, fontScale = fontScale,
+                                            heightToFontRatio = 1.07f, extraBaselineBiasFraction = 0.035f,
+                                        )
+                                    }
+                                    Image(
+                                        painter = rememberVectorPainter(NowPlayingIcons.DolbyAtmosWordmark),
+                                        contentDescription = qualityLabel,
+                                        colorFilter = ColorFilter.tint(metaInk),
+                                        modifier = Modifier
+                                            .size(width = atmosMetrics.widthDp.dp, height = atmosMetrics.heightDp.dp)
+                                            .offset(y = atmosMetrics.verticalOffsetDp.dp),
+                                    )
+                                }
+                                badge.isLossless -> {
+                                    Image(
+                                        painter = rememberVectorPainter(NowPlayingIcons.Lossless),
+                                        contentDescription = null,
+                                        colorFilter = ColorFilter.tint(metaInk),
+                                        modifier = Modifier.size(width = 16.dp, height = 8.5.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(qualityLabel, style = metaStyle, color = metaInk, maxLines = 1, softWrap = false)
+                                }
+                                else -> Text(qualityLabel, style = metaStyle, color = metaInk, maxLines = 1, softWrap = false)
+                            }
                         }
-                        else -> Text(qualityLabel, style = metaStyle, color = metaInk, maxLines = 1, softWrap = false)
                     }
                 }
             }

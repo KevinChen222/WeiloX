@@ -2468,4 +2468,70 @@ class AlbumZoomControllerTransitionTest {
         assertTrue("Cold bloom bottom must grow monotonically", late.bottomPx > early.bottomPx && late.bottomPx < 2400f)
         assertTrue("Bottom corner radius must tighten toward 0px", early.bottomCornerRadiusPx > late.bottomCornerRadiusPx && late.bottomCornerRadiusPx > 0f)
     }
+
+    @Test
+    fun `tightened dynamic CLOSING handoff keeps C0-C2 overlap inside 0_14 to 0_22, clears C1 early, and aligns closing viewportClipRect top`() {
+        // C0 exits across 0.26 -> 0.14
+        assertEquals(1f, computeAlbumZoomDynamicTallCardAlpha(0.26f, 1f, false, false, true), 1e-4f)
+        assertTrue(computeAlbumZoomDynamicTallCardAlpha(0.20f, 1f, false, false, true) in 0.5f..0.9f)
+        assertEquals(0f, computeAlbumZoomDynamicTallCardAlpha(0.14f, 1f, false, false, true), 1e-4f)
+        assertEquals(0f, computeAlbumZoomDynamicTallCardAlpha(0.10f, 1f, false, false, true), 1e-4f)
+
+        // C2 takes over across 0.22 -> 0.12
+        assertEquals(0f, computeAlbumZoomDynamicSharedCoverAlpha(0.22f, 1f, false, false, true), 1e-4f)
+        assertTrue(computeAlbumZoomDynamicSharedCoverAlpha(0.18f, 1f, false, false, true) in 0.5f..0.8f)
+        assertEquals(1f, computeAlbumZoomDynamicSharedCoverAlpha(0.12f, 1f, false, false, true), 1e-4f)
+
+        // No transparency dip anywhere across the tightened handoff, and overlap strictly inside (0.14, 0.22)
+        for (i in 0..100) {
+            val p = i / 100f
+            val c0 = computeAlbumZoomDynamicTallCardAlpha(p, 1f, false, false, true)
+            val c2 = computeAlbumZoomDynamicSharedCoverAlpha(p, 1f, false, false, true)
+            assertTrue("No transparency dip at p=$p (c0=$c0, c2=$c2)", maxOf(c0, c2) >= 0.55f)
+            if (p <= 0.14f) assertEquals("C0 must be 0 at p=$p", 0f, c0, 1e-4f)
+            if (p >= 0.22f) assertEquals("C2 must be 0 at p=$p", 0f, c2, 1e-4f)
+        }
+
+        // C1 converges early in dynamic close mode (0.94 -> 0.72) while static close stays untouched
+        assertEquals(0.8f, computeAlbumZoomDynamicClosingDetailAlpha(0.70f, 0f, 0.8f), 1e-4f)
+        assertEquals(0f, computeAlbumZoomDynamicClosingDetailAlpha(0.72f, 1f, 0.5f), 1e-4f)
+        assertEquals(1f, computeAlbumZoomDynamicClosingDetailAlpha(0.95f, 1f, 1f), 1e-4f)
+        assertTrue(computeAlbumZoomDynamicClosingDetailAlpha(0.83f, 1f, 0.8f) < 0.5f)
+
+        // Closing viewportClipRect strictly locks top to target grid viewport top for p <= 0.40
+        val fullRect = Rect(0f, 0f, 1080f, 2400f)
+        val sourceBounds = Rect(60f, 200f, 480f, 620f)
+        val sourceVisible = Rect(60f, 280f, 480f, 620f) // clipped at top by "最近播放" header at y=280
+        val interpolatedBaseClip = Rect(0f, 120f, 1080f, 2400f)
+        val lockedClip = resolveAlbumZoomClosingViewportClipRect(
+            baseViewportClipRect = interpolatedBaseClip,
+            sourceBoundsInHost = sourceBounds,
+            sourceVisibleBoundsInHost = sourceVisible,
+            fullViewportRect = fullRect,
+            effectiveVisualProgress = 0.25f,
+        )
+        assertNotNull(lockedClip)
+        assertEquals(280f, lockedClip!!.top, 1e-3f)
+
+        // Even when baseViewportClipRect is null at p=0.39, top clip stays locked at y=280
+        val lockedFromNull = resolveAlbumZoomClosingViewportClipRect(
+            baseViewportClipRect = null,
+            sourceBoundsInHost = sourceBounds,
+            sourceVisibleBoundsInHost = sourceVisible,
+            fullViewportRect = fullRect,
+            effectiveVisualProgress = 0.39f,
+        )
+        assertNotNull(lockedFromNull)
+        assertEquals(280f, lockedFromNull!!.top, 1e-3f)
+
+        // Above 0.60 (full-screen start of close), no abrupt top clip is forced
+        val highProgressClip = resolveAlbumZoomClosingViewportClipRect(
+            baseViewportClipRect = null,
+            sourceBoundsInHost = sourceBounds,
+            sourceVisibleBoundsInHost = sourceVisible,
+            fullViewportRect = fullRect,
+            effectiveVisualProgress = 0.80f,
+        )
+        assertNull(highProgressClip)
+    }
 }

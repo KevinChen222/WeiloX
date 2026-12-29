@@ -1216,7 +1216,8 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                                     return@graphicsLayer
                                 }
                                 val frame = currentFrame()
-                                val detailAlpha = frame.detailContentAlpha * controller.dissolveAlpha
+                                val detailAlpha = controller.dynamicClosingDetailAlpha(frame.detailContentAlpha) *
+                                    controller.dissolveAlpha
                                 if (detailAlpha <= 0.001f) {
                                     alpha = 0f
                                 } else {

@@ -2,15 +2,24 @@ package com.amplayer.navidrome.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
+import com.amplayer.navidrome.core.designsystem.cover.LocalNowPlayingLiveCoverPainterHolder
+import com.amplayer.navidrome.core.designsystem.cover.NowPlayingLiveCoverPainterHolder
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.cover.rememberLiveNowPlayingCoverPainter
+import com.amplayer.navidrome.core.designsystem.cover.resolveMemoryCacheHit
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.lyrics.ui.PositionProvider
 import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerDynamicArtworkActiveProvider
@@ -18,7 +27,10 @@ import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerDynamicArtworkSnaps
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerDynamicArtworkSnapshot
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerLongPressMenuCallbacks
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerMorphDirection
+import com.amplayer.navidrome.core.miniplayer.MiniPlayerMorphEngine
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.sync.RemotePlayQueuePrompt
 import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.ui.artwork.hasActiveDynamicArtworkForSongSync
@@ -41,6 +53,25 @@ import com.amplayer.navidrome.ui.player.NowPlayingTransportActions
 import com.amplayer.navidrome.ui.player.PlaybackPositionSource
 import com.amplayer.navidrome.ui.player.SleepTimerSource
 import ui.feice.mochi.anim.mochiReduceMotion
+
+private const val AMBIENT_FALLBACK_PAINTER_PRIORITY: Int = 0
+
+/** Verifies [syncSong] matches [miniSnapshot] by song & server id; mismatches degrade to static. */
+internal fun resolveVerifiedDynamicArtworkSong(syncSong: Song?, miniSnapshot: MiniPlayerSnapshot?): Song? =
+    if (syncSong == null || miniSnapshot == null) null
+    else syncSong.takeIf { it.id == miniSnapshot.songId && it.serverId == miniSnapshot.serverId }
+
+/** Reconciles Frame-0 [NowPlayingFullScreenHost] state so re-mounting never flashes a stale track. */
+internal fun reconcileNowPlayingFrame0PlaybackState(collected: PlaybackUiState, syncSnapshot: PlaybackUiState): PlaybackUiState {
+    val sameSong = collected.currentSong?.id == syncSnapshot.currentSong?.id &&
+        collected.currentSong?.serverId == syncSnapshot.currentSong?.serverId
+    return if (sameSong && collected.isPlaying == syncSnapshot.isPlaying) collected else syncSnapshot
+}
+
+/** True while Now Playing is expanding or expanded over browse screens, requiring immediate ALBUM pause. */
+internal fun shouldClaimNowPlayingArtworkOcclusion(
+    isVisible: Boolean, isExpanded: Boolean, morphDirection: MiniPlayerMorphDirection,
+): Boolean = isVisible && (isExpanded || morphDirection == MiniPlayerMorphDirection.EXPANDING)
 
 /**
  * Layer 2 Full-Screen Fluid Now Playing Sheet host.
@@ -73,9 +104,18 @@ internal fun AppShellPlayerOverlayHost(
     onDismissRemotePlayQueuePrompt: (() -> Unit)? = null,
 ) {
     val amColors = AmTheme.colors
+    val context = LocalContext.current
     val contextMenu = LocalAmContextMenuState.current
+    val liveCoverHolder = LocalNowPlayingLiveCoverPainterHolder.current
     val miniSnapshot by libraryBrowseViewModel.miniPlayerSnapshot.collectAsStateWithLifecycle()
     val currentMiniPlayerData = remember(miniSnapshot) { miniSnapshot?.toMiniPlayerUiData() }
+    val sharedCoverRequest = remember(miniSnapshot) {
+        miniSnapshot?.let { snap ->
+            snap.coverArtId?.takeUnless(String::isBlank)?.let { coverId ->
+                SubsonicCoverRequest(snap.serverId, coverId, CoverArtTier.ORIGINAL, snap.coverAlbum)
+            }
+        }
+    }
     val activeHeroCoverKey = miniSnapshot?.let { snap ->
         "${snap.serverId.value}:${snap.coverArtId.orEmpty()}"
     }
@@ -109,45 +149,59 @@ internal fun AppShellPlayerOverlayHost(
         isDarkTheme = amColors.isDark,
     )
     val animatedArtworkRuntime = rememberAnimatedArtworkRuntime()
-    val reduceMotion = mochiReduceMotion()
-    val configuration = LocalConfiguration.current
-    val viewportAspect = if (configuration.screenHeightDp > 0) {
-        configuration.screenWidthDp.toFloat() / configuration.screenHeightDp.toFloat()
-    } else {
-        0.45f
+    val shouldOccludeAlbumArtwork = shouldClaimNowPlayingArtworkOcclusion(
+        playerSheetState.isVisible, playerSheetState.isExpanded, playerSheetState.morphDirection,
+    )
+    LaunchedEffect(animatedArtworkRuntime, shouldOccludeAlbumArtwork) {
+        animatedArtworkRuntime?.setNowPlayingOverlayOccluding(shouldOccludeAlbumArtwork)
     }
-    val latestAmbientBitmap by rememberUpdatedState(nowPlayingAmbient.bitmap?.bitmap)
-    val latestViewportAspect by rememberUpdatedState(viewportAspect)
-    val dynamicArtworkActiveProvider: () -> Boolean = remember(
-        animatedArtworkRuntime,
-        libraryBrowseViewModel,
-        reduceMotion,
-    ) {
-        {
-            if (reduceMotion || animatedArtworkRuntime == null) {
-                false
-            } else {
-                animatedArtworkRuntime.hasActiveDynamicArtworkForSongSync(
-                    libraryBrowseViewModel.nowPlayingPlaybackState.value.currentSong,
-                )
-            }
+    DisposableEffect(animatedArtworkRuntime) {
+        onDispose { animatedArtworkRuntime?.setNowPlayingOverlayOccluding(false) }
+    }
+
+    // Pre-seed LocalNowPlayingLiveCoverPainterHolder with Coil's cached thumbnail/hero or pre-warmed
+    // ambient bitmap (priority 0 < PRIORITY_THUMBNAIL) for zero blank-backdrop static expand.
+    val thumbCoverRequest = remember(sharedCoverRequest) { MiniPlayerMorphEngine.resolveMiniPlayerCoverRequest(sharedCoverRequest) }
+    val syncCoverCacheHit = remember(context, sharedCoverRequest, thumbCoverRequest) {
+        sharedCoverRequest?.resolveMemoryCacheHit(context) ?: thumbCoverRequest?.resolveMemoryCacheHit(context)
+    }
+    rememberLiveNowPlayingCoverPainter(
+        context = context, coverRequest = sharedCoverRequest, preview = syncCoverCacheHit?.image, holder = liveCoverHolder,
+        previewPriority = if (syncCoverCacheHit?.isExactTier == true) NowPlayingLiveCoverPainterHolder.PRIORITY_PREVIEW
+        else NowPlayingLiveCoverPainterHolder.PRIORITY_THUMBNAIL,
+    )
+    val ambientFallbackPainter = remember(nowPlayingAmbient.bitmap) {
+        nowPlayingAmbient.bitmap?.bitmap?.takeUnless { it.isRecycled }?.let { bmp ->
+            runCatching { BitmapPainter(bmp.asImageBitmap()) }.getOrNull()
         }
     }
-    val dynamicArtworkSnapshotProvider: () -> MiniPlayerDynamicArtworkSnapshot? = remember(
-        animatedArtworkRuntime,
-        libraryBrowseViewModel,
-        reduceMotion,
-    ) {
+    if (syncCoverCacheHit == null && ambientFallbackPainter != null && liveCoverHolder != null && sharedCoverRequest != null) {
+        SideEffect {
+            liveCoverHolder.publish(sharedCoverRequest.artworkIdentityKey, ambientFallbackPainter, AMBIENT_FALLBACK_PAINTER_PRIORITY, null)
+        }
+    }
+
+    val reduceMotion = mochiReduceMotion()
+    val configuration = LocalConfiguration.current
+    val viewportAspect = if (configuration.screenHeightDp > 0) configuration.screenWidthDp.toFloat() / configuration.screenHeightDp.toFloat() else 0.45f
+    val latestAmbientBitmap by rememberUpdatedState(nowPlayingAmbient.bitmap?.bitmap)
+    val latestViewportAspect by rememberUpdatedState(viewportAspect)
+    val latestMiniSnapshot by rememberUpdatedState(miniSnapshot)
+    val dynamicArtworkActiveProvider: () -> Boolean = remember(animatedArtworkRuntime, libraryBrowseViewModel, reduceMotion) {
         {
-            if (reduceMotion || animatedArtworkRuntime == null) {
-                null
-            } else {
-                animatedArtworkRuntime.peekActiveDynamicSnapshotForSongSync(
-                    song = libraryBrowseViewModel.nowPlayingPlaybackState.value.currentSong,
-                    fallbackStaticBitmap = latestAmbientBitmap,
-                    viewportAspectRatio = latestViewportAspect,
-                )
-            }
+            if (reduceMotion || animatedArtworkRuntime == null) false
+            else animatedArtworkRuntime.hasActiveDynamicArtworkForSongSync(
+                resolveVerifiedDynamicArtworkSong(libraryBrowseViewModel.currentPlaybackSongSync(), latestMiniSnapshot),
+            )
+        }
+    }
+    val dynamicArtworkSnapshotProvider: () -> MiniPlayerDynamicArtworkSnapshot? = remember(animatedArtworkRuntime, libraryBrowseViewModel, reduceMotion) {
+        {
+            if (reduceMotion || animatedArtworkRuntime == null) null
+            else animatedArtworkRuntime.peekActiveDynamicSnapshotForSongSync(
+                song = resolveVerifiedDynamicArtworkSong(libraryBrowseViewModel.currentPlaybackSongSync(), latestMiniSnapshot),
+                fallbackStaticBitmap = latestAmbientBitmap, viewportAspectRatio = latestViewportAspect,
+            )
         }
     }
 
@@ -158,11 +212,7 @@ internal fun AppShellPlayerOverlayHost(
         PlayerSheetOverlay(
             sheetState = playerSheetState,
             enabled = activeServerId != null && miniSnapshot != null,
-            sharedCoverRequest = miniSnapshot?.let { snap ->
-                snap.coverArtId?.takeUnless(String::isBlank)?.let { coverId ->
-                    SubsonicCoverRequest(snap.serverId, coverId, CoverArtTier.ORIGINAL, snap.coverAlbum)
-                }
-            },
+            sharedCoverRequest = sharedCoverRequest,
             sharedCoverTitle = miniSnapshot?.title,
             miniPlayerArtworkBounds = morphAnchors.miniArtworkBounds,
             miniContainerBounds = morphAnchors.miniContainerBounds,
@@ -228,7 +278,11 @@ private fun NowPlayingFullScreenHost(
     onAdoptRemotePlayQueue: ((RemotePlayQueuePrompt) -> Unit)? = null,
     onDismissRemotePlayQueuePrompt: (() -> Unit)? = null,
 ) {
-    val playbackState by libraryBrowseViewModel.nowPlayingPlaybackState.collectAsStateWithLifecycle()
+    val collectedPlaybackState by libraryBrowseViewModel.nowPlayingPlaybackState.collectAsStateWithLifecycle()
+    val playbackState = reconcileNowPlayingFrame0PlaybackState(
+        collected = collectedPlaybackState,
+        syncSnapshot = libraryBrowseViewModel.currentNowPlayingPlaybackStateSync(),
+    )
     val positionSource = remember(libraryBrowseViewModel) {
         PlaybackPositionSource(libraryBrowseViewModel.playbackPositionMs)
     }
@@ -285,7 +339,7 @@ private fun NowPlayingFullScreenHost(
             onRemoveQueueItem = libraryBrowseViewModel::removeQueueItem,
             onMoveQueueItem = libraryBrowseViewModel::moveQueueItem,
             onPlayHistorySong = { song ->
-                if (libraryBrowseViewModel.nowPlayingPlaybackState.value.queueSnapshot.items.isNotEmpty()) {
+                if (libraryBrowseViewModel.playbackState.value.queueSnapshot.items.isNotEmpty()) {
                     libraryBrowseViewModel.playNext(song)
                     libraryBrowseViewModel.skipToNext()
                 } else {
@@ -337,43 +391,17 @@ private fun NowPlayingFullScreenHost(
     }
     val navigationActions = remember(activeServerId, libraryBrowseViewModel, navigator, songActions) {
         NowPlayingNavigationActions(
-            onGoToAlbum = { srv, albumId ->
-                if (activeServerId == srv) {
-                    navigator.openPreparedAlbum(srv, albumId)
-                }
-            },
-            onGoToArtists = { srv, refs ->
-                if (activeServerId == srv) {
-                    navigator.openPreparedArtists(srv, refs)
-                }
-            },
-            onGoToPodcast = { srv, podcastId, fallbackPodcast ->
-                if (activeServerId == srv) {
-                    navigator.openPreparedPodcast(srv, podcastId, fallbackPodcast)
-                }
-            },
-            onPrepareGoToAlbum = { srv, albumId, fallbackSummary ->
-                if (activeServerId == srv) {
-                    libraryBrowseViewModel.prepareAlbumById(
-                        serverId = srv,
-                        albumId = albumId,
-                        fallbackSummary = fallbackSummary,
-                    )
-                }
+            onGoToAlbum = { srv, albumId -> if (activeServerId == srv) navigator.openPreparedAlbum(srv, albumId) },
+            onGoToArtists = { srv, refs -> if (activeServerId == srv) navigator.openPreparedArtists(srv, refs) },
+            onGoToPodcast = { srv, podcastId, fallback -> if (activeServerId == srv) navigator.openPreparedPodcast(srv, podcastId, fallback) },
+            onPrepareGoToAlbum = { srv, albumId, fallback ->
+                if (activeServerId == srv) libraryBrowseViewModel.prepareAlbumById(srv, albumId, fallback)
             },
             onPrepareGoToArtists = { srv, refs ->
-                if (activeServerId == srv && refs.size == 1) {
-                    libraryBrowseViewModel.prepareArtistByRef(srv, refs.first())
-                }
+                if (activeServerId == srv && refs.size == 1) libraryBrowseViewModel.prepareArtistByRef(srv, refs.first())
             },
-            onPrepareGoToPodcast = { srv, podcastId, fallbackPodcast ->
-                if (activeServerId == srv) {
-                    libraryBrowseViewModel.preparePodcastById(
-                        serverId = srv,
-                        podcastId = podcastId,
-                        fallbackPodcast = fallbackPodcast,
-                    )
-                }
+            onPrepareGoToPodcast = { srv, podcastId, fallback ->
+                if (activeServerId == srv) libraryBrowseViewModel.preparePodcastById(srv, podcastId, fallback)
             },
             onShowMediaInfo = songActions::showMediaInfo,
             onDownloadSong = songActions::downloadSong,
@@ -382,7 +410,7 @@ private fun NowPlayingFullScreenHost(
     val morphCallbacks = remember(libraryBrowseViewModel, morphAnchors) {
         NowPlayingMorphCallbacks(
             onHeroArtworkBoundsChanged = { bounds ->
-                val currentCover = libraryBrowseViewModel.nowPlayingPlaybackState.value.currentSong?.let { song ->
+                val currentCover = libraryBrowseViewModel.currentPlaybackSongSync()?.let { song ->
                     "${song.serverId.value}:${song.coverArtId.orEmpty()}"
                 }
                 morphAnchors.heroArtworkCoverKey = currentCover

@@ -15,6 +15,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -186,6 +187,26 @@ internal fun resolveAlbumBackdropWithAnimatedHandoff(
     )
 }
 
+/**
+ * Resolves the dynamic artwork blend published to [AlbumZoomController], gating it to `0f` once
+ * the hero artwork stage has scrolled completely off-screen so sticky-header exits degrade cleanly
+ * to a static list close without flashing an empty melt backdrop or re-capturing an off-screen frame.
+ */
+internal fun resolvePublishedDynamicArtworkBlend(
+    stageClearedOffScreen: Boolean,
+    isCachedHit: Boolean,
+    hasRenderableDynamicFrame: Boolean,
+    isOpening: Boolean,
+    backgroundBlendProgress: Float,
+): Float {
+    if (stageClearedOffScreen) return 0f
+    return when {
+        isCachedHit && hasRenderableDynamicFrame -> 1f
+        !hasRenderableDynamicFrame && isOpening -> 0f
+        else -> if (backgroundBlendProgress.isFinite()) backgroundBlendProgress.coerceIn(0f, 1f) else 0f
+    }
+}
+
 @Composable
 internal fun AlbumDetailAnimatedArtworkBackdropLayer(
     runtime: AnimatedArtworkRuntime?,
@@ -270,10 +291,16 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
     val isClosing = zoomPhase == JellyZoomPhase.CLOSING
     val isDragging = zoomPhase == JellyZoomPhase.DRAGGING
     val isInFlightOrDragging = isOpening || isDragging || isClosing || zoomPhase == JellyZoomPhase.CANCELING
+    val latestScrollOffsetPxProvider by rememberUpdatedState(scrollOffsetPxProvider)
+    val stageClearedOffScreen by remember(heroStageHeightPx) {
+        derivedStateOf {
+            isAlbumDetailStageClearedOffScreen(latestScrollOffsetPxProvider(), heroStageHeightPx)
+        }
+    }
     val enteringNowPlayingPreemption = nowPlayingExpanded && !prevNowPlayingExpanded[0]
     val justLostLiveDecoder = prevDecoderLive[0] && !pageState.isDecoderFirstFrameLive
     val enteringClosing = !prevIsClosing[0] && isClosing
-    val needsImmediateCapture = snapshot.shouldRenderDynamicLayer && (
+    val needsImmediateCapture = !stageClearedOffScreen && snapshot.shouldRenderDynamicLayer && (
         (enteringNowPlayingPreemption && (pageState.isDecoderFirstFrameLive || prevDecoderLive[0])) ||
             (justLostLiveDecoder && retainedFrozenFrame == null && pageState.cachedPosterBitmap == null) ||
             (enteringClosing && pageState.isDecoderFirstFrameLive) ||
@@ -286,11 +313,13 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
         ?: pageState.cachedPosterBitmap
 
     val hasRenderableDynamicFrame = pageState.isDecoderFirstFrameLive || activeFrozenFrame != null
-    val publishedBlend = when {
-        pageState.isCachedHit && hasRenderableDynamicFrame -> 1f
-        !hasRenderableDynamicFrame && isOpening -> 0f
-        else -> snapshot.backgroundBlendProgress.coerceIn(0f, 1f)
-    }
+    val publishedBlend = resolvePublishedDynamicArtworkBlend(
+        stageClearedOffScreen = stageClearedOffScreen,
+        isCachedHit = pageState.isCachedHit,
+        hasRenderableDynamicFrame = hasRenderableDynamicFrame,
+        isOpening = isOpening,
+        backgroundBlendProgress = snapshot.backgroundBlendProgress,
+    )
     val isSettledWithLiveDecoder = zoomPhase == JellyZoomPhase.SETTLED && pageState.isDecoderFirstFrameLive
 
     SideEffect {
@@ -315,15 +344,22 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
             runtime.liveHandoff.unregister(liveHandoffToken)
         }
         if (zoomController != null) {
-            zoomController.activeDynamicArtworkProgress = publishedBlend
-            zoomController.activeDynamicBackdropColor = if (publishedBlend > 0.002f) meltSpec?.stableBackdropColor else null
-            zoomController.activeDynamicEdgeMargins = if (publishedBlend > 0.002f) pageState.edgeMargins else VideoEdgeMargins()
-            when {
-                isSettledWithLiveDecoder -> if (zoomController.activeDynamicFrameBitmap != null) zoomController.activeDynamicFrameBitmap = null
-                publishedBlend > 0.02f && (isInFlightOrDragging || pageState.isCachedHit) -> {
-                    val resolved = immediateCaptured ?: zoomController.activeDynamicFrameBitmap ?: activeFrozenFrame
-                    if (resolved != null && zoomController.activeDynamicFrameBitmap !== resolved) {
-                        zoomController.activeDynamicFrameBitmap = resolved
+            if (stageClearedOffScreen) {
+                zoomController.activeDynamicArtworkProgress = 0f
+                zoomController.activeDynamicBackdropColor = null
+                zoomController.activeDynamicFrameBitmap = null
+                zoomController.activeDynamicEdgeMargins = VideoEdgeMargins()
+            } else {
+                zoomController.activeDynamicArtworkProgress = publishedBlend
+                zoomController.activeDynamicBackdropColor = if (publishedBlend > 0.002f) meltSpec?.stableBackdropColor else null
+                zoomController.activeDynamicEdgeMargins = if (publishedBlend > 0.002f) pageState.edgeMargins else VideoEdgeMargins()
+                when {
+                    isSettledWithLiveDecoder -> if (zoomController.activeDynamicFrameBitmap != null) zoomController.activeDynamicFrameBitmap = null
+                    publishedBlend > 0.02f && (isInFlightOrDragging || pageState.isCachedHit) -> {
+                        val resolved = immediateCaptured ?: zoomController.activeDynamicFrameBitmap ?: activeFrozenFrame
+                        if (resolved != null && zoomController.activeDynamicFrameBitmap !== resolved) {
+                            zoomController.activeDynamicFrameBitmap = resolved
+                        }
                     }
                 }
             }

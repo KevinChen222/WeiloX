@@ -57,13 +57,31 @@ internal class BrowseNavigator(
     }
 
     /**
-     * Navigates to an album from an overlay/player context, dismissing any active zoom overlay
-     * and reusing pre-warmed route state via [LibraryBrowseViewModel.ensureAlbumPrepared].
+     * Navigates to an album from an overlay/player context.
+     *
+     * When the same `(serverId, albumId)` is already open in the active zoomed album overlay
+     * (not closing/handing off), reuses it in place without dismissing or rebuilding. Otherwise
+     * dismisses any different zoom overlay, reuses pre-warmed route state via
+     * [LibraryBrowseViewModel.ensureAlbumPrepared], and pushes onto [navState] (defaulting to
+     * [silentTransition] = `true` so commits underneath an opaque full-screen player mount with
+     * zero horizontal slide-in animation; identical stack-top routes are deduplicated in place).
      */
-    fun openPreparedAlbum(serverId: ServerId, albumId: String) {
+    fun openPreparedAlbum(
+        serverId: ServerId,
+        albumId: String,
+        silentTransition: Boolean = true,
+    ) {
+        if (isSameActiveZoomedAlbum(albumZoomController, serverId, albumId)) {
+            libraryBrowseViewModel.ensureAlbumPrepared(serverId, albumId)
+            return
+        }
         albumZoomController?.dismissImmediately()
         libraryBrowseViewModel.ensureAlbumPrepared(serverId, albumId)
-        navState.pushRoute(BrowseRoute.AlbumDetail(serverId, albumId), onSyncRoute = syncRoute)
+        navState.pushRoute(
+            route = BrowseRoute.AlbumDetail(serverId, albumId),
+            onSyncRoute = syncRoute,
+            silent = silentTransition,
+        )
     }
 
     fun openArtist(artist: Artist) {
@@ -83,13 +101,21 @@ internal class BrowseNavigator(
         }
     }
 
-    fun openPreparedArtists(serverId: ServerId, refs: ImmutableList<ArtistRef>) {
+    fun openPreparedArtists(
+        serverId: ServerId,
+        refs: ImmutableList<ArtistRef>,
+        silentTransition: Boolean = true,
+    ) {
         when {
             refs.size == 1 -> {
                 val ref = refs.first()
                 albumZoomController?.dismissImmediately()
                 libraryBrowseViewModel.ensureArtistPrepared(serverId, ref)
-                navState.pushRoute(BrowseRoute.ArtistDetail(serverId, ref.id, ref.name), onSyncRoute = syncRoute)
+                navState.pushRoute(
+                    route = BrowseRoute.ArtistDetail(serverId, ref.id, ref.name),
+                    onSyncRoute = syncRoute,
+                    silent = silentTransition,
+                )
             }
             refs.size > 1 -> libraryBrowseViewModel.showArtistPicker(refs)
         }
@@ -111,10 +137,23 @@ internal class BrowseNavigator(
         pushRoute(BrowseRoute.PodcastDetail(serverId, podcastId))
     }
 
-    fun openPreparedPodcast(serverId: ServerId, podcastId: String, fallbackPodcast: Podcast? = null) {
+    fun openPreparedPodcast(
+        serverId: ServerId,
+        podcastId: String,
+        fallbackPodcast: Podcast? = null,
+        silentTransition: Boolean = true,
+    ) {
+        if (isSameActiveZoomedPodcast(albumZoomController, serverId, podcastId)) {
+            libraryBrowseViewModel.ensurePodcastPrepared(serverId, podcastId, fallbackPodcast)
+            return
+        }
         albumZoomController?.dismissImmediately()
         libraryBrowseViewModel.ensurePodcastPrepared(serverId, podcastId, fallbackPodcast)
-        navState.pushRoute(BrowseRoute.PodcastDetail(serverId, podcastId), onSyncRoute = syncRoute)
+        navState.pushRoute(
+            route = BrowseRoute.PodcastDetail(serverId, podcastId),
+            onSyncRoute = syncRoute,
+            silent = silentTransition,
+        )
     }
 
     fun openGenre(genreName: String) {
@@ -144,6 +183,28 @@ internal class BrowseNavigator(
     fun openLibrarySub(subPage: LibrarySubPage) {
         pushRoute(BrowseRoute.LibrarySub(subPage))
     }
+}
+
+internal fun isSameActiveZoomedAlbum(
+    zoomController: AlbumZoomController?,
+    serverId: ServerId,
+    albumId: String,
+): Boolean {
+    val zoom = zoomController ?: return false
+    if (!zoom.isBlockingBackNavigation) return false
+    val active = zoom.activeAlbum ?: return false
+    return active.serverId == serverId && active.id == albumId
+}
+
+internal fun isSameActiveZoomedPodcast(
+    zoomController: AlbumZoomController?,
+    serverId: ServerId,
+    podcastId: String,
+): Boolean {
+    val zoom = zoomController ?: return false
+    if (!zoom.isBlockingBackNavigation) return false
+    val active = zoom.activePodcast ?: return false
+    return active.serverId == serverId && active.id == podcastId
 }
 
 @Composable
