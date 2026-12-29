@@ -30,6 +30,7 @@ description: >-
 
 ## 端到端验收闭环
 
+0. **云端编译 / 本机只测分工**：在云端 Remote 完成代码改动时，默认在远端 Linux VM 直接编好待测 APK（如 `:app:assembleDebug` 或未签名/CI 产物）并走完 JVM 门禁；交付给本机 Windows 时，仅需提供 PowerShell 可直接执行的 `adb -s <SERIAL> install -r` 装包与 `content://com.amplayer.navidrome.debug` Automation 驱动命令（无需在 Windows 本地运行 Gradle 编译）。
 1. **构建与静态门禁优先**：末改后先跑交付脚本确认零回归与 `arm64-v8a` Release APK `< 30 MB`：
    ```bash
    JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash scripts/verify-delivery.sh --with-apk

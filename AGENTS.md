@@ -32,6 +32,8 @@
 
 ## 核心校验命令（JDK 17）
 
+> **云端编译、本机只测**：在云端 Remote 改动 WeiloX 时，默认于远端 VM 完成门禁校验与 APK 编译（如 `:app:assembleDebug`），交付时提供本机 Windows PowerShell 可直接执行的 `adb -s <SERIAL> install -r` 与 Automation 测试命令，不在 Windows 本机重复配置编译。
+
 ```bash
 # 模块边界 + 卫生护栏 + 基线防抬高 + 文档完整性 + JVM 单测 + androidTest 编译
 JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew verifyModuleBoundaries verifyJvm :app:verifyHygieneBaselineHistory -PbaselineTargetBranch=main :app:assembleDebugAndroidTest --no-daemon
@@ -43,7 +45,9 @@ JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash scripts/verify-delivery.sh --w
 JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew :core:plugin-runtime:verifyPluginScript :core:plugin-runtime:testPluginContract -PpluginFile=plugins/navidrome --no-daemon
 ```
 
-## 思考度路由建议（同模型系列分级，不跨系列换模型）
+## 思考度路由规则（用户永久授权：`/swarm` 自动按难度分级）
+
+> 开启 `/swarm` 时，**保持与主代理相同的模型系列**（严禁跨系列换模型），并**显式按任务难度为每个 worker 传对应思考度 `model`**（先查同系列可用档位再派发，覆写默认继承主模型规则，无需二次确认）。
 
 - **Low**：只读检索、简单文档/日志核对、按既定脚本跑模拟器/真机 QA 或巡检监控。
 - **Medium**：单模块常规改动、双语文案同步、按清单补齐 Automation 目标或常规单测。
