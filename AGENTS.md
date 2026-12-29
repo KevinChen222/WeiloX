@@ -32,7 +32,8 @@
 
 ## 核心校验命令（JDK 17）
 
-> **云端编译、本机只测**：在云端 Remote 改动 WeiloX 时，默认于远端 VM 完成门禁校验与 APK 编译（如 `:app:assembleDebug`），交付时提供本机 Windows PowerShell 可直接执行的 `adb -s <SERIAL> install -r` 与 Automation 测试命令，不在 Windows 本机重复配置编译。
+> **云端编 Release、本机只测**：在云端 Remote 改动 WeiloX 时，默认于远端 VM 完成门禁校验与 **Release APK 编译（`:app:assembleRelease`，不编 Debug 以免影响性能测试且 Release 已内置完整 ADB Automation）**，交付时提供本机 Windows PowerShell 可直接执行的 `adb -s <SERIAL> install -r` 与 Automation 测试命令。
+> **版本号门禁**：仅当用户明确验收通过、指示合并/提交至 `main` 触发构建发布 test release 时才递增版本号，其余分支开发与验证一律不改版本号。
 
 ```bash
 # 模块边界 + 卫生护栏 + 基线防抬高 + 文档完整性 + JVM 单测 + androidTest 编译
