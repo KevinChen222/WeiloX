@@ -116,15 +116,17 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
     rootCoordinatesProvider: () -> LayoutCoordinates?,
     compactHeaderArtRect: Rect?,
     modifier: Modifier = Modifier,
+    isMorphSettled: Boolean = true,
 ) {
     val pageState = binding.pageState
     val frameHolder = binding.frameHolder
     if (isWideLayout || binding.runtime == null || !pageState.transition.hasAsset) return
     val canMorph = compactHeaderArtRect != null
 
-    val shouldMount by remember(detailProgress, canMorph, isTargetControls, pageState.handoffProgressProvider) {
+    val shouldMount by remember(detailProgress, canMorph, isTargetControls, isMorphSettled, pageState.handoffProgressProvider) {
         derivedStateOf {
-            canMorph &&
+            isMorphSettled &&
+                canMorph &&
                 pageState.handoffProgressProvider() > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD &&
                 NowPlayingSubViewCoverShadowMath.shouldMountMorphLayers(
                     detailProgress = detailProgress.value,

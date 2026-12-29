@@ -358,13 +358,13 @@ class AlbumDetailTrackListStateTest {
         val narrowPhoneInnerWidth = 360.dp - DetailCornerChromeMetrics.HorizontalPadding * 2
         assertTrue("Centered title must keep positive width on 360dp phone", narrowPhoneInnerWidth - twoSlotClearance * 2 >= 90.dp)
 
-        // Frozen frame capture caps at <= 720px and preserves video aspect ratio without distortion
+        // Frozen frame capture caps at <= 540px and preserves video aspect ratio without distortion
         val (sqW, sqH) = computeFrozenFrameCaptureSize(1080, 1440, videoAspectRatio = 1.0f)
-        assertEquals(720, sqW)
-        assertEquals(720, sqH)
+        assertEquals(540, sqW)
+        assertEquals(540, sqH)
         val (tallW, tallH) = computeFrozenFrameCaptureSize(1080, 1440, videoAspectRatio = 0.75f)
-        assertEquals(540, tallW)
-        assertEquals(720, tallH)
+        assertEquals(405, tallW)
+        assertEquals(540, tallH)
     }
 
     @Test

@@ -142,16 +142,38 @@ class NowPlayingIconsAndMetricsTest {
     }
 
     @Test
-    fun `NowPlayingConsoleMetrics keeps fixed bottom dock distance, scales monotonically, and sums exactly to reservedHeight`() {
-        val heights = listOf(520.dp, 580.dp, 635.dp, 690.dp, 760.dp, 850.dp)
+    fun `NowPlayingConsoleMetrics keeps fixed bottom dock above 560dp, compresses small windows smoothly, and sums exactly to reservedHeight`() {
+        val allHeights = listOf(320.dp, 360.dp, 460.dp, 520.dp, 560.dp, 580.dp, 620.dp, 635.dp, 690.dp, 760.dp, 850.dp)
         var prevReserved = 0f
-        heights.forEach { h ->
+        var prevDockBottom = 0f
+        var prevMinArtwork = 0f
+        allHeights.forEach { h ->
             val m = NowPlayingConsoleMetrics.forPortraitStageHeight(h)
-            assertEquals(
-                "Portrait dock bottom padding must stay fixed regardless of screen height",
-                NowPlayingConsoleMetrics.FIXED_DOCK_BOTTOM_PADDING,
-                m.dockBottomPadding,
-            )
+            if (h >= 560.dp) {
+                assertEquals(
+                    "Portrait dock bottom padding must stay fixed at 44dp for stageHeight >= 560dp ($h)",
+                    NowPlayingConsoleMetrics.FIXED_DOCK_BOTTOM_PADDING,
+                    m.dockBottomPadding,
+                )
+                assertEquals(
+                    "Artwork min side must stay 120dp for stageHeight >= 560dp ($h)",
+                    NowPlayingConsoleMetrics.DEFAULT_MIN_ARTWORK_SIDE,
+                    m.minArtworkSide,
+                )
+            } else {
+                assertTrue(
+                    "Small-window dock bottom padding must compress below 44dp at $h",
+                    m.dockBottomPadding < NowPlayingConsoleMetrics.FIXED_DOCK_BOTTOM_PADDING,
+                )
+                assertTrue(
+                    "Small-window dock bottom padding must stay >= 10dp at $h",
+                    m.dockBottomPadding >= 10.dp,
+                )
+                assertTrue(
+                    "Small-window minArtworkSide must compress into [64dp, 120dp) at $h",
+                    m.minArtworkSide >= 64.dp && m.minArtworkSide < 120.dp,
+                )
+            }
             val expectedSum = 46f +
                 m.progressToTransportGap.value +
                 68f +
@@ -162,19 +184,47 @@ class NowPlayingIconsAndMetricsTest {
                 m.dockBottomPadding.value
             assertEquals("reservedHeight must equal exact mounted console sum at $h", expectedSum, m.reservedHeight.value, 1e-3f)
             assertTrue("reservedHeight must be monotonic", m.reservedHeight.value >= prevReserved - 1e-3f)
+            assertTrue("dockBottomPadding must be monotonic", m.dockBottomPadding.value >= prevDockBottom - 1e-3f)
+            assertTrue("minArtworkSide must be monotonic", m.minArtworkSide.value >= prevMinArtwork - 1e-3f)
             prevReserved = m.reservedHeight.value
+            prevDockBottom = m.dockBottomPadding.value
+            prevMinArtwork = m.minArtworkSide.value
         }
 
+        // >= 620dp fullscreen band stays pixel-identical to reference Standard/Compact interpolation
         val standard = NowPlayingConsoleMetrics.forPortraitStageHeight(760.dp)
-        assertEquals(26.dp, NowPlayingConsoleMetrics.Standard.progressToTransportGap)
-        assertEquals(30.dp, NowPlayingConsoleMetrics.Standard.transportToVolumeGap)
-        assertEquals(296.dp, NowPlayingConsoleMetrics.Standard.reservedHeight)
-        assertEquals(NowPlayingConsoleMetrics.Standard.reservedHeight.value, standard.reservedHeight.value, 1e-3f)
+        assertEquals(26.dp, standard.progressToTransportGap)
+        assertEquals(30.dp, standard.transportToVolumeGap)
+        assertEquals(10.dp, standard.volumeToDockGap)
+        assertEquals(30.dp, standard.trackInfoBottomGap)
+        assertEquals(296.dp.value, standard.reservedHeight.value, 1e-3f)
         assertEquals(44.dp, standard.dockBottomPadding)
+        assertEquals(120.dp, standard.minArtworkSide)
 
-        val compact = NowPlayingConsoleMetrics.forPortraitStageHeight(560.dp)
-        assertEquals(NowPlayingConsoleMetrics.Compact.reservedHeight.value, compact.reservedHeight.value, 1e-3f)
-        assertEquals(44.dp, compact.dockBottomPadding)
+        val midFullscreen = NowPlayingConsoleMetrics.forPortraitStageHeight(690.dp)
+        assertEquals(20.dp.value, midFullscreen.progressToTransportGap.value, 1e-3f)
+        assertEquals(25.dp.value, midFullscreen.transportToVolumeGap.value, 1e-3f)
+        assertEquals(8.dp.value, midFullscreen.volumeToDockGap.value, 1e-3f)
+        assertEquals(22.dp.value, midFullscreen.trackInfoBottomGap.value, 1e-3f)
+        assertEquals(44.dp, midFullscreen.dockBottomPadding)
+        assertEquals(120.dp, midFullscreen.minArtworkSide)
+
+        // Transition band 560..620dp holds Compact continuously
+        for (h in listOf(560.dp, 580.dp, 620.dp)) {
+            val compact = NowPlayingConsoleMetrics.forPortraitStageHeight(h)
+            assertEquals(NowPlayingConsoleMetrics.Compact.reservedHeight.value, compact.reservedHeight.value, 1e-3f)
+            assertEquals(44.dp, compact.dockBottomPadding)
+            assertEquals(120.dp, compact.minArtworkSide)
+        }
+
+        // Small-window floor at 360dp reaches 10dp dock bottom and 64dp artwork lower bound
+        val smallFloor = NowPlayingConsoleMetrics.forPortraitStageHeight(360.dp)
+        assertEquals(10.dp.value, smallFloor.dockBottomPadding.value, 1e-3f)
+        assertEquals(64.dp.value, smallFloor.minArtworkSide.value, 1e-3f)
+        assertEquals(6.dp.value, smallFloor.progressToTransportGap.value, 1e-3f)
+        assertEquals(8.dp.value, smallFloor.transportToVolumeGap.value, 1e-3f)
+        assertEquals(2.dp.value, smallFloor.volumeToDockGap.value, 1e-3f)
+        assertEquals(6.dp.value, smallFloor.trackInfoBottomGap.value, 1e-3f)
     }
 
     @Test

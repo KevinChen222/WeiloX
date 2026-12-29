@@ -321,9 +321,11 @@ class MiniPlayerMorphEngineTest {
             expandedHandoffLatched = false,
         )
 
-        // EXPANDING: miniChrome fades swiftly over [0.00, 0.12] so the expanding thumbnail never
-        // cuts into title text; fullContent reveals over [0.34, 0.84] -> already active at p=0.50!
-        val expMiniGone = frameAt(0.12f, MiniPlayerMorphDirection.EXPANDING)
+        // EXPANDING: miniChrome fades swiftly over [0.00, 0.10] so the expanding thumbnail never
+        // overlaps the first character of title text; fullContent reveals over [0.34, 0.84].
+        val expMiniMid = frameAt(0.05f, MiniPlayerMorphDirection.EXPANDING)
+        assertEquals(0.5f, expMiniMid.miniChromeAlpha, 1e-4f)
+        val expMiniGone = frameAt(0.10f, MiniPlayerMorphDirection.EXPANDING)
         assertEquals(0f, expMiniGone.miniChromeAlpha, 1e-4f)
         val expEarly = frameAt(0.34f, MiniPlayerMorphDirection.EXPANDING)
         assertEquals(0f, expEarly.miniChromeAlpha, 1e-4f)
@@ -354,20 +356,24 @@ class MiniPlayerMorphEngineTest {
         assertEquals(1f, expDone.fullContentAlpha, 1e-4f)
         assertEquals(1f, expDone.fullBackgroundAlpha, 1e-4f)
 
-        // COLLAPSING: fullContent swiftly exits over [0.96, 0.72] before cover descends past title row,
-        // miniChrome begins revealing past mid-collapse at p=0.54 (visible at p=0.45) and reaches 1.0f at p=0.14!
+        // COLLAPSING: fullContent swiftly exits over [0.96, 0.72] before cover descends past title row;
+        // miniChrome stays hidden until p=0.22 (staggered behind outer vessel return [0.24, 0.04])
+        // and reaches full 1.0f at p=0.06 before resting handoff.
         val colEarlyExit = frameAt(0.72f, MiniPlayerMorphDirection.COLLAPSING)
         assertEquals(0f, colEarlyExit.fullContentAlpha, 1e-4f)
         val colHalf = frameAt(0.52f, MiniPlayerMorphDirection.COLLAPSING)
         assertEquals(0f, colHalf.fullContentAlpha, 1e-4f)
+        assertEquals(0f, colHalf.miniChromeAlpha, 1e-4f)
 
-        val colMid = frameAt(0.45f, MiniPlayerMorphDirection.COLLAPSING)
-        assertTrue(
-            "Collapse miniChromeAlpha must already be revealing at p=0.45 (actual=${colMid.miniChromeAlpha})",
-            colMid.miniChromeAlpha > 0.01f && colMid.miniChromeAlpha < 0.8f,
-        )
+        val colChromeStart = frameAt(0.22f, MiniPlayerMorphDirection.COLLAPSING)
+        assertEquals(0f, colChromeStart.miniChromeAlpha, 1e-4f)
 
-        val colLanding = frameAt(0.14f, MiniPlayerMorphDirection.COLLAPSING)
+        val colChromeMid = frameAt(0.14f, MiniPlayerMorphDirection.COLLAPSING)
+        assertEquals(0.5f, colChromeMid.miniChromeAlpha, 1e-4f)
+        assertEquals(0f, colChromeMid.fullBackgroundAlpha, 1e-4f)
+        assertEquals(0f, colChromeMid.fullContentAlpha, 1e-4f)
+
+        val colLanding = frameAt(0.06f, MiniPlayerMorphDirection.COLLAPSING)
         assertEquals(1f, colLanding.miniChromeAlpha, 1e-4f)
         assertEquals(0f, colLanding.fullBackgroundAlpha, 1e-4f)
         assertEquals(0f, colLanding.fullContentAlpha, 1e-4f)
@@ -1697,6 +1703,76 @@ class MiniPlayerMorphEngineTest {
         assertTrue(
             "Remaining cover Y-dip at collapse handoff must be invisible sub-pixel (<= 0.35px @ 3x, actual=${remainingDipPx}px at p=$handoffProgress)",
             remainingDipPx <= 0.35f,
+        )
+    }
+
+    @Test
+    fun `compact artwork anchor moves fullBackgroundAlpha earlier from 0_04 to 0_36 and updates expand occlusion`() {
+        assertEquals(0.04f, MiniPlayerMorphEngine.COMPACT_ANCHOR_BACKGROUND_FADE_START_PROGRESS, 1e-6f)
+        assertEquals(0.36f, MiniPlayerMorphEngine.COMPACT_ANCHOR_BACKGROUND_FADE_END_PROGRESS, 1e-6f)
+
+        // Compact anchor background fades [0.04, 0.36] symmetrically across EXPANDING and COLLAPSING
+        for (dir in MiniPlayerMorphDirection.entries) {
+            fun compactBg(p: Float) = MiniPlayerMorphEngine.computeFrame(
+                rawProgress = p,
+                direction = dir,
+                miniContainerRect = miniContainer,
+                miniArtworkRect = miniArtwork,
+                fullContainerRect = fullRect,
+                targetArtworkRect = Rect(60f, 168f, 234f, 342f),
+                miniCornerRadiusPx = 68f,
+                screenCornerRadiusPx = 96f,
+                targetArtworkScale = 1f,
+                targetArtworkCornerDp = 8f,
+                densityPxPerDp = density,
+                isDragging = true,
+                useCompactArtworkAnchor = true,
+            ).fullBackgroundAlpha
+
+            assertEquals("Compact anchor bg at p=0.00 ($dir)", 0f, compactBg(0.00f), 1e-6f)
+            assertEquals("Compact anchor bg at p=0.04 ($dir)", 0f, compactBg(0.04f), 1e-6f)
+            assertEquals("Compact anchor bg midpoint at p=0.20 ($dir)", 0.5f, compactBg(0.20f), 1e-4f)
+            assertEquals("Compact anchor bg at p=0.36 ($dir)", 1f, compactBg(0.36f), 1e-6f)
+            assertEquals("Compact anchor bg at p=0.50 ($dir)", 1f, compactBg(0.50f), 1e-6f)
+        }
+
+        // Standard hero anchor preserves [0.14, 0.74]
+        assertEquals(0f, MiniPlayerMorphEngine.computeFullBackgroundAlpha(0.14f, useCompactArtworkAnchor = false), 1e-6f)
+        assertEquals(0.5f, MiniPlayerMorphEngine.computeFullBackgroundAlpha(0.44f, useCompactArtworkAnchor = false), 1e-4f)
+        assertEquals(1f, MiniPlayerMorphEngine.computeFullBackgroundAlpha(0.74f, useCompactArtworkAnchor = false), 1e-6f)
+
+        // Expand occlusion matches the earlier 0.36f opaque point for compact anchor
+        assertFalse(
+            MiniPlayerMorphEngine.isVesselExpandOccluded(
+                progress = 0.359f,
+                direction = MiniPlayerMorphDirection.EXPANDING,
+                isDragging = false,
+                useCompactArtworkAnchor = true,
+            ),
+        )
+        assertTrue(
+            MiniPlayerMorphEngine.isVesselExpandOccluded(
+                progress = 0.36f,
+                direction = MiniPlayerMorphDirection.EXPANDING,
+                isDragging = false,
+                useCompactArtworkAnchor = true,
+            ),
+        )
+        assertFalse(
+            MiniPlayerMorphEngine.isVesselExpandOccluded(
+                progress = 0.40f,
+                direction = MiniPlayerMorphDirection.EXPANDING,
+                isDragging = true,
+                useCompactArtworkAnchor = true,
+            ),
+        )
+        assertFalse(
+            MiniPlayerMorphEngine.isVesselExpandOccluded(
+                progress = 0.40f,
+                direction = MiniPlayerMorphDirection.COLLAPSING,
+                isDragging = false,
+                useCompactArtworkAnchor = true,
+            ),
         )
     }
 }

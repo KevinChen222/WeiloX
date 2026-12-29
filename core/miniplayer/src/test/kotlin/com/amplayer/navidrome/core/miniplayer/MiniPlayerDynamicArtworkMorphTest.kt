@@ -199,12 +199,12 @@ class MiniPlayerDynamicArtworkMorphTest {
                     isDragging = false,
                 )
 
-                // Zero opacity vacuum: Layer 2.5 stays 1f opaque through p=0.92 while settled backdrop
-                // fades in [0.84, 0.985] before Layer 2.5 hands off [0.92, 0.996].
+                // Zero opacity vacuum: Layer 3 settled backdrop reaches 1f across [0.88, 0.965]
+                // while Layer 2.5 stays 1f opaque through 0.975 before handing off [0.975, 0.996].
                 val combinedOpacity = 1f - (1f - frame.settledBackdropAlpha) * (1f - frame.tallCardLayerAlpha)
                 assertTrue(
                     "Opacity vacuum detected at p=$p ($dir): tall=${frame.tallCardLayerAlpha}, settled=${frame.settledBackdropAlpha}, combined=$combinedOpacity",
-                    combinedOpacity >= 0.94f,
+                    combinedOpacity >= 0.9999f,
                 )
                 if (p <= MiniPlayerDynamicMorphMath.TALL_CARD_HANDOFF_START + 1e-5f) {
                     assertEquals("Layer 2.5 must be 100% opaque at p=$p ($dir)", 1f, frame.tallCardLayerAlpha, 1e-6f)
@@ -238,19 +238,31 @@ class MiniPlayerDynamicArtworkMorphTest {
                 )
             }
         }
+
+        // Narrowed Layer 2.5 -> Layer 3 handoff window prevents double-image ghosting
+        assertEquals(0.88f, MiniPlayerDynamicMorphMath.SETTLED_BACKDROP_FADE_START, 1e-6f)
+        assertEquals(0.965f, MiniPlayerDynamicMorphMath.SETTLED_BACKDROP_FADE_END, 1e-6f)
+        assertEquals(0.975f, MiniPlayerDynamicMorphMath.TALL_CARD_HANDOFF_START, 1e-6f)
+        assertEquals(0.996f, MiniPlayerDynamicMorphMath.TALL_CARD_HANDOFF_END, 1e-6f)
+        assertEquals(0f, MiniPlayerDynamicMorphMath.computeSettledBackdropAlpha(0.88f), 1e-6f)
+        assertEquals(1f, MiniPlayerDynamicMorphMath.computeSettledBackdropAlpha(0.965f), 1e-6f)
+        assertEquals(1f, MiniPlayerDynamicMorphMath.computeTallCardLayerAlpha(0.970f), 1e-6f)
+        assertEquals(1f, MiniPlayerDynamicMorphMath.computeSettledBackdropAlpha(0.970f), 1e-6f)
+        assertEquals(1f, MiniPlayerDynamicMorphMath.computeTallCardLayerAlpha(0.975f), 1e-6f)
+        assertEquals(0f, MiniPlayerDynamicMorphMath.computeTallCardLayerAlpha(0.996f), 1e-6f)
     }
 
     @Test
     fun `outer vessel and launch thumb crossfade ranges match double-layer nested specification`() {
-        // Expand outerVesselAlpha: [0.08, 0.36] -> 1f..0f
-        assertEquals(1f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.08f, MiniPlayerMorphDirection.EXPANDING), 1e-6f)
-        assertEquals(0.5f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.22f, MiniPlayerMorphDirection.EXPANDING), 1e-4f)
-        assertEquals(0f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.36f, MiniPlayerMorphDirection.EXPANDING), 1e-6f)
+        // Expand outerVesselAlpha: [0.04, 0.22] -> 1f..0f
+        assertEquals(1f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.04f, MiniPlayerMorphDirection.EXPANDING), 1e-6f)
+        assertEquals(0.5f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.13f, MiniPlayerMorphDirection.EXPANDING), 1e-4f)
+        assertEquals(0f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.22f, MiniPlayerMorphDirection.EXPANDING), 1e-6f)
 
-        // Collapse outerVesselAlpha: [0.38, 0.06] -> 0f..1f
-        assertEquals(0f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.38f, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
-        assertEquals(0.5f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.22f, MiniPlayerMorphDirection.COLLAPSING), 1e-4f)
-        assertEquals(1f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.06f, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
+        // Collapse outerVesselAlpha: [0.24, 0.04] -> 0f..1f
+        assertEquals(0f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.24f, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
+        assertEquals(0.5f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.14f, MiniPlayerMorphDirection.COLLAPSING), 1e-4f)
+        assertEquals(1f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.04f, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
 
         // Expand launchThumbCrossfadeAlpha: [0.00, 0.20] -> 1f..0f
         assertEquals(1f, MiniPlayerDynamicMorphMath.computeLaunchThumbCrossfadeAlpha(0.00f, MiniPlayerMorphDirection.EXPANDING), 1e-6f)
@@ -262,7 +274,8 @@ class MiniPlayerDynamicArtworkMorphTest {
         assertEquals(0.5f, MiniPlayerDynamicMorphMath.computeLaunchThumbCrossfadeAlpha(0.12f, MiniPlayerMorphDirection.COLLAPSING), 1e-4f)
         assertEquals(1f, MiniPlayerDynamicMorphMath.computeLaunchThumbCrossfadeAlpha(0.02f, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
 
-        // Corner radius peaks at max(32dp, screenCorner) mid-flight, hits screenCorner near full, then 0f
+        // Corner radius peaks at max(32dp, screenCorner) mid-flight, hits screenCorner at p=0.80, then 0f
+        assertEquals(0.80f, MiniPlayerDynamicMorphMath.CORNER_FLUSH_START_PROGRESS, 1e-6f)
         val smallScreenCornerPx = 40f // < 32dp * 2.625 = 84px
         val peakFrame = MiniPlayerDynamicMorphMath.computeFrame(
             rawProgress = MiniPlayerDynamicMorphMath.CORNER_PEAK_PROGRESS,
@@ -282,18 +295,70 @@ class MiniPlayerDynamicArtworkMorphTest {
             densityPxPerDp = density,
         )
         assertEquals(smallScreenCornerPx, preFlushFrame.cardCornerPx, 1e-3f)
+        val midFlushFrame = MiniPlayerDynamicMorphMath.computeFrame(
+            rawProgress = 0.90f,
+            direction = MiniPlayerMorphDirection.EXPANDING,
+            miniArtworkRect = miniArtwork,
+            fullContainerRect = fullRect,
+            screenCornerRadiusPx = smallScreenCornerPx,
+            densityPxPerDp = density,
+        )
+        assertEquals(smallScreenCornerPx * 0.5f, midFlushFrame.cardCornerPx, 1e-2f)
     }
 
     @Test
-    fun `mid-flight reverse drag preserves strict C0 C1 continuity with zero geometry jump`() {
+    fun `expand and collapse dynamic channels preserve strict C0 C1 continuity and smooth handoff`() {
         val steps = 400
-        var prevExp: MiniPlayerDynamicMorphFrame? = null
-        var maxRectEdgeStepPx = 0f
-        var maxCornerStepPx = 0f
-        var maxAlphaStep = 0f
+        for (dir in MiniPlayerMorphDirection.entries) {
+            var prevFrame: MiniPlayerDynamicMorphFrame? = null
+            var maxRectEdgeStepPx = 0f
+            var maxCornerStepPx = 0f
+            var maxVesselOrThumbAlphaStep = 0f
+            var maxHandoffAlphaStep = 0f
 
-        for (i in 0..steps) {
-            val p = i.toFloat() / steps.toFloat()
+            for (i in 0..steps) {
+                val p = i.toFloat() / steps.toFloat()
+                val frame = MiniPlayerDynamicMorphMath.computeFrame(
+                    rawProgress = p,
+                    direction = dir,
+                    miniArtworkRect = miniArtwork,
+                    fullContainerRect = fullRect,
+                    screenCornerRadiusPx = screenCornerPx,
+                    densityPxPerDp = density,
+                    isDragging = true,
+                )
+
+                prevFrame?.let { prev ->
+                    val edgeStep = maxOf(
+                        abs(frame.innerCardRect.left - prev.innerCardRect.left),
+                        abs(frame.innerCardRect.top - prev.innerCardRect.top),
+                        abs(frame.innerCardRect.right - prev.innerCardRect.right),
+                        abs(frame.innerCardRect.bottom - prev.innerCardRect.bottom),
+                    )
+                    if (edgeStep > maxRectEdgeStepPx) maxRectEdgeStepPx = edgeStep
+                    val cornerStep = abs(frame.cardCornerPx - prev.cardCornerPx)
+                    if (cornerStep > maxCornerStepPx) maxCornerStepPx = cornerStep
+                    val vesselThumbStep = maxOf(
+                        abs(frame.outerVesselAlpha - prev.outerVesselAlpha),
+                        abs(frame.launchThumbCrossfadeAlpha - prev.launchThumbCrossfadeAlpha),
+                        abs(frame.settledBackdropAlpha - prev.settledBackdropAlpha),
+                    )
+                    if (vesselThumbStep > maxVesselOrThumbAlphaStep) maxVesselOrThumbAlphaStep = vesselThumbStep
+                    val handoffStep = abs(frame.tallCardLayerAlpha - prev.tallCardLayerAlpha)
+                    if (handoffStep > maxHandoffAlphaStep) maxHandoffAlphaStep = handoffStep
+                }
+                prevFrame = frame
+            }
+
+            assertTrue("innerCardRect edge velocity ($dir) must stay smooth (maxEdgeStep=${maxRectEdgeStepPx}px)", maxRectEdgeStepPx <= 18f)
+            assertTrue("cardCornerPx ($dir) must stay C0/C1 smooth (maxCornerStep=${maxCornerStepPx}px)", maxCornerStepPx <= 3.5f)
+            assertTrue("Vessel/thumb/backdrop alphas ($dir) must stay smooth (maxStep=$maxVesselOrThumbAlphaStep)", maxVesselOrThumbAlphaStep <= 0.06f)
+            assertTrue("Narrowed tall-card handoff alpha ($dir) must stay C0/C1 smooth (maxStep=$maxHandoffAlphaStep)", maxHandoffAlphaStep <= 0.19f)
+        }
+
+        // Handoff alphas remain strictly direction-invariant across mid-flight reversals
+        for (i in 0..100) {
+            val p = i / 100f
             val exp = MiniPlayerDynamicMorphMath.computeFrame(
                 rawProgress = p,
                 direction = MiniPlayerMorphDirection.EXPANDING,
@@ -312,38 +377,9 @@ class MiniPlayerDynamicArtworkMorphTest {
                 densityPxPerDp = density,
                 isDragging = true,
             )
-
-            // Direction flip at any p has 0px geometry, corner, scale, and handoff jump
-            assertEquals("innerCardRect must be direction-invariant at p=$p", exp.innerCardRect, col.innerCardRect)
-            assertEquals("cardCornerPx must be direction-invariant at p=$p", exp.cardCornerPx, col.cardCornerPx, 1e-6f)
-            assertEquals("contentScale must be direction-invariant at p=$p", exp.contentScale, col.contentScale, 1e-6f)
             assertEquals("tallCardLayerAlpha must be direction-invariant at p=$p", exp.tallCardLayerAlpha, col.tallCardLayerAlpha, 1e-6f)
             assertEquals("settledBackdropAlpha must be direction-invariant at p=$p", exp.settledBackdropAlpha, col.settledBackdropAlpha, 1e-6f)
-
-            prevExp?.let { prev ->
-                val edgeStep = maxOf(
-                    abs(exp.innerCardRect.left - prev.innerCardRect.left),
-                    abs(exp.innerCardRect.top - prev.innerCardRect.top),
-                    abs(exp.innerCardRect.right - prev.innerCardRect.right),
-                    abs(exp.innerCardRect.bottom - prev.innerCardRect.bottom),
-                )
-                if (edgeStep > maxRectEdgeStepPx) maxRectEdgeStepPx = edgeStep
-                val cornerStep = abs(exp.cardCornerPx - prev.cardCornerPx)
-                if (cornerStep > maxCornerStepPx) maxCornerStepPx = cornerStep
-                val alphaStep = maxOf(
-                    abs(exp.outerVesselAlpha - prev.outerVesselAlpha),
-                    abs(exp.launchThumbCrossfadeAlpha - prev.launchThumbCrossfadeAlpha),
-                    abs(exp.tallCardLayerAlpha - prev.tallCardLayerAlpha),
-                    abs(exp.settledBackdropAlpha - prev.settledBackdropAlpha),
-                )
-                if (alphaStep > maxAlphaStep) maxAlphaStep = alphaStep
-            }
-            prevExp = exp
         }
-
-        assertTrue("innerCardRect edge velocity must stay smooth (maxEdgeStep=${maxRectEdgeStepPx}px)", maxRectEdgeStepPx <= 18f)
-        assertTrue("cardCornerPx must stay C0/C1 smooth (maxCornerStep=${maxCornerStepPx}px)", maxCornerStepPx <= 10f)
-        assertTrue("Alphas must stay C0/C1 smooth (maxAlphaStep=$maxAlphaStep)", maxAlphaStep <= 0.06f)
 
         // Collapse lower breach rides the landing cushion synchronously without exceeding cap
         val cushionFrame = MiniPlayerDynamicMorphMath.computeFrame(
@@ -360,6 +396,194 @@ class MiniPlayerDynamicArtworkMorphTest {
             "Collapse cushion dip must remain within MAX_COLLAPSE_CUSHION_BOTTOM_DIP_DP cap",
             dipPx <= MiniPlayerMorphEngine.MAX_COLLAPSE_CUSHION_BOTTOM_DIP_DP * density + 0.5f,
         )
+    }
+
+    @Test
+    fun `hard envelope clamp keeps innerCardRect strictly inside outerContainerRect for regular and compact dock`() {
+        val regularMiniContainer = Rect(42f, 2040f, 1038f, 2176f)
+        val regularMiniArtwork = Rect(68f, 2060f, 162f, 2154f)
+        val compactMiniContainer = Rect(248f, 2204f, 920f, 2320f)
+        val compactMiniArtwork = Rect(280f, 2222f, 359f, 2301f)
+        val heroArtwork = Rect(84f, 300f, 996f, 1212f)
+        val regularDockTopPx = regularMiniContainer.bottom + 7f * density
+
+        val dockConfigs = listOf(
+            Triple("regular", regularMiniContainer, regularMiniArtwork),
+            Triple("compact", compactMiniContainer, compactMiniArtwork),
+        )
+
+        for ((label, miniContainer, miniArt) in dockConfigs) {
+            val miniCornerPx = miniContainer.height * 0.5f
+            for (dir in MiniPlayerMorphDirection.entries) {
+                var prevExpandCard: Rect? = null
+                var maxReleaseStepPx = 0f
+                val samples = buildList {
+                    if (dir == MiniPlayerMorphDirection.COLLAPSING) {
+                        addAll(listOf(-0.14f, -0.05f, -0.01f))
+                    }
+                    for (step in 0..200) add(step / 200f)
+                }
+                for (rawP in samples) {
+                    val outerFrame = MiniPlayerMorphEngine.computeFrame(
+                        rawProgress = rawP,
+                        direction = dir,
+                        miniContainerRect = miniContainer,
+                        miniArtworkRect = miniArt,
+                        fullContainerRect = fullRect,
+                        targetArtworkRect = heroArtwork,
+                        miniCornerRadiusPx = miniCornerPx,
+                        screenCornerRadiusPx = screenCornerPx,
+                        targetArtworkScale = 1f,
+                        targetArtworkCornerDp = 12f,
+                        densityPxPerDp = density,
+                        isDragging = false,
+                    )
+                    val dyn = MiniPlayerDynamicMorphMath.computeFrame(
+                        rawProgress = rawP,
+                        direction = dir,
+                        miniArtworkRect = miniArt,
+                        fullContainerRect = fullRect,
+                        screenCornerRadiusPx = screenCornerPx,
+                        densityPxPerDp = density,
+                        isDragging = false,
+                        outerContainerRect = outerFrame.containerRect,
+                    )
+
+                    val mustContain = dir == MiniPlayerMorphDirection.COLLAPSING ||
+                        rawP < MiniPlayerDynamicMorphMath.ENVELOPE_CLAMP_EXPAND_END_PROGRESS
+                    if (mustContain) {
+                        val env = outerFrame.containerRect
+                        assertTrue(
+                            "$label ($dir, p=$rawP) innerCard.left (${dyn.innerCardRect.left}) < env.left (${env.left})",
+                            dyn.innerCardRect.left >= env.left - 1e-3f,
+                        )
+                        assertTrue(
+                            "$label ($dir, p=$rawP) innerCard.top (${dyn.innerCardRect.top}) < env.top (${env.top})",
+                            dyn.innerCardRect.top >= env.top - 1e-3f,
+                        )
+                        assertTrue(
+                            "$label ($dir, p=$rawP) innerCard.right (${dyn.innerCardRect.right}) > env.right (${env.right})",
+                            dyn.innerCardRect.right <= env.right + 1e-3f,
+                        )
+                        assertTrue(
+                            "$label ($dir, p=$rawP) innerCard.bottom (${dyn.innerCardRect.bottom}) > env.bottom (${env.bottom})",
+                            dyn.innerCardRect.bottom <= env.bottom + 1e-3f,
+                        )
+                    }
+
+                    if (label == "regular" && dir == MiniPlayerMorphDirection.COLLAPSING && rawP <= 0.35f) {
+                        assertTrue(
+                            "Regular collapse innerCard.bottom (${dyn.innerCardRect.bottom}) poked into bottom dock ($regularDockTopPx) at p=$rawP",
+                            dyn.innerCardRect.bottom < regularDockTopPx,
+                        )
+                    }
+
+                    if (dir == MiniPlayerMorphDirection.EXPANDING && rawP in 0.50f..0.75f) {
+                        prevExpandCard?.let { prev ->
+                            val step = maxOf(
+                                abs(dyn.innerCardRect.left - prev.left),
+                                abs(dyn.innerCardRect.top - prev.top),
+                                abs(dyn.innerCardRect.right - prev.right),
+                                abs(dyn.innerCardRect.bottom - prev.bottom),
+                            )
+                            if (step > maxReleaseStepPx) maxReleaseStepPx = step
+                        }
+                        prevExpandCard = dyn.innerCardRect
+                    }
+                }
+                if (dir == MiniPlayerMorphDirection.EXPANDING) {
+                    assertTrue(
+                        "$label expand clamp release across [0.55, 0.72] must have no step jump (maxStep=${maxReleaseStepPx}px)",
+                        maxReleaseStepPx <= 28f,
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `staggered outerVesselAlpha and miniChromeAlpha eliminate capsule ghosting and initial title overlap`() {
+        val regularMiniContainer = Rect(42f, 2040f, 1038f, 2176f)
+        val heroArtwork = Rect(84f, 300f, 996f, 1212f)
+        fun chromeAt(p: Float, dir: MiniPlayerMorphDirection) = MiniPlayerMorphEngine.computeFrame(
+            rawProgress = p,
+            direction = dir,
+            miniContainerRect = regularMiniContainer,
+            miniArtworkRect = miniArtwork,
+            fullContainerRect = fullRect,
+            targetArtworkRect = heroArtwork,
+            miniCornerRadiusPx = 68f,
+            screenCornerRadiusPx = screenCornerPx,
+            targetArtworkScale = 1f,
+            targetArtworkCornerDp = 12f,
+            densityPxPerDp = density,
+            isDragging = false,
+        ).miniChromeAlpha
+
+        // Expand: miniChrome vanishes by p=0.10 while outerVessel is still fading over [0.04, 0.22]
+        assertEquals(0f, chromeAt(0.10f, MiniPlayerMorphDirection.EXPANDING), 1e-5f)
+        assertTrue(
+            "outerVessel must still be fading at p=0.10 when miniChrome finishes",
+            MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.10f, MiniPlayerMorphDirection.EXPANDING) > 0.5f,
+        )
+        assertEquals(0f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.22f, MiniPlayerMorphDirection.EXPANDING), 1e-6f)
+
+        // Collapse: outerVessel starts returning at p=0.24 before miniChrome starts at p=0.22
+        assertTrue(
+            "outerVessel must begin returning at p=0.23 before miniChrome starts at p=0.22",
+            MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.23f, MiniPlayerMorphDirection.COLLAPSING) > 0f,
+        )
+        assertEquals(0f, chromeAt(0.22f, MiniPlayerMorphDirection.COLLAPSING), 1e-5f)
+        assertEquals(1f, chromeAt(0.06f, MiniPlayerMorphDirection.COLLAPSING), 1e-5f)
+        assertEquals(1f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.04f, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
+    }
+
+    @Test
+    fun `DynamicArtworkSessionCache caches snapshot once per morph session and refreshes on new session or track change`() {
+        val cache = DynamicArtworkSessionCache()
+        val snapA = MiniPlayerDynamicArtworkSnapshot(posterBitmap = null, meltSpec = null, isActive = true)
+        val snapB = MiniPlayerDynamicArtworkSnapshot(posterBitmap = null, meltSpec = null, isActive = false)
+        var currentSnap: MiniPlayerDynamicArtworkSnapshot? = snapA
+        var snapshotCalls = 0
+        var activeCalls = 0
+        val snapshotProvider: () -> MiniPlayerDynamicArtworkSnapshot? = {
+            snapshotCalls++
+            currentSnap
+        }
+        val activeProvider: () -> Boolean = {
+            activeCalls++
+            false
+        }
+
+        // First expand session: fetched once and reused across repeated mid-flight frames
+        assertEquals(snapA, cache.resolve(isMorphActive = true, trackKey = "track-1", snapshotProvider, activeProvider))
+        assertEquals(1, snapshotCalls)
+        assertTrue(cache.isDynamicActive)
+
+        repeat(5) {
+            assertEquals(snapA, cache.resolve(isMorphActive = true, trackKey = "track-1", snapshotProvider, activeProvider))
+        }
+        assertEquals("Mid-flight frames must reuse cached snapshot without re-querying", 1, snapshotCalls)
+
+        // Settled expanded (isMorphActive = false): keeps cached snapshot stable without re-querying
+        assertEquals(snapA, cache.resolve(isMorphActive = false, trackKey = "track-1", snapshotProvider, activeProvider))
+        assertEquals(1, snapshotCalls)
+
+        // New collapse session (isMorphActive: false -> true): refreshes once
+        currentSnap = snapB
+        assertEquals(snapB, cache.resolve(isMorphActive = true, trackKey = "track-1", snapshotProvider, activeProvider))
+        assertEquals(2, snapshotCalls)
+        assertFalse(cache.isDynamicActive)
+
+        // Mid-collapse frames reuse refreshed snapshot
+        assertEquals(snapB, cache.resolve(isMorphActive = true, trackKey = "track-1", snapshotProvider, activeProvider))
+        assertEquals(2, snapshotCalls)
+
+        // Track change refreshes immediately
+        currentSnap = snapA
+        assertEquals(snapA, cache.resolve(isMorphActive = true, trackKey = "track-2", snapshotProvider, activeProvider))
+        assertEquals(3, snapshotCalls)
+        assertTrue(cache.isDynamicActive)
     }
 
     @Test

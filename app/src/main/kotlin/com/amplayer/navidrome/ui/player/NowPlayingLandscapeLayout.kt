@@ -13,7 +13,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -26,6 +29,7 @@ import com.amplayer.navidrome.core.lyrics.ui.NowPlayingLyricsSlot
 import com.amplayer.navidrome.core.lyrics.ui.PositionProvider
 import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerContentRevealProvider
 import com.amplayer.navidrome.ui.PlayerSheetMotionMath
+import com.amplayer.navidrome.ui.artwork.LocalNowPlayingAnimatedHandoffProgress
 
 /**
  * Wide / landscape split-pane Now Playing stage: left artwork + embedded playback console paired
@@ -48,10 +52,37 @@ internal fun NowPlayingLandscapeLayout(
 ) {
     val haptics = rememberAmHaptics()
     val revealProvider = LocalMiniPlayerContentRevealProvider.current
+    val animatedHandoffProvider = LocalNowPlayingAnimatedHandoffProgress.current
+    val backdropLuminance = remember(mediaState.ambient.palette) {
+        val anchorLum = mediaState.ambient.palette.fluidAnchors.firstOrNull()?.luminance() ?: 0f
+        maxOf(mediaState.ambient.palette.artworkShadowColor.luminance(), anchorLum)
+    }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .drawBehind {
+                val handoffProgress = animatedHandoffProvider?.invoke() ?: 0f
+                val profile = NowPlayingLandscapeScrimMath.resolveProfile(
+                    backdropLuminance = backdropLuminance,
+                    handoffProgress = handoffProgress,
+                )
+                if (!profile.isActive) return@drawBehind
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        *NowPlayingLandscapeScrimMath.buildVerticalScrimStops(profile),
+                        startY = 0f,
+                        endY = size.height,
+                    ),
+                )
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        *NowPlayingLandscapeScrimMath.buildHorizontalScrimStops(profile),
+                        startX = 0f,
+                        endX = size.width,
+                    ),
+                )
+            }
             .padding(start = 28.dp, end = 28.dp, top = 8.dp, bottom = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(28.dp),
         verticalAlignment = Alignment.CenterVertically,

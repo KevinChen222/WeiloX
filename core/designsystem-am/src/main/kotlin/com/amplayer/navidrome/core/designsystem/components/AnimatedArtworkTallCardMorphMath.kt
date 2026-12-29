@@ -45,7 +45,7 @@ data class TallCardMorphFrame(
  */
 object AnimatedArtworkTallCardMorphMath {
     const val RESTING_FLUSH_EPSILON: Float = 0.001f
-    const val CORNER_DETACH_RAMP_SPAN: Float = 0.025f
+    const val CORNER_DETACH_RAMP_SPAN: Float = 0.18f
     const val DEFAULT_ACTIVE_START_CORNER_DP: Float = 44f
     const val DEFAULT_END_CORNER_DP: Float = 8f
     const val DEFAULT_END_BORDER_ALPHA: Float = 0.14f

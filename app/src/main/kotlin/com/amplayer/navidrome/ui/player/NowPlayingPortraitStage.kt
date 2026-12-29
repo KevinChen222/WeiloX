@@ -232,7 +232,7 @@ internal fun NowPlayingPortraitStage(
                     modifier = Modifier
                         .padding(horizontal = NOW_PLAYING_HORIZONTAL_PADDING)
                         .graphicsLayer {
-                            alpha = ((detailProgress.value - 0.08f) / 0.82f).coerceIn(0f, 1f)
+                            alpha = computeDetailPanelContentAlpha(detailProgress.value, animatedHandoffProvider?.invoke() ?: 0f, isClosingDetailToControls)
                         },
                 )
 
@@ -246,7 +246,7 @@ internal fun NowPlayingPortraitStage(
                         .fillMaxWidth()
                         .graphicsLayer {
                             val progress = detailProgress.value.coerceIn(0f, 1f)
-                            val detailAlpha = ((progress - 0.08f) / 0.82f).coerceIn(0f, 1f)
+                            val detailAlpha = computeDetailPanelContentAlpha(progress, animatedHandoffProvider?.invoke() ?: 0f, isClosingDetailToControls)
                             val t1 = computeRevealStage1(revealProvider())
                             alpha = detailAlpha * PlayerSheetMotionMath.smoothstep(t1)
                             translationY = (1f - progress) * 72.dp.toPx() +
@@ -319,12 +319,12 @@ internal fun NowPlayingPortraitStage(
                                 )
                             } else {
                                 NowPlayingLyricsSlot(
-                                    lyricsState = mediaState.lyricsState,
+                                    lyricsState = resolvePortraitMorphLyricsState(mediaState.lyricsState, chromeState.isMorphSettled),
                                     isPlaying = mediaState.playbackState.isPlaying,
                                     positionProvider = positionProvider,
                                     isExpandedLayout = false,
                                     showInternalBottomControls = false,
-                                    isActive = chromeState.isExpanded && chromeState.subView == NowPlayingSubView.LYRICS,
+                                    isActive = resolvePortraitLyricsSlotActive(chromeState.isExpanded, chromeState.isMorphSettled, chromeState.subView),
                                     lyricTopOffset = 102.dp,
                                     topFadeHeight = 72.dp,
                                     bottomFadeHeight = 48.dp,

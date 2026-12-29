@@ -3,6 +3,7 @@ package com.amplayer.navidrome.ui.player
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.geometry.Rect
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import com.amplayer.navidrome.core.lyrics.ui.LyricsUiState
 import com.amplayer.navidrome.core.model.DitherMode
 import com.amplayer.navidrome.core.model.Song
@@ -102,3 +103,63 @@ internal fun resolveNowPlayingHasActiveExtras(
         abs(playbackSpeed - 1.0f) > 0.02f ||
         playbackSettings.isCrossfadeOrAutomixEnabled
 }
+
+internal const val DYNAMIC_DETAIL_OPEN_FADE_START: Float = 0.34f
+internal const val DYNAMIC_DETAIL_OPEN_FADE_END: Float = 0.84f
+internal const val DYNAMIC_DETAIL_CLOSE_FADE_START: Float = 0.96f
+internal const val DYNAMIC_DETAIL_CLOSE_FADE_END: Float = 0.70f
+
+/**
+ * Zero-allocation detail panel (Lyrics / Queue / Compact Header) content alpha for portrait
+ * Controls <-> Lyrics/Queue morphs:
+ * - Static artwork (`dynamicBlend <= VISIBLE_THRESHOLD`): legacy `[0.08f, 0.90f]` linear ramp.
+ * - Dynamic artwork: delays text fade-in to `[0.34f, 0.84f]` on open and fades out early across
+ *   `[0.96f, 0.70f]` on close, preventing half-lit clipped text behind/over the morphing tall card.
+ */
+internal fun computeDetailPanelContentAlpha(
+    detailProgress: Float,
+    dynamicBlend: Float,
+    isClosingToControls: Boolean,
+): Float {
+    val p = if (detailProgress.isFinite()) detailProgress.coerceIn(0f, 1f) else 0f
+    val staticAlpha = ((p - 0.08f) / 0.82f).coerceIn(0f, 1f)
+    val blend = if (dynamicBlend.isFinite()) dynamicBlend.coerceIn(0f, 1f) else 0f
+    if (blend <= AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD) return staticAlpha
+    val dynamicAlpha = if (isClosingToControls) {
+        AnimatedArtworkTransitionMath.smoothstep(
+            ((p - DYNAMIC_DETAIL_CLOSE_FADE_END) / (DYNAMIC_DETAIL_CLOSE_FADE_START - DYNAMIC_DETAIL_CLOSE_FADE_END))
+                .coerceIn(0f, 1f),
+        )
+    } else {
+        AnimatedArtworkTransitionMath.smoothstep(
+            ((p - DYNAMIC_DETAIL_OPEN_FADE_START) / (DYNAMIC_DETAIL_OPEN_FADE_END - DYNAMIC_DETAIL_OPEN_FADE_START))
+                .coerceIn(0f, 1f),
+        )
+    }
+    val blendT = AnimatedArtworkTransitionMath.smoothstep(blend)
+    return (staticAlpha + (dynamicAlpha - staticAlpha) * blendT).coerceIn(0f, 1f)
+}
+
+/**
+ * Defers hardware inactive-line blur on [NowPlayingLyricsSlot] while the MiniPlayer -> NowPlaying
+ * expand morph is still in flight (`!isMorphSettled`), eliminating D4.6 expand stutter when
+ * opening directly into Lyrics.
+ */
+internal fun resolvePortraitMorphLyricsState(
+    lyricsState: LyricsUiState,
+    isMorphSettled: Boolean,
+): LyricsUiState = if (isMorphSettled || !lyricsState.inactiveLineBlurEnabled) {
+    lyricsState
+} else {
+    lyricsState.copy(inactiveLineBlurEnabled = false)
+}
+
+/**
+ * Gates portrait [NowPlayingLyricsSlot] high-frequency lyric sync / wave / scroll side effects
+ * until the sheet expand morph settles.
+ */
+internal fun resolvePortraitLyricsSlotActive(
+    isExpanded: Boolean,
+    isMorphSettled: Boolean,
+    subView: NowPlayingSubView,
+): Boolean = isExpanded && isMorphSettled && subView == NowPlayingSubView.LYRICS

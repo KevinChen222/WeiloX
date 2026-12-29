@@ -85,3 +85,50 @@ fun shouldSuppressMiniPlayerHeroShadow(
     dynamicArtworkActive: Boolean,
     useCompactArtworkAnchor: Boolean,
 ): Boolean = dynamicArtworkActive && !useCompactArtworkAnchor
+
+/**
+ * Per-morph-session memo cache for [MiniPlayerDynamicArtworkSnapshot] and active dynamic artwork
+ * status in [UnifiedMiniPlayerHost].
+ *
+ * Refreshes once when a morph session begins (`isMorphActive` transitions `false -> true`), when
+ * the track identity changes, or when the CompositionLocal provider reference changes — avoiding
+ * repeated synchronous snapshot lookups across 120Hz frames when `isDragging`, `morphDirection`,
+ * or playback transport flags update mid-flight.
+ */
+internal class DynamicArtworkSessionCache {
+    private var initialized: Boolean = false
+    private var wasMorphActive: Boolean = false
+    private var lastTrackKey: String? = null
+    private var lastSnapshotProvider: (() -> MiniPlayerDynamicArtworkSnapshot?)? = null
+    private var lastActiveProvider: (() -> Boolean)? = null
+
+    var snapshot: MiniPlayerDynamicArtworkSnapshot? = null
+        private set
+    var isDynamicActive: Boolean = false
+        private set
+
+    fun resolve(
+        isMorphActive: Boolean,
+        trackKey: String?,
+        snapshotProvider: () -> MiniPlayerDynamicArtworkSnapshot?,
+        activeProvider: () -> Boolean,
+    ): MiniPlayerDynamicArtworkSnapshot? {
+        val sessionStarted = isMorphActive && !wasMorphActive
+        val needsRefresh = !initialized ||
+            sessionStarted ||
+            lastTrackKey != trackKey ||
+            lastSnapshotProvider !== snapshotProvider ||
+            lastActiveProvider !== activeProvider
+        if (needsRefresh) {
+            initialized = true
+            lastTrackKey = trackKey
+            lastSnapshotProvider = snapshotProvider
+            lastActiveProvider = activeProvider
+            val nextSnapshot = snapshotProvider()
+            snapshot = nextSnapshot
+            isDynamicActive = nextSnapshot?.isActive == true || activeProvider()
+        }
+        wasMorphActive = isMorphActive
+        return snapshot
+    }
+}

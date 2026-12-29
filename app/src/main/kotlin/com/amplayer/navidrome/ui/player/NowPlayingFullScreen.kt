@@ -302,8 +302,8 @@ fun NowPlayingFullScreen(
         }
     }
 
-    LaunchedEffect(isLyricsPanelVisible) {
-        currentOnLyricsPanelVisibleChanged?.invoke(isLyricsPanelVisible)
+    LaunchedEffect(isLyricsPanelVisible, isMorphSettled) {
+        if (!isLyricsPanelVisible || isMorphSettled) currentOnLyricsPanelVisibleChanged?.invoke(isLyricsPanelVisible)
     }
 
     DisposableEffect(Unit) {
@@ -384,7 +384,7 @@ fun NowPlayingFullScreen(
     LyricsControlsAutoHideEffect(
         state = lyricsControlsState,
         isExpanded = isExpanded,
-        isLyricsActive = isPortraitLyricsActive,
+        isLyricsActive = isPortraitLyricsActive && isMorphSettled,
         isPlaying = playbackState.isPlaying,
         isAutoHideBlocked = isLyricsAutoHideBlocked,
         interactionResetKey = lyricsControlsInteractionEpoch,
@@ -579,7 +579,7 @@ fun NowPlayingFullScreen(
                         isTargetControls = uiController.subView == NowPlayingSubView.CONTROLS,
                         isWideLayout = isWideLayout, detailProgress = detailProgress,
                         expandProgress = expandProgress, rootCoordinatesProvider = { fullScreenRootCoords },
-                        compactHeaderArtRect = compactHeaderArtRect,
+                        compactHeaderArtRect = compactHeaderArtRect, isMorphSettled = isMorphSettled,
                     )
 
                     CompositionLocalProvider(LocalLiquidBackdrop provides activeNowPlayingBackdrop) {

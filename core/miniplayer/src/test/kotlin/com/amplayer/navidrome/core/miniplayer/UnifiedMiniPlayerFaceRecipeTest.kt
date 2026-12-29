@@ -203,4 +203,54 @@ class UnifiedMiniPlayerFaceRecipeTest {
             oledTinted.faceFillAlpha > tintedDark.faceFillAlpha,
         )
     }
+
+    @Test
+    fun `resolveMorphVesselFaceRecipe converges to dark polarity by p=0_36 when useCompactArtworkAnchor is true`() {
+        for (isTinted in listOf(false, true)) {
+            val expectedDark = if (isTinted) LiquidGlassFaceRecipe.DarkSmallTinted else LiquidGlassFaceRecipe.DarkSmall
+            val expectedRest = if (isTinted) LiquidGlassFaceRecipe.LightRegularTinted else LiquidGlassFaceRecipe.LightRegular
+
+            val atRest = resolveMorphVesselFaceRecipe(
+                isDarkSurface = false,
+                isOled = false,
+                backdropDarkness = 0f,
+                expandProgress = 0f,
+                isTinted = isTinted,
+                useCompactArtworkAnchor = true,
+            )
+            assertEquals("p=0 must preserve resting light frosted parity", expectedRest, atRest)
+
+            val compactMid = resolveMorphVesselFaceRecipe(
+                isDarkSurface = false,
+                isOled = false,
+                backdropDarkness = 0f,
+                expandProgress = 0.18f,
+                isTinted = isTinted,
+                useCompactArtworkAnchor = true,
+            )
+            val regularMid = resolveMorphVesselFaceRecipe(
+                isDarkSurface = false,
+                isOled = false,
+                backdropDarkness = 0f,
+                expandProgress = 0.18f,
+                isTinted = isTinted,
+                useCompactArtworkAnchor = false,
+            )
+            assertTrue(
+                "Compact anchor must converge toward dark polarity faster than regular expand at p=0.18",
+                compactMid.lumaRollOff > regularMid.lumaRollOff &&
+                    compactMid.faceFillAlpha < regularMid.faceFillAlpha,
+            )
+
+            val atCompactEnd = resolveMorphVesselFaceRecipe(
+                isDarkSurface = false,
+                isOled = false,
+                backdropDarkness = 0f,
+                expandProgress = MiniPlayerMorphEngine.COMPACT_ANCHOR_BACKGROUND_FADE_END_PROGRESS,
+                isTinted = isTinted,
+                useCompactArtworkAnchor = true,
+            )
+            assertEquals("Compact anchor must reach full dark polarity by p=0.36", expectedDark, atCompactEnd)
+        }
+    }
 }

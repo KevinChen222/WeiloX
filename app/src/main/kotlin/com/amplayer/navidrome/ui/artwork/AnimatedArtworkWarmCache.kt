@@ -145,13 +145,27 @@ class AnimatedArtworkWarmCache internal constructor(
         val ramBitmap = capturedBitmap?.let { downscaleForPoster(it, MAX_POSTER_DIM_PX) }
         val effectiveRev = pluginRevisionKey ?: synchronized(lock) { activePluginRevisions[album.serverId] }
         val entry = StoredEntry(key, spec, edgeSample ?: detectedEdge ?: existing?.edgeSample, margins, posterHash, effectiveRev, false, true, System.currentTimeMillis())
+        var storedInRam = false
         synchronized(lock) {
             entries[key] = entry; trimEntriesLocked()
-            if (posterHash != null && ramBitmap != null) runCatching { ramBitmap.asImageBitmap() }.getOrNull()?.let { ramPosters[posterHash] = it }
+            if (posterHash != null && ramBitmap != null) {
+                runCatching { ramBitmap.asImageBitmap() }.getOrNull()?.let {
+                    ramPosters[posterHash] = it
+                    storedInRam = true
+                }
+            }
         }
-        if (shouldPersistToDisk(spec)) dispatchIo {
-            if (posterHash != null && ramBitmap != null) writePosterToDisk(posterHash, ramBitmap)
-            persistIndexToDisk()
+        val persist = shouldPersistToDisk(spec)
+        if (persist) {
+            dispatchIo {
+                if (posterHash != null && ramBitmap != null) {
+                    writePosterToDisk(posterHash, ramBitmap)
+                    if (!storedInRam && ramBitmap !== capturedBitmap && !ramBitmap.isRecycled) ramBitmap.recycle()
+                }
+                persistIndexToDisk()
+            }
+        } else if (!storedInRam && ramBitmap != null && ramBitmap !== capturedBitmap && !ramBitmap.isRecycled) {
+            ramBitmap.recycle()
         }
         return margins
     }
@@ -208,7 +222,7 @@ class AnimatedArtworkWarmCache internal constructor(
             val raw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 retriever.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, maxDim, maxDim)
             } else retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-            raw?.let { downscaleForPoster(it, maxDim) }
+            raw?.let { downscaleForPoster(it, maxDim, recycleSourceIfScaled = true) }
         } finally { try { retriever.release() } catch (_: Throwable) {} }
     }
 
@@ -308,8 +322,8 @@ class AnimatedArtworkWarmCache internal constructor(
         const val MAX_INDEX_ENTRIES: Int = 128
         const val MAX_INDEX_JSON_BYTES: Int = 40 * 1024
         const val MAX_POSTER_FILES: Int = 64
-        const val MAX_POSTER_DIM_PX: Int = 720
-        const val MAX_RAM_POSTERS: Int = 16
+        const val MAX_POSTER_DIM_PX: Int = 540
+        const val MAX_RAM_POSTERS: Int = 6
         private val JSON = Json { ignoreUnknownKeys = true; encodeDefaults = false }
 
         fun shouldPersistToDisk(spec: PluginAnimatedArtworkSpec): Boolean = spec.hasPlayableVideo &&
@@ -340,13 +354,33 @@ class AnimatedArtworkWarmCache internal constructor(
             val sliceH = ((h * (1f - margins.sanitizedBottom)).toInt().coerceIn(yTop + 1, h) - yTop).coerceAtLeast(1)
             return AnimatedArtworkEdgeSampler.sampleEdges(pixels.copyOfRange(yTop * w, (yTop + sliceH) * w), w, sliceH)
         }
-        private fun downscaleForPoster(src: Bitmap, maxDim: Int): Bitmap {
+        internal fun downscaleForPoster(
+            src: Bitmap,
+            maxDim: Int,
+            recycleSourceIfScaled: Boolean = false,
+        ): Bitmap {
             val w = src.width.coerceAtLeast(1); val h = src.height.coerceAtLeast(1); val longest = maxOf(w, h)
             if (longest <= maxDim) return src
             val s = maxDim.toFloat() / longest.toFloat()
-            return Bitmap.createScaledBitmap(src, (w * s).toInt().coerceAtLeast(1), (h * s).toInt().coerceAtLeast(1), true)
+            val scaled = Bitmap.createScaledBitmap(src, (w * s).toInt().coerceAtLeast(1), (h * s).toInt().coerceAtLeast(1), true)
+            if (recycleSourceIfScaled && scaled !== src && !src.isRecycled) src.recycle()
+            return scaled
         }
-        private fun decodePosterFileDefault(file: File): ImageBitmap? = try { BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() } catch (_: Throwable) { null }
+        private fun decodePosterFileDefault(file: File): ImageBitmap? {
+            val raw = try { BitmapFactory.decodeFile(file.absolutePath) } catch (_: Throwable) { null } ?: return null
+            val bounded = try {
+                downscaleForPoster(raw, MAX_POSTER_DIM_PX, recycleSourceIfScaled = true)
+            } catch (_: Throwable) {
+                if (!raw.isRecycled) raw.recycle()
+                return null
+            }
+            return try {
+                bounded.asImageBitmap()
+            } catch (_: Throwable) {
+                if (!bounded.isRecycled) bounded.recycle()
+                null
+            }
+        }
         private fun encodePosterFileDefault(bitmap: Bitmap, outFile: File): Boolean = try { FileOutputStream(outFile).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 82, it) } } catch (_: Throwable) { false }
         private fun AnimatedArtworkEdgeSample.toDto() = PersistedEdgeSampleDto(
             contentBounds.left, contentBounds.top, contentBounds.right, contentBounds.bottom, topEdgeColor.toArgb(), bottomEdgeColor.toArgb(),

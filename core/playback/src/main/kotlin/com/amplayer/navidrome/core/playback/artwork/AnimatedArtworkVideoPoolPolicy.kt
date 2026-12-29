@@ -79,6 +79,7 @@ data class AnimatedArtworkPoolDecision(
  */
 object AnimatedArtworkVideoPoolPolicy {
     const val MAX_ACTIVE_DECODERS: Int = 1
+    const val IDLE_DECODER_RELEASE_TIMEOUT_MS: Long = 5_000L
 
     const val REASON_SETTING_DISABLED: String = "setting_disabled"
     const val REASON_REDUCE_MOTION: String = "reduce_motion"
@@ -91,6 +92,16 @@ object AnimatedArtworkVideoPoolPolicy {
     const val REASON_OCCLUDED_BY_NOW_PLAYING: String = "occluded_by_now_playing"
     const val REASON_OCCLUDED_BY_MODAL: String = "occluded_by_modal"
     const val REASON_SURFACE_DETACHED: String = "surface_detached"
+
+    /** Backgrounding / screen-off must tear down MediaCodec immediately rather than holding a paused ExoPlayer. */
+    fun shouldReleaseDecoderOnPause(reason: String?): Boolean =
+        reason == REASON_BACKGROUND_OR_SCREEN_OFF
+
+    /** Releases the idle ExoPlayer once no owner is active and no Album Detail handback is queued. */
+    fun shouldReleaseDecoderWhenIdle(
+        activeOwner: AnimatedArtworkOwner,
+        hasPendingAlbumHandback: Boolean,
+    ): Boolean = activeOwner == AnimatedArtworkOwner.NONE && !hasPendingAlbumHandback
 
     fun evaluate(input: AnimatedArtworkEligibilityInput): AnimatedArtworkPoolDecision {
         if (!input.featureEnabled) {

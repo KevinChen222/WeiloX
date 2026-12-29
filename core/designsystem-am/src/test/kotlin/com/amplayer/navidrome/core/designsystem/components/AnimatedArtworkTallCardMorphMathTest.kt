@@ -26,13 +26,40 @@ class AnimatedArtworkTallCardMorphMathTest {
         assertEquals(1f, rest.tallCardContentScale, 1e-4f)
         assertEquals(0f, rest.borderAlpha, 1e-4f)
 
-        val detached = AnimatedArtworkTallCardMorphMath.evaluate(
+        assertEquals(0.18f, AnimatedArtworkTallCardMorphMath.CORNER_DETACH_RAMP_SPAN, 1e-5f)
+
+        // Within the widened [0.001, 0.181] detach ramp, corners ease smoothly out of flush 0dp
+        val earlyDetach = AnimatedArtworkTallCardMorphMath.evaluate(
             collapseProgress = 0.05f,
             direction = TallCardMorphDirection.COLLAPSE_TO_SQUARE,
             startRect = startRect,
             endRect = endRect,
         )
-        assertTrue("Detached corner (${detached.cornerRadiusDp}) should match ~44dp display radius", detached.cornerRadiusDp in 40f..44f)
+        assertTrue(
+            "Early detach corner (${earlyDetach.cornerRadiusDp}) should ramp gently from 0dp without snapping",
+            earlyDetach.cornerRadiusDp in 5f..12f,
+        )
+        assertEquals(1f, earlyDetach.tallCardAlpha, 1e-4f)
+        assertEquals(0f, earlyDetach.squareArtworkAlpha, 1e-4f)
+
+        val midDetach = AnimatedArtworkTallCardMorphMath.evaluate(
+            collapseProgress = 0.10f,
+            direction = TallCardMorphDirection.COLLAPSE_TO_SQUARE,
+            startRect = startRect,
+            endRect = endRect,
+        )
+        assertTrue(
+            "Mid detach corner (${midDetach.cornerRadiusDp}) should increase monotonically over earlyDetach (${earlyDetach.cornerRadiusDp})",
+            midDetach.cornerRadiusDp > earlyDetach.cornerRadiusDp && midDetach.cornerRadiusDp in 18f..28f,
+        )
+
+        val detached = AnimatedArtworkTallCardMorphMath.evaluate(
+            collapseProgress = 0.20f,
+            direction = TallCardMorphDirection.COLLAPSE_TO_SQUARE,
+            startRect = startRect,
+            endRect = endRect,
+        )
+        assertEquals(36.8f, detached.cornerRadiusDp, 0.5f)
         assertEquals(1f, detached.tallCardAlpha, 1e-4f)
         assertEquals(0f, detached.squareArtworkAlpha, 1e-4f)
 

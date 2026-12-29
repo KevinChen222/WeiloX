@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui.artwork
 
+import android.graphics.Bitmap
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
@@ -7,13 +8,15 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 
+internal const val DEFAULT_FROZEN_FRAME_MAX_DIM_PX: Int = 540
+
 /**
  * Bounded synchronous `TextureView` frame-capture helpers used by Album Detail and Now Playing
  * animated artwork layers for warm poster persistence, pause/sub-view hold frames, and live
  * handoff snapshots.
  */
 internal fun computeFrozenFrameCaptureSize(
-    viewWidth: Int, viewHeight: Int, videoAspectRatio: Float?, maxDim: Int = 720,
+    viewWidth: Int, viewHeight: Int, videoAspectRatio: Float?, maxDim: Int = DEFAULT_FROZEN_FRAME_MAX_DIM_PX,
 ): Pair<Int, Int> {
     val safeW = viewWidth.coerceAtLeast(1); val safeH = viewHeight.coerceAtLeast(1)
     val ratio = videoAspectRatio?.takeIf { it.isFinite() && it > 0.05f } ?: (safeW.toFloat() / safeH.toFloat())
@@ -59,8 +62,29 @@ private fun isMatchingTextureView(view: View, targetWindowBounds: Rect?): Boolea
     return rect.overlaps(targetWindowBounds)
 }
 
+internal fun downscaleFrozenBitmapIfNeeded(src: Bitmap, targetW: Int, targetH: Int): Bitmap {
+    val safeW = targetW.coerceAtLeast(1)
+    val safeH = targetH.coerceAtLeast(1)
+    if (src.width <= safeW && src.height <= safeH) return src
+    val scaled = Bitmap.createScaledBitmap(src, safeW, safeH, true)
+    if (scaled !== src && !src.isRecycled) src.recycle()
+    return scaled
+}
+
 private fun captureTextureBitmap(texture: TextureView, videoAspectRatio: Float?): ImageBitmap? {
     if (!texture.isAvailable || texture.width <= 0 || texture.height <= 0) return null
     val (targetW, targetH) = computeFrozenFrameCaptureSize(texture.width, texture.height, videoAspectRatio)
-    return try { texture.getBitmap(targetW, targetH)?.asImageBitmap() } catch (_: Throwable) { null }
+    val raw = try { texture.getBitmap(targetW, targetH) } catch (_: Throwable) { null } ?: return null
+    val bounded = try {
+        downscaleFrozenBitmapIfNeeded(raw, targetW, targetH)
+    } catch (_: Throwable) {
+        if (!raw.isRecycled) raw.recycle()
+        return null
+    }
+    return try {
+        bounded.asImageBitmap()
+    } catch (_: Throwable) {
+        if (!bounded.isRecycled) bounded.recycle()
+        null
+    }
 }

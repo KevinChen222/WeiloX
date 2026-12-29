@@ -276,26 +276,17 @@ fun UnifiedMiniPlayerHost(
 
     val liveCoverHolder = LocalNowPlayingLiveCoverPainterHolder.current ?: remember { NowPlayingLiveCoverPainterHolder() }
     val effectiveCoverRequest = sharedCoverRequest ?: resolvedMiniData.coverRequest
-    val dynamicSnapshot = remember(
-        sheetState.isMorphMounted,
-        sheetState.morphDirection,
-        sheetState.isDragging,
-        sheetState.expandedHandoffLatched,
-        resolvedMiniData,
-        effectiveCoverRequest,
-        dynamicArtworkSnapshotProvider,
-    ) { dynamicArtworkSnapshotProvider() }
-    val isDynamicTallCardMode = dynamicSnapshot?.isActive == true && !useCompactArtworkAnchor
-    val isDynamicArtworkActive = isDynamicTallCardMode || remember(
-        sheetState.isMorphMounted,
-        sheetState.morphDirection,
-        sheetState.isDragging,
-        sheetState.expandedHandoffLatched,
-        resolvedMiniData,
-        effectiveCoverRequest,
-        dynamicArtworkActiveProvider,
-    ) { dynamicArtworkActiveProvider() }
     val mountFlyingArtwork = !sheetState.expandedHandoffLatched || sheetState.isDragging
+    val dynamicSessionCache = remember { DynamicArtworkSessionCache() }
+    val trackSessionKey = effectiveCoverRequest?.artworkIdentityKey ?: resolvedMiniData.title
+    val dynamicSnapshot = dynamicSessionCache.resolve(
+        isMorphActive = mountFlyingArtwork,
+        trackKey = trackSessionKey,
+        snapshotProvider = dynamicArtworkSnapshotProvider,
+        activeProvider = dynamicArtworkActiveProvider,
+    )
+    val isDynamicTallCardMode = dynamicSnapshot?.isActive == true && !useCompactArtworkAnchor
+    val isDynamicArtworkActive = isDynamicTallCardMode || dynamicSessionCache.isDynamicActive
     val flyingPreview = if (mountFlyingArtwork) {
         remember(context, effectiveCoverRequest) { effectiveCoverRequest?.cachedHeroPreview(context) }
     } else null
@@ -446,6 +437,7 @@ fun UnifiedMiniPlayerHost(
             fullRect = fullRect,
             screenCornerRadiusPx = screenCornerRadiusPx,
             densityPxPerDp = density.density,
+            outerContainerRect = currentFrame().containerRect,
         )
         fun currentOuterVesselAlpha(): Float =
             if (isDynamicTallCardMode) currentDynamicFrame().outerVesselAlpha else 1f
@@ -525,6 +517,7 @@ fun UnifiedMiniPlayerHost(
                 progress = progress,
                 direction = sheetState.morphDirection,
                 isDragging = sheetState.isDragging,
+                useCompactArtworkAnchor = useCompactArtworkAnchor,
             )
         }
 
@@ -537,10 +530,15 @@ fun UnifiedMiniPlayerHost(
             activeOwner = isVesselVisibleOwner(p),
         )
 
-        val isVesselBackdropMounted by remember(sheetState) {
+        val isVesselBackdropMounted by remember(sheetState, isDynamicTallCardMode, useCompactArtworkAnchor) {
             derivedStateOf {
                 val p = sheetState.progress
-                isVesselVisibleOwner(p) && p < MiniPlayerMorphEngine.VESSEL_BACKDROP_ENGAGE_PROGRESS
+                if (!isVesselVisibleOwner(p) || p >= MiniPlayerMorphEngine.VESSEL_BACKDROP_ENGAGE_PROGRESS) {
+                    false
+                } else {
+                    !isDynamicTallCardMode ||
+                        MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(p, sheetState.morphDirection) > 0.002f
+                }
             }
         }
 
@@ -648,6 +646,7 @@ fun UnifiedMiniPlayerHost(
                                     backdropDarkness = currentBackdropDarknessProvider(),
                                     expandProgress = sheetState.progress,
                                     isTinted = glassTier.isTintedStyle(),
+                                    useCompactArtworkAnchor = useCompactArtworkAnchor,
                                 )
                             },
                             lensFrameProvider = {
@@ -1042,6 +1041,7 @@ internal fun resolveMorphVesselFaceRecipe(
     backdropDarkness: Float?,
     expandProgress: Float,
     isTinted: Boolean = false,
+    useCompactArtworkAnchor: Boolean = false,
 ): LiquidGlassFaceRecipe {
     val restingFace = LiquidGlassFaceRecipe.resolve(
         isDark = isDarkSurface,
@@ -1050,47 +1050,20 @@ internal fun resolveMorphVesselFaceRecipe(
         isTinted = isTinted,
         darkFraction = backdropDarkness?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
     )
-    val expandedDarkFace = LiquidGlassFaceRecipe.resolve(
-        isDark = true,
-        isOled = isOled,
-        isLarge = false,
-        isTinted = isTinted,
-    )
+    val expandedDarkFace = LiquidGlassFaceRecipe.resolve(isDark = true, isOled = isOled, isLarge = false, isTinted = isTinted)
     val p = if (expandProgress.isFinite()) expandProgress.coerceIn(0f, 1f) else 0f
-    val blendToDark = AmJellyPhysics.smootherstep(p)
-    return LiquidGlassFaceRecipe.lerp(restingFace, expandedDarkFace, blendToDark)
+    val darkProgress = if (useCompactArtworkAnchor) (p / MiniPlayerMorphEngine.COMPACT_ANCHOR_BACKGROUND_FADE_END_PROGRESS).coerceIn(0f, 1f) else p
+    return LiquidGlassFaceRecipe.lerp(restingFace, expandedDarkFace, AmJellyPhysics.smootherstep(darkProgress))
 }
 
-internal data class VesselMorphBlurPlan(
-    val useHalfRes: Boolean,
-    val effectiveBlurPx: Float,
-)
+internal data class VesselMorphBlurPlan(val useHalfRes: Boolean, val effectiveBlurPx: Float)
 
-/**
- * Resolves the Nyquist-lossless half-resolution blur plan for the fixed full-viewport morph
- * vessel backdrop. On API 33+ with hardware backdrop and blur >= 8px (e.g. unified 4dp = 12px..16px
- * on FHD+/QHD+), 0.5x backdrop sampling with half blur radius + 2x bilinear GPU upscale matches
- * full-res blur while cutting fill-rate and VRAM by 4x.
- */
-internal fun resolveVesselMorphBlurPlan(
-    requestedBlurPx: Float,
-    hasBackdrop: Boolean,
-    sdkInt: Int,
-): VesselMorphBlurPlan {
+internal fun resolveVesselMorphBlurPlan(requestedBlurPx: Float, hasBackdrop: Boolean, sdkInt: Int): VesselMorphBlurPlan {
     val safeBlur = if (requestedBlurPx.isFinite()) requestedBlurPx.coerceAtLeast(0f) else 0f
     val useHalfRes = safeBlur >= 8f && hasBackdrop && sdkInt >= Build.VERSION_CODES.TIRAMISU
-    return VesselMorphBlurPlan(
-        useHalfRes = useHalfRes,
-        effectiveBlurPx = if (useHalfRes) safeBlur * 0.5f else safeBlur,
-    )
+    return VesselMorphBlurPlan(useHalfRes = useHalfRes, effectiveBlurPx = if (useHalfRes) safeBlur * 0.5f else safeBlur)
 }
 
-/**
- * Pure cold-start fallback bottom margin (in px) for the MiniPlayer morph container before
- * `onGloballyPositioned` reports live measured bounds, synchronized with the bottom dock's
- * effective navigation-bar inset (`resolveEffectiveDockNavigationBarBottomPx`) + `4.dp` margin so
- * first-frame expand/collapse has 0.0px jump on hidden-pill and visible-pill devices alike.
- */
 internal fun computeDefaultMiniPlayerBottomMarginPx(
     rawNavigationBarBottomPx: Float,
     density: Float,
@@ -1099,14 +1072,9 @@ internal fun computeDefaultMiniPlayerBottomMarginPx(
     bottomChromeGapPx: Float,
     dockBottomMarginPx: Float,
 ): Float {
-    val effectiveNavBarBottomPx = resolveEffectiveDockNavigationBarBottomPx(
-        rawNavigationBarBottomPx = rawNavigationBarBottomPx,
-        density = density,
-    )
+    val effectiveNavBarBottomPx = resolveEffectiveDockNavigationBarBottomPx(rawNavigationBarBottomPx, density)
     val safeDockBottomMargin = if (dockBottomMarginPx.isFinite()) dockBottomMarginPx.coerceAtLeast(0f) else 0f
-    if (compactMode) {
-        return effectiveNavBarBottomPx + safeDockBottomMargin
-    }
+    if (compactMode) return effectiveNavBarBottomPx + safeDockBottomMargin
     val safeTabHeight = if (tabBarHeightPx.isFinite()) tabBarHeightPx.coerceAtLeast(0f) else 0f
     val safeGap = if (bottomChromeGapPx.isFinite()) bottomChromeGapPx.coerceAtLeast(0f) else 0f
     return effectiveNavBarBottomPx + safeDockBottomMargin + safeTabHeight + safeGap

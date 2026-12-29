@@ -60,6 +60,7 @@ class AnimatedArtworkVideoPool @Inject constructor(
     private var pendingAlbumAcquire: AnimatedArtworkAcquireRequest? = null
     private var lastPreparedAspectRatio: Float? = null
     private var warmReleaseCleanupRunnable: Runnable? = null
+    private var idleDecoderReleaseRunnable: Runnable? = null
 
     private val _state = MutableStateFlow(AnimatedArtworkDecoderState())
     val state: StateFlow<AnimatedArtworkDecoderState> = _state.asStateFlow()
@@ -176,6 +177,10 @@ class AnimatedArtworkVideoPool @Inject constructor(
     /** Pauses decoding for [owner] while keeping the last rendered texture frame intact for smooth rollback. */
     fun pauseOwner(owner: AnimatedArtworkOwner, reason: String) {
         runOnMain {
+            if (AnimatedArtworkVideoPoolPolicy.shouldReleaseDecoderOnPause(reason)) {
+                releaseDecoderOnMain(reason)
+                return@runOnMain
+            }
             if (owner == AnimatedArtworkOwner.ALBUM) pendingAlbumAcquire = null
             if (session.activeOwner != owner) {
                 session = session.onPause(owner)
@@ -216,6 +221,7 @@ class AnimatedArtworkVideoPool @Inject constructor(
                 ) {
                     cancelWarmReleaseCleanup()
                     stopAndClearPrepared()
+                    scheduleIdleDecoderRelease()
                 }
                 return@runOnMain
             }
@@ -242,32 +248,32 @@ class AnimatedArtworkVideoPool @Inject constructor(
                 else -> {
                     stopAndClearPrepared()
                     if (handback != null) { pendingAlbumAcquire = null; acquireAndPlayOnMain(handback) }
-                    else publishOwnerReleased(reason)
+                    else { publishOwnerReleased(reason); scheduleIdleDecoderRelease() }
                 }
             }
         }
     }
 
     /** Immediately pauses and releases the underlying MediaCodec decoder (background / screen off / trimMemory). */
-    fun releaseDecoder(reason: String = "decoder_released") {
-        runOnMain {
-            cancelWarmReleaseCleanup()
-            player?.apply { removeListener(playerListener); playWhenReady = false; clearVideoSurface(); release() }
-            player = null
-            val previousOwner = session.activeOwner
-            session = AnimatedArtworkPoolSessionState()
-            surfacesByOwner.clear()
-            boundExoSurface = null
-            pendingAlbumAcquire = null
-            lastPreparedAspectRatio = null
-            _state.value = AnimatedArtworkDecoderState()
-            val phase = if (previousOwner == AnimatedArtworkOwner.NONE) AnimatedArtworkPlaybackPhase.IDLE
-            else AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK
-            AnimatedArtworkDiagnosticsBridge.updateState(
-                owner = AnimatedArtworkOwner.NONE, phase = phase,
-                activeDecoders = 0, firstFrameRendered = false, pauseReason = reason, eventName = "decoder_released",
-            )
-        }
+    fun releaseDecoder(reason: String = "decoder_released") = runOnMain { releaseDecoderOnMain(reason) }
+
+    private fun releaseDecoderOnMain(reason: String) {
+        cancelWarmReleaseCleanup(); cancelIdleDecoderRelease()
+        player?.apply { removeListener(playerListener); playWhenReady = false; clearVideoSurface(); release() }
+        player = null
+        val previousOwner = session.activeOwner
+        val validAlbum = surfacesByOwner[AnimatedArtworkOwner.ALBUM]?.isValid == true
+        val validPlayer = surfacesByOwner[AnimatedArtworkOwner.PLAYER]?.isValid == true
+        if (!validAlbum) surfacesByOwner.remove(AnimatedArtworkOwner.ALBUM)
+        if (!validPlayer) surfacesByOwner.remove(AnimatedArtworkOwner.PLAYER)
+        session = AnimatedArtworkPoolSessionState(albumSurfaceValid = validAlbum, playerSurfaceValid = validPlayer)
+        boundExoSurface = null; pendingAlbumAcquire = null; lastPreparedAspectRatio = null
+        _state.value = AnimatedArtworkDecoderState()
+        val phase = if (previousOwner == AnimatedArtworkOwner.NONE) AnimatedArtworkPlaybackPhase.IDLE else AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.NONE, phase = phase, activeDecoders = 0,
+            firstFrameRendered = false, pauseReason = reason, eventName = "decoder_released",
+        )
     }
 
     private fun acquireAndPlayOnMain(req: AnimatedArtworkAcquireRequest) {
@@ -283,6 +289,7 @@ class AnimatedArtworkVideoPool @Inject constructor(
         }
         if (req.owner == AnimatedArtworkOwner.ALBUM) pendingAlbumAcquire = null
         cancelWarmReleaseCleanup()
+        cancelIdleDecoderRelease()
 
         val previousOwner = session.activeOwner
         val exo = ensurePlayer()
@@ -389,15 +396,28 @@ class AnimatedArtworkVideoPool @Inject constructor(
             warmReleaseCleanupRunnable = null
             if (session.activeOwner != AnimatedArtworkOwner.NONE) return@Runnable
             stopAndClearPrepared()
+            scheduleIdleDecoderRelease()
         }
         warmReleaseCleanupRunnable = runnable
         mainHandler.postDelayed(runnable, WARM_RELEASE_TIMEOUT_MS)
     }
 
-    private fun cancelWarmReleaseCleanup() {
-        warmReleaseCleanupRunnable?.let(mainHandler::removeCallbacks)
-        warmReleaseCleanupRunnable = null
+    private fun cancelWarmReleaseCleanup() { warmReleaseCleanupRunnable?.let(mainHandler::removeCallbacks); warmReleaseCleanupRunnable = null }
+
+    private fun scheduleIdleDecoderRelease() {
+        cancelIdleDecoderRelease()
+        if (player == null) return
+        val runnable = Runnable {
+            idleDecoderReleaseRunnable = null
+            if (player != null && AnimatedArtworkVideoPoolPolicy.shouldReleaseDecoderWhenIdle(session.activeOwner, pendingAlbumAcquire != null)) {
+                releaseDecoderOnMain(AnimatedArtworkVideoPoolPolicy.REASON_NO_VISIBLE_OWNER)
+            }
+        }
+        idleDecoderReleaseRunnable = runnable
+        mainHandler.postDelayed(runnable, AnimatedArtworkVideoPoolPolicy.IDLE_DECODER_RELEASE_TIMEOUT_MS)
     }
+
+    private fun cancelIdleDecoderRelease() { idleDecoderReleaseRunnable?.let(mainHandler::removeCallbacks); idleDecoderReleaseRunnable = null }
 
     private fun stopAndClearPrepared() {
         boundExoSurface = null

@@ -866,4 +866,58 @@ class AnimatedArtworkVideoPoolPolicyTest {
         assertEquals(AnimatedArtworkPlaybackPhase.PLAYING, resumedAlbumSnap.phase)
         assertEquals(1, resumedAlbumSnap.activeDecoders)
     }
+
+    @Test
+    fun `background pause and idle no-owner timeout policies release decoder promptly`() {
+        assertEquals(5_000L, AnimatedArtworkVideoPoolPolicy.IDLE_DECODER_RELEASE_TIMEOUT_MS)
+
+        // Backgrounding / screen-off must immediately release MediaCodec rather than merely pausing
+        assertTrue(
+            AnimatedArtworkVideoPoolPolicy.shouldReleaseDecoderOnPause(
+                AnimatedArtworkVideoPoolPolicy.REASON_BACKGROUND_OR_SCREEN_OFF,
+            ),
+        )
+        assertFalse(
+            AnimatedArtworkVideoPoolPolicy.shouldReleaseDecoderOnPause(
+                AnimatedArtworkVideoPoolPolicy.REASON_AUDIO_PAUSED,
+            ),
+        )
+        assertFalse(
+            AnimatedArtworkVideoPoolPolicy.shouldReleaseDecoderOnPause(
+                AnimatedArtworkVideoPoolPolicy.REASON_LYRICS_OR_QUEUE_ACTIVE,
+            ),
+        )
+        assertFalse(
+            AnimatedArtworkVideoPoolPolicy.shouldReleaseDecoderOnPause(
+                AnimatedArtworkVideoPoolPolicy.REASON_OCCLUDED_BY_NOW_PLAYING,
+            ),
+        )
+        assertFalse(AnimatedArtworkVideoPoolPolicy.shouldReleaseDecoderOnPause(null))
+
+        // Idle timeout releases ExoPlayer strictly when no owner is active and no Album handback is queued
+        assertTrue(
+            AnimatedArtworkVideoPoolPolicy.shouldReleaseDecoderWhenIdle(
+                activeOwner = AnimatedArtworkOwner.NONE,
+                hasPendingAlbumHandback = false,
+            ),
+        )
+        assertFalse(
+            AnimatedArtworkVideoPoolPolicy.shouldReleaseDecoderWhenIdle(
+                activeOwner = AnimatedArtworkOwner.NONE,
+                hasPendingAlbumHandback = true,
+            ),
+        )
+        assertFalse(
+            AnimatedArtworkVideoPoolPolicy.shouldReleaseDecoderWhenIdle(
+                activeOwner = AnimatedArtworkOwner.PLAYER,
+                hasPendingAlbumHandback = false,
+            ),
+        )
+        assertFalse(
+            AnimatedArtworkVideoPoolPolicy.shouldReleaseDecoderWhenIdle(
+                activeOwner = AnimatedArtworkOwner.ALBUM,
+                hasPendingAlbumHandback = false,
+            ),
+        )
+    }
 }
