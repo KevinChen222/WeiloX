@@ -407,11 +407,7 @@ class AppShellNavigationState(
         val isAccidentalDoublePush = topRoute == route && (nowMs - lastPushUptimeMs) < DOUBLE_PUSH_DEBOUNCE_MS
         if (isAccidentalDoublePush) return false
 
-        val outcome = BrowseBackStackLogic.push(
-            backStack = backStack,
-            route = route,
-            nextEntryId = nextNavEntryId,
-        )
+        val outcome = BrowseBackStackLogic.push(backStack, route, nextNavEntryId)
         if (!outcome.changed) return false
 
         pendingOutgoingOverride = null
@@ -423,10 +419,7 @@ class AppShellNavigationState(
         if (!outcome.isForward) {
             backStack.lastOrNull()?.route?.let(onSyncRoute)
         }
-        eventLogger(
-            "NAV",
-            "Push -> $route (forward=${outcome.isForward}, silent=$silent, depth=${backStack.size})",
-        )
+        eventLogger("NAV", "Push -> $route (forward=${outcome.isForward}, silent=$silent, depth=${backStack.size})")
         return true
     }
 
@@ -446,12 +439,7 @@ class AppShellNavigationState(
         val isAccidentalDoublePush = topRoute == targetRoute && (nowMs - lastPushUptimeMs) < DOUBLE_PUSH_DEBOUNCE_MS
         if (isAccidentalDoublePush) return null
 
-        val outcome = BrowseBackStackLogic.pushPromotingParent(
-            backStack = backStack,
-            promotedRoute = promotedRoute,
-            targetRoute = targetRoute,
-            nextEntryId = nextNavEntryId,
-        )
+        val outcome = BrowseBackStackLogic.pushPromotingParent(backStack, promotedRoute, targetRoute, nextNavEntryId)
         if (!outcome.changed) return null
 
         nextNavEntryId = outcome.nextEntryId
@@ -472,10 +460,7 @@ class AppShellNavigationState(
         if (!outcome.isForward) {
             backStack.lastOrNull()?.route?.let(onSyncRoute)
         }
-        eventLogger(
-            "NAV",
-            "Promote+Push -> $promotedRoute -> $targetRoute (forward=${outcome.isForward}, depth=${backStack.size})",
-        )
+        eventLogger("NAV", "Promote+Push -> $promotedRoute -> $targetRoute (forward=${outcome.isForward}, depth=${backStack.size})")
         return outcome
     }
 
@@ -515,19 +500,12 @@ class AppShellNavigationState(
         onRefreshStorageStats: () -> Unit = {},
     ) {
         downloadsReturnTarget = returnTarget
-        openModal(
-            target = AppShellModalOverlay.DOWNLOADS,
-            forward = true,
-            onRefreshStorageStats = onRefreshStorageStats,
-        )
+        openModal(AppShellModalOverlay.DOWNLOADS, forward = true, onRefreshStorageStats = onRefreshStorageStats)
     }
 
     fun openServersFrom(returnTarget: AppShellModalOverlay) {
         serversReturnTarget = returnTarget
-        openModal(
-            target = AppShellModalOverlay.SERVERS,
-            forward = true,
-        )
+        openModal(AppShellModalOverlay.SERVERS, forward = true)
     }
 
     fun closeModal() {
