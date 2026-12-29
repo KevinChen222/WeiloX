@@ -62,6 +62,54 @@ class AppShellNavigationStateTest {
     }
 
     @Test
+    fun `pushRoute with silent flag suppresses slide transition, deduplicates identical top album without rebuild, and resets on subsequent nav`() {
+        var nowMs = 1_000L
+        val state = AppShellNavigationState(
+            uptimeMsProvider = { nowMs },
+            eventLogger = { _, _ -> },
+        )
+        val albumA = BrowseRoute.AlbumDetail(srv, "alb-a")
+        val artistX = BrowseRoute.ArtistDetail(srv, "art-x", "Artist X")
+
+        // Silent push underneath expanded Now Playing marks ROOT_FADE (no horizontal slide)
+        assertTrue(state.pushRoute(albumA, silent = true))
+        assertEquals(albumA, state.currentRoute)
+        assertTrue(state.lastNavForward)
+        assertTrue(state.lastNavWasRootSwitch)
+        assertTrue(state.lastNavWasSilent)
+        val originalAlbumEntry = state.currentEntry
+
+        // Repeating the exact same (serverId, albumId) well past debounce window reuses entry in place
+        nowMs += 5_000L
+        assertFalse(state.pushRoute(BrowseRoute.AlbumDetail(srv, "alb-a"), silent = true))
+        assertEquals(2, state.backStack.size)
+        assertEquals(originalAlbumEntry, state.currentEntry)
+
+        // Normal push clears silent & rootSwitch flags so regular iOS parallax PUSH applies
+        nowMs += 500L
+        assertTrue(state.pushRoute(artistX, silent = false))
+        assertFalse(state.lastNavWasRootSwitch)
+        assertFalse(state.lastNavWasSilent)
+        assertTrue(state.lastNavForward)
+
+        // Silent unwind back to existing Album A reuses original entry ID with silent flag set
+        nowMs += 500L
+        assertTrue(state.pushRoute(albumA, silent = true))
+        assertEquals(2, state.backStack.size)
+        assertEquals(originalAlbumEntry, state.currentEntry)
+        assertFalse(state.lastNavForward)
+        assertTrue(state.lastNavWasRootSwitch)
+        assertTrue(state.lastNavWasSilent)
+
+        // Popping back to TabRoot clears silent & rootSwitch flags for normal iOS POP animation
+        assertTrue(state.popRoute())
+        assertFalse(state.lastNavWasRootSwitch)
+        assertFalse(state.lastNavWasSilent)
+        assertFalse(state.lastNavForward)
+        assertEquals(BrowseRoute.TabRoot, state.currentRoute)
+    }
+
+    @Test
     fun `selectTab enters search browse without auto-focusing, tracks lastPrimaryTab, and manages active search lifecycle`() {
         val state = AppShellNavigationState(
             uptimeMsProvider = { 1_000L },

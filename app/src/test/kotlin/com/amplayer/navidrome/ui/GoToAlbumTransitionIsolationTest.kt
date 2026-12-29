@@ -10,10 +10,15 @@ import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import com.amplayer.navidrome.ui.navigation.IosNavTransitionState
 import com.amplayer.navidrome.ui.navigation.NavStackEntry
 import com.amplayer.navidrome.ui.navigation.NavTransitionMode
+import com.amplayer.navidrome.ui.player.GoToCollapseStrategy
 import com.amplayer.navidrome.ui.player.GoToPopoverMath
 import com.amplayer.navidrome.ui.player.GoToTransitionGate
+import com.amplayer.navidrome.ui.player.GoToTransitionPlan
 import com.amplayer.navidrome.ui.player.buildFallbackAlbumSummary
+import com.amplayer.navidrome.ui.player.executeGoToCollapseTransition
+import com.amplayer.navidrome.ui.player.resolveGoToCollapseStrategy
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -365,5 +370,127 @@ class GoToAlbumTransitionIsolationTest {
         assertEquals(0f, navState.outgoingLayerZIndex(), 1e-4f)
         assertEquals(1f, navState.activeLayerZIndex(), 1e-4f)
         assertEquals(0f, navState.pendingStartProgress, 1e-4f)
+    }
+
+    @Test
+    fun `resolveGoToCollapseStrategy picks commit-underneath when expanded opaque, immediate on reduceMotion, and fallback when partially open`() {
+        assertEquals(
+            GoToCollapseStrategy.IMMEDIATE_COMMIT_AND_COLLAPSE,
+            resolveGoToCollapseStrategy(commitImmediately = true, expandProgress = 1f),
+        )
+        assertEquals(
+            GoToCollapseStrategy.IMMEDIATE_COMMIT_AND_COLLAPSE,
+            resolveGoToCollapseStrategy(commitImmediately = true, expandProgress = 0.2f),
+        )
+        assertEquals(
+            GoToCollapseStrategy.COMMIT_UNDERNEATH_WAIT_FRAME_THEN_COLLAPSE,
+            resolveGoToCollapseStrategy(commitImmediately = false, expandProgress = 1f),
+        )
+        assertEquals(
+            GoToCollapseStrategy.COMMIT_UNDERNEATH_WAIT_FRAME_THEN_COLLAPSE,
+            resolveGoToCollapseStrategy(commitImmediately = false, expandProgress = 0.95f),
+        )
+        assertEquals(
+            GoToCollapseStrategy.COLLAPSE_THEN_FLUSH_ON_SETTLE,
+            resolveGoToCollapseStrategy(commitImmediately = false, expandProgress = 0.94f),
+        )
+        assertEquals(
+            GoToCollapseStrategy.COLLAPSE_THEN_FLUSH_ON_SETTLE,
+            resolveGoToCollapseStrategy(commitImmediately = false, expandProgress = Float.NaN),
+        )
+    }
+
+    @Test
+    fun `executeGoToCollapseTransition commits destination underneath opaque expanded player and waits one frame before collapsing`() = runBlocking {
+        val gate = GoToTransitionGate()
+        val events = mutableListOf<String>()
+        val frameGate = CompletableDeferred<Unit>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val job = executeGoToCollapseTransition(
+                scope = scope,
+                gate = gate,
+                targetServerId = srv1,
+                latestActiveServerId = { srv1 },
+                expandProgress = { 1f },
+                plan = GoToTransitionPlan(commitImmediately = false, routePushDelayMs = 250L),
+                prepareDestination = { events.add("prepare") },
+                commitDestination = { events.add("commit") },
+                onCollapse = { events.add("collapse") },
+                awaitMountedFrame = {
+                    events.add("await-frame")
+                    frameGate.await()
+                },
+                onBeforeAsyncCollapse = { events.add("prewarm") },
+            )
+
+            // Prepare + prewarm + commit all run BEFORE collapse so Layer 0 mounts the target album underneath.
+            assertEquals(listOf("prepare", "prewarm", "commit", "await-frame"), events)
+            assertFalse("Commit must already be consumed before collapse", gate.hasPendingCommit)
+            assertNotNull(job)
+
+            // Releasing the mounted frame triggers the single collapse handoff.
+            frameGate.complete(Unit)
+            job!!.join()
+            assertEquals(listOf("prepare", "prewarm", "commit", "await-frame", "collapse"), events)
+            // Late DisposableEffect.onDispose flush must be a no-op.
+            assertFalse(gate.flushOnCollapseComplete(activeServerId = srv1))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `executeGoToCollapseTransition commits and collapses synchronously when commitImmediately is true`() {
+        val gate = GoToTransitionGate()
+        val events = mutableListOf<String>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val job = executeGoToCollapseTransition(
+                scope = scope,
+                gate = gate,
+                targetServerId = srv1,
+                latestActiveServerId = { srv1 },
+                expandProgress = { 1f },
+                plan = GoToTransitionPlan(commitImmediately = true, routePushDelayMs = 0L),
+                prepareDestination = { events.add("prepare") },
+                commitDestination = { events.add("commit") },
+                onCollapse = { events.add("collapse") },
+            )
+            assertNull(job)
+            assertEquals(listOf("prepare", "commit", "collapse"), events)
+            assertFalse(gate.hasPendingCommit)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `executeGoToCollapseTransition falls back to collapse-then-flush when sheet is partially collapsed`() {
+        val gate = GoToTransitionGate()
+        val events = mutableListOf<String>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val job = executeGoToCollapseTransition(
+                scope = scope,
+                gate = gate,
+                targetServerId = srv1,
+                latestActiveServerId = { srv1 },
+                expandProgress = { 0.4f },
+                plan = GoToTransitionPlan(commitImmediately = false, routePushDelayMs = 250L),
+                prepareDestination = { events.add("prepare") },
+                commitDestination = { events.add("commit") },
+                onCollapse = { events.add("collapse") },
+            )
+            assertNotNull(job)
+            assertEquals(listOf("prepare", "collapse"), events)
+            assertTrue(gate.hasPendingCommit)
+
+            assertTrue(gate.flushOnCollapseComplete(activeServerId = srv1))
+            assertEquals(listOf("prepare", "collapse", "commit"), events)
+            job?.cancel()
+        } finally {
+            scope.cancel()
+        }
     }
 }

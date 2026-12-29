@@ -206,6 +206,9 @@ class AppShellNavigationState(
     var lastNavWasRootSwitch by mutableStateOf(true)
         private set
 
+    var lastNavWasSilent by mutableStateOf(false)
+        private set
+
     var pendingOutgoingOverride by mutableStateOf<PendingOutgoingRouteOverride?>(null)
         private set
 
@@ -276,6 +279,7 @@ class AppShellNavigationState(
                     pendingOutgoingOverride = null
                     lastNavForward = false
                     lastNavWasRootSwitch = false
+                    lastNavWasSilent = false
                     resetBackStackToRoot()
                     onSyncRoute(BrowseRoute.TabRoot)
                     eventLogger("TAB", "PopToRoot -> ${tab.name}")
@@ -328,6 +332,7 @@ class AppShellNavigationState(
         selectedTab = tab
         isDockMinimized = false
         lastNavWasRootSwitch = true
+        lastNavWasSilent = false
         resetBackStackToRoot()
     }
 
@@ -336,6 +341,7 @@ class AppShellNavigationState(
             lastPrimaryTab = selectedTab
             selectedTab = AmTabDestination.SEARCH
             lastNavWasRootSwitch = true
+            lastNavWasSilent = false
             resetBackStackToRoot()
         }
         isDockMinimized = false
@@ -367,6 +373,7 @@ class AppShellNavigationState(
             isSearchActive = false
             isDockMinimized = false
             lastNavWasRootSwitch = true
+            lastNavWasSilent = false
             resetBackStackToRoot()
         }
     }
@@ -393,6 +400,7 @@ class AppShellNavigationState(
     fun pushRoute(
         route: BrowseRoute,
         onSyncRoute: (BrowseRoute) -> Unit = {},
+        silent: Boolean = false,
     ): Boolean {
         val nowMs = uptimeMsProvider()
         val topRoute = backStack.lastOrNull()?.route
@@ -409,12 +417,16 @@ class AppShellNavigationState(
         pendingOutgoingOverride = null
         nextNavEntryId = outcome.nextEntryId
         lastNavForward = outcome.isForward
-        lastNavWasRootSwitch = false
+        lastNavWasRootSwitch = silent
+        lastNavWasSilent = silent
         lastPushUptimeMs = nowMs
         if (!outcome.isForward) {
             backStack.lastOrNull()?.route?.let(onSyncRoute)
         }
-        eventLogger("NAV", "Push -> $route (forward=${outcome.isForward}, depth=${backStack.size})")
+        eventLogger(
+            "NAV",
+            "Push -> $route (forward=${outcome.isForward}, silent=$silent, depth=${backStack.size})",
+        )
         return true
     }
 
@@ -445,6 +457,7 @@ class AppShellNavigationState(
         nextNavEntryId = outcome.nextEntryId
         lastNavForward = outcome.isForward
         lastNavWasRootSwitch = false
+        lastNavWasSilent = false
         lastPushUptimeMs = nowMs
         val targetEntry = outcome.targetEntry
         val promotedEntry = outcome.promotedOutgoingEntry
@@ -478,6 +491,7 @@ class AppShellNavigationState(
         pendingOutgoingOverride = null
         lastNavForward = false
         lastNavWasRootSwitch = false
+        lastNavWasSilent = false
         val popped = backStack.removeAt(backStack.lastIndex)
         backStack.lastOrNull()?.route?.let(onSyncRoute)
         eventLogger("NAV", "Pop <- ${popped.route} (depth=${backStack.size})")
