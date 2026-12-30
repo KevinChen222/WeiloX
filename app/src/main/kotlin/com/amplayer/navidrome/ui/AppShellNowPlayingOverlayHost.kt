@@ -34,8 +34,6 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.sync.RemotePlayQueuePrompt
 import com.amplayer.navidrome.core.source.PluginErrorCode
-import com.amplayer.navidrome.ui.artwork.LocalNowPlayingSheetMorphLifecycle
-import com.amplayer.navidrome.ui.artwork.NowPlayingSheetMorphLifecycle
 import com.amplayer.navidrome.ui.artwork.hasActiveDynamicArtworkForSongSync
 import com.amplayer.navidrome.ui.artwork.peekActiveDynamicSnapshotForSongSync
 import com.amplayer.navidrome.ui.artwork.rememberAnimatedArtworkRuntime
@@ -71,20 +69,10 @@ internal fun reconcileNowPlayingFrame0PlaybackState(collected: PlaybackUiState, 
     return if (sameSong && collected.isPlaying == syncSnapshot.isPlaying) collected else syncSnapshot
 }
 
-/**
- * True while the Now Playing overlay is visible over browse screens, holding ALBUM occlusion across
- * EXPANDING, expanded rest, and the full COLLAPSING flight until `finalizeCollapseHandoff()` sets
- * `isVisible = false` (preventing mid-collapse `releaseOwner(PLAYER)` freezes at `p = 0.50f`).
- */
+/** True while Now Playing is expanding or expanded over browse screens, requiring immediate ALBUM pause. */
 internal fun shouldClaimNowPlayingArtworkOcclusion(
-    isVisible: Boolean,
-    isExpanded: Boolean = false,
-    morphDirection: MiniPlayerMorphDirection = MiniPlayerMorphDirection.EXPANDING,
-): Boolean = isVisible && (
-    isExpanded ||
-        morphDirection == MiniPlayerMorphDirection.EXPANDING ||
-        morphDirection == MiniPlayerMorphDirection.COLLAPSING
-    )
+    isVisible: Boolean, isExpanded: Boolean, morphDirection: MiniPlayerMorphDirection,
+): Boolean = isVisible && (isExpanded || morphDirection == MiniPlayerMorphDirection.EXPANDING)
 
 /** Resolves full-window pixel aspect ratio (including system bars) matching fullscreen NowPlaying. */
 internal fun resolveFullWindowViewportAspect(
@@ -174,7 +162,9 @@ internal fun AppShellPlayerOverlayHost(
         isDarkTheme = amColors.isDark,
     )
     val animatedArtworkRuntime = rememberAnimatedArtworkRuntime()
-    val shouldOccludeAlbumArtwork = shouldClaimNowPlayingArtworkOcclusion(isVisible = playerSheetState.isVisible)
+    val shouldOccludeAlbumArtwork = shouldClaimNowPlayingArtworkOcclusion(
+        playerSheetState.isVisible, playerSheetState.isExpanded, playerSheetState.morphDirection,
+    )
     LaunchedEffect(animatedArtworkRuntime, shouldOccludeAlbumArtwork) {
         animatedArtworkRuntime?.setNowPlayingOverlayOccluding(shouldOccludeAlbumArtwork)
     }
@@ -456,43 +446,36 @@ private fun NowPlayingFullScreenHost(
         )
     }
 
-    CompositionLocalProvider(
-        LocalNowPlayingSheetMorphLifecycle provides NowPlayingSheetMorphLifecycle(
-            isSheetVisible = playerSheetState.isVisible,
-            morphDirection = playerSheetState.morphDirection,
-        ),
-    ) {
-        NowPlayingFullScreen(
-            playbackState = playbackState,
-            playbackSettings = playbackSettings,
-            lyricsState = lyricsState,
-            positionProvider = positionProvider,
-            positionSource = positionSource,
-            recentHistory = recentHistory,
-            ambient = nowPlayingAmbient,
-            downloadedSongIds = downloadedSongIds,
-            expandProgress = expandProgress,
-            isExpanded = isExpanded,
-            isMorphSettled = playerSheetState.isSettledExpanded,
-            isWideLayout = isWideLayout,
-            onCollapse = {
-                contextMenu?.dismissImmediately()
-                playerSheetState.collapse()
-            },
-            transportActions = transportActions,
-            queueActions = queueActions,
-            lyricsActions = lyricsActions,
-            audioActions = audioActions,
-            navigationActions = navigationActions,
-            morphCallbacks = morphCallbacks,
-            openQueueRequestEpoch = morphAnchors.openQueueRequestEpoch,
-            hasActiveSleepTimer = hasActiveSleepTimer,
-            sleepTimerSource = sleepTimerSource,
-            eqState = eqState,
-            nowPlayingBadgeMode = nowPlayingBadgeMode,
-            canSyncRemotePlayQueue = canSyncRemotePlayQueue,
-            isSyncingRemotePlayQueue = isSyncingRemotePlayQueue,
-            remotePlayQueuePrompt = remotePlayQueuePrompt,
-        )
-    }
+    NowPlayingFullScreen(
+        playbackState = playbackState,
+        playbackSettings = playbackSettings,
+        lyricsState = lyricsState,
+        positionProvider = positionProvider,
+        positionSource = positionSource,
+        recentHistory = recentHistory,
+        ambient = nowPlayingAmbient,
+        downloadedSongIds = downloadedSongIds,
+        expandProgress = expandProgress,
+        isExpanded = isExpanded,
+        isMorphSettled = playerSheetState.isSettledExpanded,
+        isWideLayout = isWideLayout,
+        onCollapse = {
+            contextMenu?.dismissImmediately()
+            playerSheetState.collapse()
+        },
+        transportActions = transportActions,
+        queueActions = queueActions,
+        lyricsActions = lyricsActions,
+        audioActions = audioActions,
+        navigationActions = navigationActions,
+        morphCallbacks = morphCallbacks,
+        openQueueRequestEpoch = morphAnchors.openQueueRequestEpoch,
+        hasActiveSleepTimer = hasActiveSleepTimer,
+        sleepTimerSource = sleepTimerSource,
+        eqState = eqState,
+        nowPlayingBadgeMode = nowPlayingBadgeMode,
+        canSyncRemotePlayQueue = canSyncRemotePlayQueue,
+        isSyncingRemotePlayQueue = isSyncingRemotePlayQueue,
+        remotePlayQueuePrompt = remotePlayQueuePrompt,
+    )
 }

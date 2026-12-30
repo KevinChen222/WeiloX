@@ -241,12 +241,10 @@ class AnimatedArtworkWarmCache internal constructor(
             if (loadedFromDisk) return; loadedFromDisk = true
             val file = indexFile.takeIf { it.isFile && it.length() in 1L..(MAX_INDEX_JSON_BYTES * 2L) } ?: return
             val dto = try { JSON.decodeFromString<WarmIndexFileDto>(file.readText()) } catch (_: Throwable) { null } ?: return
-            val retainPersistedEdgeSample = dto.version >= INDEX_SCHEMA_VERSION
             for (item in dto.entries) {
                 if (item.key.isBlank() || !item.spec.hasPlayableVideo) continue
                 entries[item.key] = StoredEntry(
-                    item.key, item.spec.copy(headers = emptyMap()),
-                    if (retainPersistedEdgeSample) item.edgeSample?.toModel() else null,
+                    item.key, item.spec.copy(headers = emptyMap()), item.edgeSample?.toModel(),
                     VideoEdgeMargins(item.trimTop, item.trimBottom), item.posterHash, item.pluginRevisionKey,
                     true, false, item.lastAccessMs, sanitizeVideoAspectRatio(item.videoAspectRatio),
                 )
@@ -303,9 +301,9 @@ class AnimatedArtworkWarmCache internal constructor(
         }
         try {
             cacheRootDir.mkdirs()
-            var encoded = JSON.encodeToString(WarmIndexFileDto(INDEX_SCHEMA_VERSION, snapshot))
+            var encoded = JSON.encodeToString(WarmIndexFileDto(1, snapshot))
             while (encoded.toByteArray(Charsets.UTF_8).size > MAX_INDEX_JSON_BYTES && snapshot.isNotEmpty()) {
-                snapshot.removeAt(0); encoded = JSON.encodeToString(WarmIndexFileDto(INDEX_SCHEMA_VERSION, snapshot))
+                snapshot.removeAt(0); encoded = JSON.encodeToString(WarmIndexFileDto(1, snapshot))
             }
             val tmp = File(cacheRootDir, "$INDEX_FILE_NAME.tmp").apply { writeText(encoded) }
             if (!tmp.renameTo(indexFile)) { indexFile.writeText(encoded); tmp.delete() }
@@ -335,7 +333,6 @@ class AnimatedArtworkWarmCache internal constructor(
 
     companion object {
         const val INDEX_FILE_NAME: String = "metadata_index_v1.json"
-        const val INDEX_SCHEMA_VERSION: Int = 2
         const val POSTERS_DIR_NAME: String = "posters"
         const val MAX_INDEX_ENTRIES: Int = 128
         const val MAX_INDEX_JSON_BYTES: Int = 40 * 1024

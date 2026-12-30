@@ -433,13 +433,13 @@ fun UnifiedMiniPlayerHost(
         fun currentDynamicFrame(): MiniPlayerDynamicMorphFrame = dynamicFrameMemo.getOrCompute(
             rawProgress = sheetState.progress,
             direction = sheetState.morphDirection,
-            isDragging = sheetState.isDragging, latched = sheetState.expandedHandoffLatched,
+            isDragging = sheetState.isDragging,
+            latched = sheetState.expandedHandoffLatched,
             miniArtRect = resolvedMiniArtRect,
             fullRect = fullRect,
             screenCornerRadiusPx = screenCornerRadiusPx,
             densityPxPerDp = density.density,
             outerContainerRect = currentFrame().containerRect,
-            hasDynamicPoster = dynamicSnapshot?.posterBitmap != null,
         )
         fun currentOuterVesselAlpha(): Float =
             if (isDynamicTallCardMode) currentDynamicFrame().outerVesselAlpha else 1f
