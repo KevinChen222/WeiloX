@@ -132,6 +132,7 @@ internal class LiquidMorphVesselBackdropNode(
     private var targetCoordinates: LayoutCoordinates? = null
 
     private var hasBakedBlur: Boolean = false
+    private var hasBakedMidBlur: Boolean = false
     private var lastLayerWidth: Int = -1
     private var lastLayerHeight: Int = -1
     private var lastBlurKey: Int = -1
@@ -180,35 +181,23 @@ internal class LiquidMorphVesselBackdropNode(
 
     internal fun invalidateBakedBlur() {
         hasBakedBlur = false
+        hasBakedMidBlur = false
     }
 
     override fun onAttach() {
         val graphicsContext = requireGraphicsContext()
-        cachedRawLayer = graphicsContext.createGraphicsLayer().apply {
-            compositingStrategy = LayerCompositingStrategy.Offscreen
-        }
-        midBlurSourceLayer = graphicsContext.createGraphicsLayer().apply {
-            compositingStrategy = LayerCompositingStrategy.Auto
-        }
-        cachedMidLayer = graphicsContext.createGraphicsLayer().apply {
-            compositingStrategy = LayerCompositingStrategy.Offscreen
-        }
-        fullBlurSourceLayer = graphicsContext.createGraphicsLayer().apply {
-            compositingStrategy = LayerCompositingStrategy.Auto
-        }
-        cachedFullLayer = graphicsContext.createGraphicsLayer().apply {
-            compositingStrategy = LayerCompositingStrategy.Offscreen
-        }
-        midMaskLayer = graphicsContext.createGraphicsLayer().apply {
-            compositingStrategy = LayerCompositingStrategy.Auto
-        }
-        fullMaskLayer = graphicsContext.createGraphicsLayer().apply {
-            compositingStrategy = LayerCompositingStrategy.Auto
-        }
-        lensLayer = graphicsContext.createGraphicsLayer().apply {
-            compositingStrategy = LayerCompositingStrategy.Auto
-        }
+        fun newLayer(strategy: LayerCompositingStrategy) =
+            graphicsContext.createGraphicsLayer().apply { compositingStrategy = strategy }
+        cachedRawLayer = newLayer(LayerCompositingStrategy.Offscreen)
+        midBlurSourceLayer = newLayer(LayerCompositingStrategy.Auto)
+        cachedMidLayer = newLayer(LayerCompositingStrategy.Offscreen)
+        fullBlurSourceLayer = newLayer(LayerCompositingStrategy.Auto)
+        cachedFullLayer = newLayer(LayerCompositingStrategy.Offscreen)
+        midMaskLayer = newLayer(LayerCompositingStrategy.Auto)
+        fullMaskLayer = newLayer(LayerCompositingStrategy.Auto)
+        lensLayer = newLayer(LayerCompositingStrategy.Auto)
         hasBakedBlur = false
+        hasBakedMidBlur = false
         cachedPlanarFaceValid = false
         cachedMasksValid = false
         cachedLensEffectValid = false
@@ -234,6 +223,7 @@ internal class LiquidMorphVesselBackdropNode(
         cachedRawLayer = null
         targetCoordinates = null
         hasBakedBlur = false
+        hasBakedMidBlur = false
         lastLayerWidth = -1
         lastLayerHeight = -1
         lastBlurKey = -1
@@ -327,8 +317,8 @@ internal class LiquidMorphVesselBackdropNode(
             val scaledBlur = safeBlurPx * blurScale
             val blurKey = if (hasBlur) (scaledBlur * 4f).roundToInt() else 0
 
-            // Pre-bake raw 1.0x + mid-blurred 0.5x + full-blurred 0.5x ONCE per mount / Layer-0 epoch.
-            // Every subsequent 120Hz morph frame executes ZERO Gaussian blurs and ZERO mid-morph rebakes.
+            // Pre-bake raw 1.0x + single-path full-blurred 0.5x ONCE per mount / Layer-0 epoch,
+            // halving mount GPU burst; mid-blur pyramid layers bake lazily only if the lens activates.
             if (
                 shouldRebakeMorphVesselBlur(
                     hasBakedBlur = hasBakedBlur,
@@ -374,23 +364,12 @@ internal class LiquidMorphVesselBackdropNode(
                     }
                 }
 
+                hasBakedMidBlur = false
                 if (hasBlur) {
-                    val (midBlurEff, fullBlurEff) = obtainCachedStaticBlurEffects(scaledBlur, blurKey)
-                    if (midSrc.renderEffect !== midBlurEff) midSrc.renderEffect = midBlurEff
+                    val fullBlurEff = obtainCachedStaticFullBlurEffect(scaledBlur, blurKey)
                     if (fullSrc.renderEffect !== fullBlurEff) fullSrc.renderEffect = fullBlurEff
-                    if (midLayer.renderEffect != null) midLayer.renderEffect = null
                     if (fullLayer.renderEffect != null) fullLayer.renderEffect = null
                     val blurSize = IntSize(blurW, blurH)
-                    midSrc.record(size = blurSize) {
-                        withTransform({
-                            scale(scaleX = blurScale, scaleY = blurScale, pivot = Offset.Zero)
-                        }) {
-                            drawLayer(rawLayer)
-                        }
-                    }
-                    midLayer.record(size = blurSize) {
-                        drawLayer(midSrc)
-                    }
                     fullSrc.record(size = blurSize) {
                         withTransform({
                             scale(scaleX = blurScale, scaleY = blurScale, pivot = Offset.Zero)
@@ -398,15 +377,8 @@ internal class LiquidMorphVesselBackdropNode(
                             drawLayer(rawLayer)
                         }
                     }
-                    fullLayer.record(size = blurSize) {
-                        drawLayer(fullSrc)
-                    }
-                    midMask.record(size = blurSize) {
-                        drawLayer(midLayer)
-                    }
-                    fullMask.record(size = blurSize) {
-                        drawLayer(fullLayer)
-                    }
+                    fullLayer.record(size = blurSize) { drawLayer(fullSrc) }
+                    fullMask.record(size = blurSize) { drawLayer(fullLayer) }
                 }
 
                 hasBakedBlur = true
@@ -445,6 +417,22 @@ internal class LiquidMorphVesselBackdropNode(
                 val useVarBlur = hasBlur
                 var masksReady = false
                 if (useVarBlur) {
+                    if (shouldBakeMorphVesselMidBlur(hasBlur = true, lensActive = true, hasBakedMidBlur = hasBakedMidBlur)) {
+                        val midBlurEff = obtainCachedStaticMidBlurEffect(scaledBlur, blurKey)
+                        if (midSrc.renderEffect !== midBlurEff) midSrc.renderEffect = midBlurEff
+                        if (midLayer.renderEffect != null) midLayer.renderEffect = null
+                        val blurSize = IntSize(blurW, blurH)
+                        midSrc.record(size = blurSize) {
+                            withTransform({
+                                scale(scaleX = blurScale, scaleY = blurScale, pivot = Offset.Zero)
+                            }) {
+                                drawLayer(rawLayer)
+                            }
+                        }
+                        midLayer.record(size = blurSize) { drawLayer(midSrc) }
+                        midMask.record(size = blurSize) { drawLayer(midLayer) }
+                        hasBakedMidBlur = true
+                    }
                     masksReady = updateCachedMorphPyramidMasks(
                         uniforms = uniforms,
                         blurScale = blurScale,
@@ -569,22 +557,30 @@ internal class LiquidMorphVesselBackdropNode(
         }
     }
 
-    private fun obtainCachedStaticBlurEffects(
-        scaledBlur: Float,
-        blurKey: Int,
-    ): Pair<RenderEffect?, RenderEffect?> {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null to null
-        if (blurKey == cachedStaticBlurKey && cachedStaticMidBlur != null && cachedStaticFullBlur != null) {
-            return cachedStaticMidBlur to cachedStaticFullBlur
+    private fun syncStaticBlurCacheKey(blurKey: Int) {
+        if (blurKey != cachedStaticBlurKey) {
+            cachedStaticBlurKey = blurKey
+            cachedStaticMidBlur = null
+            cachedStaticFullBlur = null
         }
-        val clampedFull = scaledBlur.coerceAtLeast(0.5f)
-        val midBlur = resolvePyramidMidBlurPx(clampedFull)
-        val mid = AndroidRenderEffect.createBlurEffect(midBlur, midBlur, Shader.TileMode.CLAMP).asComposeRenderEffect()
-        val full = AndroidRenderEffect.createBlurEffect(clampedFull, clampedFull, Shader.TileMode.CLAMP).asComposeRenderEffect()
-        cachedStaticBlurKey = blurKey
-        cachedStaticMidBlur = mid
-        cachedStaticFullBlur = full
-        return mid to full
+    }
+
+    private fun obtainCachedStaticFullBlurEffect(scaledBlur: Float, blurKey: Int): RenderEffect? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        syncStaticBlurCacheKey(blurKey)
+        cachedStaticFullBlur?.let { return it }
+        val r = scaledBlur.coerceAtLeast(0.5f)
+        return AndroidRenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP).asComposeRenderEffect()
+            .also { cachedStaticFullBlur = it }
+    }
+
+    private fun obtainCachedStaticMidBlurEffect(scaledBlur: Float, blurKey: Int): RenderEffect? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        syncStaticBlurCacheKey(blurKey)
+        cachedStaticMidBlur?.let { return it }
+        val r = resolvePyramidMidBlurPx(scaledBlur.coerceAtLeast(0.5f))
+        return AndroidRenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP).asComposeRenderEffect()
+            .also { cachedStaticMidBlur = it }
     }
 
     private fun obtainCachedPlanarFaceEffect(recipe: LiquidGlassFaceRecipe): RenderEffect? {
@@ -814,3 +810,6 @@ internal class LiquidMorphVesselBackdropNode(
         shader.setFloatUniform("uLevel", level)
     }
 }
+
+internal fun shouldBakeMorphVesselMidBlur(hasBlur: Boolean, lensActive: Boolean, hasBakedMidBlur: Boolean): Boolean =
+    hasBlur && lensActive && !hasBakedMidBlur

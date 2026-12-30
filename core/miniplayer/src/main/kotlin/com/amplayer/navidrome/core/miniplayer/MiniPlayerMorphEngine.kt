@@ -244,7 +244,7 @@ object MiniPlayerMorphEngine {
         if (direction == MiniPlayerMorphDirection.EXPANDING) {
             // --- EXPAND (Single unified channel, zero-slope endpoint landing) ---
             val topT = AmJellyPhysics.cubicBezier1D(p, 0.24f, 0.96f)
-            val bottomT = AmJellyPhysics.easeOutQuad((p / 0.72f).coerceIn(0f, 1f))
+            val bottomT = AmJellyPhysics.smootherstep(((p - 0.12f) / 0.64f).coerceIn(0f, 1f))
             val sideT = AmJellyPhysics.smootherstep((p / 0.90f).coerceIn(0f, 1f))
 
             val cLeft = lerp(miniContainerRect.left, fullContainerRect.left, sideT)
@@ -357,9 +357,9 @@ object MiniPlayerMorphEngine {
             val h = lerp(miniArtworkRect.height, effTargetRect.height, sizeT)
             rawArtworkRect = Rect(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f)
 
-            // Staggered after outer vessel returns ([0.24, 0.04]): MiniPlayer chrome starts
-            // revealing at p = 0.22 and reaches full 1.0f at p = 0.06 before resting handoff.
-            miniChromeAlpha = (1f - AmJellyPhysics.smootherstep(((p - 0.06f) / 0.16f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
+            // Staggered after outer vessel returns ([0.54, 0.18]): MiniPlayer chrome starts
+            // revealing at p = 0.38 and reaches full 1.0f at p = 0.12 before resting handoff.
+            miniChromeAlpha = (1f - AmJellyPhysics.smootherstep(((p - 0.12f) / 0.26f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
             fullBackgroundAlpha = computeFullBackgroundAlpha(p, expandedHandoffLatched = false, isDragging = isDragging, useCompactArtworkAnchor = useCompactArtworkAnchor)
             fullContentAlpha = unifiedContentRevealAlpha(p, MiniPlayerMorphDirection.COLLAPSING)
             morphSurfaceAlpha = 1f

@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -27,12 +28,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
@@ -65,8 +62,6 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.PlayerSheetMotionMath
 import com.amplayer.navidrome.ui.player.NowPlayingSubViewCoverShadowMath
 import com.amplayer.navidrome.ui.player.SubViewMorphArtworkShape
-import kotlin.math.roundToInt
-import ui.feice.mochi.shape.MochiRoundedRectangle
 
 private class TallCardFrameMemo {
     private var lastDpBits: Int = 0
@@ -254,6 +249,7 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
                         featherBottomFraction = AnimatedArtworkEdgeSampler.NOW_PLAYING_FEATHER_BOTTOM_FRACTION,
                         alphaProvider = { 1f },
                         edgeMargins = pageState.edgeMargins,
+                        videoAspectRatio = pageState.videoAspectRatio,
                         modifier = stageModifier,
                     )
                 } else if (resolvedPainter != null) {
@@ -344,8 +340,8 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
                 }
             }
 
-            // G2 hairline border matching NowPlayingCompactHeader's 0.14f white outline; outer
-            // alpha = squareArtworkAlpha naturally produces frame.borderAlpha (0.14f * squareAlpha).
+            // Analytic rounded hairline border matching SubViewMorphArtworkShape during 120Hz flight;
+            // outer alpha = squareArtworkAlpha naturally produces frame.borderAlpha (0.14f * squareAlpha).
             Spacer(
                 modifier = Modifier
                     .fillMaxSize()
@@ -360,18 +356,14 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
                             if (frame.borderAlpha <= 0.002f) return@onDrawBehind
                             val sq = frame.squareRect
                             val w = sq.width.coerceAtLeast(1f); val h = sq.height.coerceAtLeast(1f)
-                            val outline = MochiRoundedRectangle(frame.cornerRadiusDp.dp).createOutline(Size(w, h), layoutDirection, this)
-                            translate(left = sq.left, top = sq.top) {
-                                if (outline is Outline.Generic) {
-                                    val qW = ((w * 2f).roundToInt().coerceAtLeast(1)) * 0.5f
-                                    val qH = ((h * 2f).roundToInt().coerceAtLeast(1)) * 0.5f
-                                    scale(scaleX = w / qW, scaleY = h / qH, pivot = Offset.Zero) {
-                                        drawOutline(outline = outline, color = borderColor, style = borderStroke)
-                                    }
-                                } else {
-                                    drawOutline(outline = outline, color = borderColor, style = borderStroke)
-                                }
-                            }
+                            val rPx = frame.cornerRadiusDp.dp.toPx().coerceIn(0f, minOf(w, h) * 0.5f)
+                            drawRoundRect(
+                                color = borderColor,
+                                topLeft = Offset(sq.left, sq.top),
+                                size = Size(w, h),
+                                cornerRadius = CornerRadius(rPx, rPx),
+                                style = borderStroke,
+                            )
                         }
                     },
             )

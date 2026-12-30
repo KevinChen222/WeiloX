@@ -109,12 +109,9 @@ internal fun NowPlayingPortraitStage(
             )
         }
     }
-    val showControlsLayer by remember(detailProgress, chromeState.subView) {
-        derivedStateOf { detailProgress.value < 0.99998f || chromeState.subView == NowPlayingSubView.CONTROLS }
-    }
-    val showDetailLayer by remember(detailProgress, chromeState.subView) {
-        derivedStateOf { detailProgress.value > 0.00002f || chromeState.subView != NowPlayingSubView.CONTROLS }
-    }
+    val showControlsLayer by remember(detailProgress, chromeState.subView) { derivedStateOf { detailProgress.value < 0.99998f || chromeState.subView == NowPlayingSubView.CONTROLS } }
+    val showDetailLayer by remember(detailProgress, chromeState.subView) { derivedStateOf { detailProgress.value > 0.00002f || chromeState.subView != NowPlayingSubView.CONTROLS } }
+    val isSubViewMorphing by remember(detailProgress) { derivedStateOf { detailProgress.isRunning || detailProgress.value < 0.99f } }
     val isClosingDetailToControls = chromeState.subView == NowPlayingSubView.CONTROLS
     val coverProgressProvider: () -> Float = remember(detailProgress) {
         { NowPlayingSubViewCoverShadowMath.coverProgressFromDetailProgress(detailProgress.value) }
@@ -319,12 +316,12 @@ internal fun NowPlayingPortraitStage(
                                 )
                             } else {
                                 NowPlayingLyricsSlot(
-                                    lyricsState = resolvePortraitMorphLyricsState(mediaState.lyricsState, chromeState.isMorphSettled),
+                                    lyricsState = resolvePortraitMorphLyricsState(mediaState.lyricsState, chromeState.isMorphSettled, isSubViewMorphing),
                                     isPlaying = mediaState.playbackState.isPlaying,
                                     positionProvider = positionProvider,
                                     isExpandedLayout = false,
                                     showInternalBottomControls = false,
-                                    isActive = resolvePortraitLyricsSlotActive(chromeState.isExpanded, chromeState.isMorphSettled, chromeState.subView),
+                                    isActive = resolvePortraitLyricsSlotActive(chromeState.isExpanded, chromeState.isMorphSettled, chromeState.subView, isSubViewMorphing),
                                     lyricTopOffset = 102.dp,
                                     topFadeHeight = 72.dp,
                                     bottomFadeHeight = 48.dp,

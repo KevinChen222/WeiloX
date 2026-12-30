@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
@@ -72,6 +73,18 @@ internal fun reconcileNowPlayingFrame0PlaybackState(collected: PlaybackUiState, 
 internal fun shouldClaimNowPlayingArtworkOcclusion(
     isVisible: Boolean, isExpanded: Boolean, morphDirection: MiniPlayerMorphDirection,
 ): Boolean = isVisible && (isExpanded || morphDirection == MiniPlayerMorphDirection.EXPANDING)
+
+/** Resolves full-window pixel aspect ratio (including system bars) matching fullscreen NowPlaying. */
+internal fun resolveFullWindowViewportAspect(
+    rootViewWidthPx: Int, rootViewHeightPx: Int,
+    displayWidthPx: Int, displayHeightPx: Int,
+    fallbackScreenWidthDp: Int, fallbackScreenHeightDp: Int,
+): Float = when {
+    rootViewWidthPx > 0 && rootViewHeightPx > 0 -> rootViewWidthPx.toFloat() / rootViewHeightPx.toFloat()
+    displayWidthPx > 0 && displayHeightPx > 0 -> displayWidthPx.toFloat() / displayHeightPx.toFloat()
+    fallbackScreenWidthDp > 0 && fallbackScreenHeightDp > 0 -> fallbackScreenWidthDp.toFloat() / fallbackScreenHeightDp.toFloat()
+    else -> 0.45f
+}
 
 /**
  * Layer 2 Full-Screen Fluid Now Playing Sheet host.
@@ -183,9 +196,11 @@ internal fun AppShellPlayerOverlayHost(
 
     val reduceMotion = mochiReduceMotion()
     val configuration = LocalConfiguration.current
-    val viewportAspect = if (configuration.screenHeightDp > 0) configuration.screenWidthDp.toFloat() / configuration.screenHeightDp.toFloat() else 0.45f
+    val view = LocalView.current
     val latestAmbientBitmap by rememberUpdatedState(nowPlayingAmbient.bitmap?.bitmap)
-    val latestViewportAspect by rememberUpdatedState(viewportAspect)
+    val latestView by rememberUpdatedState(view)
+    val latestContext by rememberUpdatedState(context)
+    val latestConfig by rememberUpdatedState(configuration)
     val latestMiniSnapshot by rememberUpdatedState(miniSnapshot)
     val dynamicArtworkActiveProvider: () -> Boolean = remember(animatedArtworkRuntime, libraryBrowseViewModel, reduceMotion) {
         {
@@ -198,10 +213,19 @@ internal fun AppShellPlayerOverlayHost(
     val dynamicArtworkSnapshotProvider: () -> MiniPlayerDynamicArtworkSnapshot? = remember(animatedArtworkRuntime, libraryBrowseViewModel, reduceMotion) {
         {
             if (reduceMotion || animatedArtworkRuntime == null) null
-            else animatedArtworkRuntime.peekActiveDynamicSnapshotForSongSync(
-                song = resolveVerifiedDynamicArtworkSong(libraryBrowseViewModel.currentPlaybackSongSync(), latestMiniSnapshot),
-                fallbackStaticBitmap = latestAmbientBitmap, viewportAspectRatio = latestViewportAspect,
-            )
+            else {
+                val root = latestView.rootView
+                val dm = latestContext.resources.displayMetrics
+                val viewportAspect = resolveFullWindowViewportAspect(
+                    rootViewWidthPx = root.width, rootViewHeightPx = root.height,
+                    displayWidthPx = dm.widthPixels, displayHeightPx = dm.heightPixels,
+                    fallbackScreenWidthDp = latestConfig.screenWidthDp, fallbackScreenHeightDp = latestConfig.screenHeightDp,
+                )
+                animatedArtworkRuntime.peekActiveDynamicSnapshotForSongSync(
+                    song = resolveVerifiedDynamicArtworkSong(libraryBrowseViewModel.currentPlaybackSongSync(), latestMiniSnapshot),
+                    fallbackStaticBitmap = latestAmbientBitmap, viewportAspectRatio = viewportAspect,
+                )
+            }
         }
     }
 

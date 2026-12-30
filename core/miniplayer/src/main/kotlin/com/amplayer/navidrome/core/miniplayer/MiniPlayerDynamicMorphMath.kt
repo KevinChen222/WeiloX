@@ -25,9 +25,9 @@ data class MiniPlayerDynamicMorphFrame(
     val outerVesselAlpha: Float,
     /** Brief `1:1` launch/landing thumbnail crossfade alpha painted over the opaque tall card. */
     val launchThumbCrossfadeAlpha: Float,
-    /** Layer 2.5 tall-card opacity (`1f` through `p = 0.975f`, handing off `1f -> 0f` by `0.996f`). */
+    /** Layer 2.5 tall-card opacity (`1f` through `p = 0.985f`, handing off `1f -> 0f` by `0.996f`). */
     val tallCardLayerAlpha: Float,
-    /** Layer 3 settled backdrop opacity (`0f -> 1f` over `p in [0.88f, 0.965f]`). */
+    /** Layer 3 settled backdrop opacity (`0f -> 1f` over `p in [0.94f, 0.985f]`). */
     val settledBackdropAlpha: Float,
     /** Whether [innerCardRect] + [cardCornerPx] hardware clip should be active on this frame. */
     val clipCard: Boolean,
@@ -41,26 +41,34 @@ data class MiniPlayerDynamicMorphFrame(
  * 1. **0px anchor parity**: At `p = 0f`, `innerCardRect == miniArtworkRect` and
  *    `cardCornerPx == 6.5dp`; at `p = 1f`, `innerCardRect == fullContainerRect`,
  *    `cardCornerPx == 0f`, `contentScale == 1f`, and `contentTranslation == (0, 0)`.
- * 2. **Strict envelope containment**: Throughout collapse and during early expand (`p < 0.55f`),
- *    `innerCardRect ⊆ outerContainerRect` (covering both regular and `compactMode = true` docks)
- *    so the tall card never pokes through bottom dock icons.
- * 3. **Zero opacity vacuum & double-image ghosting**: Layer 3's settled backdrop ramps `0f -> 1f`
- *    across `[0.88f, 0.965f]` while Layer 2.5 stays `1f` opaque, then Layer 2.5 hands off
- *    `1f -> 0f` across `[0.975f, 0.996f]`.
+ * 2. **Strict envelope containment & bottom-dock avoidance**: Throughout collapse and during early
+ *    expand (`p <= 0.16f` bottom hold + `p < 0.55f` envelope clamp), `innerCardRect ⊆ outerContainerRect`
+ *    (covering both regular and `compactMode = true` docks) so the tall card never pokes through
+ *    bottom dock icons.
+ * 3. **Zero opacity vacuum & zero-displacement handoff**: Synchronized `(centerX, width)` and `top`
+ *    curves converge cleanly into `fullContainerRect` by `p = 0.96f` (`< 2px` error at `p = 0.94f`).
+ *    Layer 3's settled backdrop ramps `0f -> 1f` across `[0.94f, 0.985f]` while Layer 2.5 stays
+ *    `1f` opaque, then Layer 2.5 hands off `1f -> 0f` across `[0.985f, 0.996f]`.
  */
 @Immutable
 object MiniPlayerDynamicMorphMath {
-    const val INNER_LEFT_END_PROGRESS: Float = 0.72f
-    const val INNER_BOTTOM_END_PROGRESS: Float = 0.68f
-    const val INNER_RIGHT_C1: Float = 0.28f
-    const val INNER_RIGHT_C2: Float = 0.98f
-    const val INNER_TOP_C1: Float = 0.22f
-    const val INNER_TOP_C2: Float = 0.96f
+    const val EXPAND_CONVERGE_END_PROGRESS: Float = 0.96f
+    const val INNER_CENTER_X_C1: Float = 0.56f
+    const val INNER_CENTER_X_C2: Float = 1.0f
+    const val INNER_WIDTH_C1: Float = 0.34f
+    const val INNER_WIDTH_C2: Float = 1.0f
+    const val INNER_TOP_C1: Float = 0.32f
+    const val INNER_TOP_C2: Float = 1.0f
+    const val EXPAND_BOTTOM_DELAY_START: Float = 0.16f
+    const val EXPAND_BOTTOM_END: Float = 0.78f
 
-    const val COLLAPSE_INNER_LEFT_END_U: Float = 0.90f
+    const val COLLAPSE_INNER_CENTER_X_C1: Float = 0.30f
+    const val COLLAPSE_INNER_CENTER_X_C2: Float = 0.92f
+    const val COLLAPSE_INNER_WIDTH_C1: Float = 0.34f
+    const val COLLAPSE_INNER_WIDTH_C2: Float = 0.94f
     const val COLLAPSE_INNER_BOTTOM_END_U: Float = 0.65f
-    const val COLLAPSE_INNER_TOP_C1: Float = 0.24f
-    const val COLLAPSE_INNER_TOP_C2: Float = 0.86f
+    const val COLLAPSE_INNER_TOP_C1: Float = 0.38f
+    const val COLLAPSE_INNER_TOP_C2: Float = 0.94f
 
     const val ENVELOPE_CLAMP_EXPAND_END_PROGRESS: Float = 0.55f
     const val ENVELOPE_CLAMP_EXPAND_RELEASE_END_PROGRESS: Float = 0.72f
@@ -71,16 +79,18 @@ object MiniPlayerDynamicMorphMath {
 
     const val OUTER_VESSEL_EXPAND_START: Float = 0.04f
     const val OUTER_VESSEL_EXPAND_END: Float = 0.22f
-    const val OUTER_VESSEL_COLLAPSE_HIGH: Float = 0.24f
-    const val OUTER_VESSEL_COLLAPSE_LOW: Float = 0.04f
+    const val OUTER_VESSEL_COLLAPSE_HIGH: Float = 0.54f
+    const val OUTER_VESSEL_COLLAPSE_LOW: Float = 0.18f
+    const val VESSEL_COLLAPSE_PREMOUNT_PROGRESS: Float = 0.62f
+    const val VESSEL_DRAG_LENS_MAX_PROGRESS: Float = 0.25f
 
     const val LAUNCH_THUMB_EXPAND_END: Float = 0.20f
     const val LAUNCH_THUMB_COLLAPSE_HIGH: Float = 0.22f
     const val LAUNCH_THUMB_COLLAPSE_LOW: Float = 0.02f
 
-    const val SETTLED_BACKDROP_FADE_START: Float = 0.88f
-    const val SETTLED_BACKDROP_FADE_END: Float = 0.965f
-    const val TALL_CARD_HANDOFF_START: Float = 0.975f
+    const val SETTLED_BACKDROP_FADE_START: Float = 0.94f
+    const val SETTLED_BACKDROP_FADE_END: Float = 0.985f
+    const val TALL_CARD_HANDOFF_START: Float = 0.985f
     const val TALL_CARD_HANDOFF_END: Float = MiniPlayerMorphEngine.SETTLED_HANDOFF_PROGRESS
 
     fun computeFrame(
@@ -128,29 +138,44 @@ object MiniPlayerDynamicMorphMath {
             0f
         }
 
+        val maxLeft = (fullContainerRect.right - 1f).coerceAtLeast(fullContainerRect.left)
         val rawLeft: Float
         val rawRight: Float
         val rawTop: Float
         val rawBottom: Float
         if (direction == MiniPlayerMorphDirection.EXPANDING) {
-            val xLeftT = AmJellyPhysics.smoothstep((p / INNER_LEFT_END_PROGRESS).coerceIn(0f, 1f))
-            val xRightT = AmJellyPhysics.cubicBezier1D(p, INNER_RIGHT_C1, INNER_RIGHT_C2)
-            val topT = AmJellyPhysics.cubicBezier1D(p, INNER_TOP_C1, INNER_TOP_C2)
-            val bottomT = AmJellyPhysics.easeOutQuad((p / INNER_BOTTOM_END_PROGRESS).coerceIn(0f, 1f))
+            val pn = (p / EXPAND_CONVERGE_END_PROGRESS).coerceIn(0f, 1f)
+            val centerXT = AmJellyPhysics.cubicBezier1D(pn, INNER_CENTER_X_C1, INNER_CENTER_X_C2)
+            val widthT = AmJellyPhysics.cubicBezier1D(pn, INNER_WIDTH_C1, INNER_WIDTH_C2)
+            val topT = AmJellyPhysics.cubicBezier1D(pn, INNER_TOP_C1, INNER_TOP_C2)
+            val bottomSpan = (EXPAND_BOTTOM_END - EXPAND_BOTTOM_DELAY_START).coerceAtLeast(1e-4f)
+            val bottomT = AmJellyPhysics.smootherstep(
+                ((p - EXPAND_BOTTOM_DELAY_START) / bottomSpan).coerceIn(0f, 1f),
+            )
 
-            rawLeft = lerp(miniArtworkRect.left, fullContainerRect.left, xLeftT)
-            rawRight = lerp(miniArtworkRect.right, fullContainerRect.right, xRightT)
+            val cx = lerp(miniArtworkRect.center.x, fullContainerRect.center.x, centerXT)
+            val w = lerp(miniArtworkRect.width, fullContainerRect.width, widthT)
+            rawLeft = (cx - w * 0.5f).coerceIn(fullContainerRect.left, maxLeft)
+            rawRight = (cx + w * 0.5f)
+                .coerceIn((rawLeft + 1f).coerceAtMost(fullContainerRect.right), fullContainerRect.right)
             rawTop = lerp(miniArtworkRect.top, fullContainerRect.top, topT)
             rawBottom = lerp(miniArtworkRect.bottom, fullContainerRect.bottom, bottomT)
         } else {
             val u = (1f - p).coerceIn(0f, 1f)
-            val xLeftCollapseT = AmJellyPhysics.smootherstep((u / COLLAPSE_INNER_LEFT_END_U).coerceIn(0f, 1f))
-            val xRightCollapseT = AmJellyPhysics.smootherstep(u)
+            val centerXCollapseT = AmJellyPhysics.cubicBezier1D(
+                u, COLLAPSE_INNER_CENTER_X_C1, COLLAPSE_INNER_CENTER_X_C2,
+            )
+            val widthCollapseT = AmJellyPhysics.cubicBezier1D(
+                u, COLLAPSE_INNER_WIDTH_C1, COLLAPSE_INNER_WIDTH_C2,
+            )
             val topCollapseT = AmJellyPhysics.cubicBezier1D(u, COLLAPSE_INNER_TOP_C1, COLLAPSE_INNER_TOP_C2)
             val bottomCollapseT = AmJellyPhysics.smootherstep((u / COLLAPSE_INNER_BOTTOM_END_U).coerceIn(0f, 1f))
 
-            rawLeft = lerp(fullContainerRect.left, miniArtworkRect.left, xLeftCollapseT)
-            rawRight = lerp(fullContainerRect.right, miniArtworkRect.right, xRightCollapseT)
+            val cx = lerp(fullContainerRect.center.x, miniArtworkRect.center.x, centerXCollapseT)
+            val w = lerp(fullContainerRect.width, miniArtworkRect.width, widthCollapseT)
+            rawLeft = (cx - w * 0.5f).coerceIn(fullContainerRect.left, maxLeft)
+            rawRight = (cx + w * 0.5f)
+                .coerceIn((rawLeft + 1f).coerceAtMost(fullContainerRect.right), fullContainerRect.right)
             rawTop = lerp(fullContainerRect.top, miniArtworkRect.top, topCollapseT) + coverDipYPx
             rawBottom = lerp(fullContainerRect.bottom, miniArtworkRect.bottom, bottomCollapseT) + coverDipYPx
         }
@@ -245,7 +270,7 @@ object MiniPlayerDynamicMorphMath {
     /**
      * Outer frosted glass capsule opacity multiplier:
      * - Expand: recedes smoothly `1f -> 0f` over `p in [0.04f, 0.22f]`.
-     * - Collapse: returns smoothly `0f -> 1f` over `p in [0.24f, 0.04f]`.
+     * - Collapse: returns smoothly `0f -> 1f` over `p in [0.54f, 0.18f]`.
      */
     fun computeOuterVesselAlpha(
         progress: Float,
@@ -284,7 +309,7 @@ object MiniPlayerDynamicMorphMath {
     }
 
     /**
-     * Layer 3 settled `NowPlayingFullScreen` backdrop opacity (`0f -> 1f` over `p in [0.88f, 0.965f]`).
+     * Layer 3 settled `NowPlayingFullScreen` backdrop opacity (`0f -> 1f` over `p in [0.94f, 0.985f]`).
      */
     fun computeSettledBackdropAlpha(progress: Float): Float {
         val p = sanitizeUnit(progress)
@@ -294,14 +319,59 @@ object MiniPlayerDynamicMorphMath {
     }
 
     /**
-     * Layer 2.5 tall-card opacity: stays `1f` opaque through `p = 0.975f` then hands off `1f -> 0f`
-     * over `p in [0.975f, 0.996f]` onto the hot-swapped live `TextureView`.
+     * Layer 2.5 tall-card opacity: stays `1f` opaque through `p = 0.985f` then hands off `1f -> 0f`
+     * over `p in [0.985f, 0.996f]` onto the hot-swapped live `TextureView`.
      */
     fun computeTallCardLayerAlpha(progress: Float): Float {
         val p = sanitizeUnit(progress)
         val span = (TALL_CARD_HANDOFF_END - TALL_CARD_HANDOFF_START).coerceAtLeast(1e-4f)
         return (1f - AmJellyPhysics.smoothstep(((p - TALL_CARD_HANDOFF_START) / span).coerceIn(0f, 1f)))
             .coerceIn(0f, 1f)
+    }
+
+    /**
+     * Decides whether the morph vessel's `liquidMorphVesselBackdrop` should stay mounted:
+     * - Suppresses backdrop blur when `reduceMotion && !isDragging`.
+     * - Pre-mounts silently during dynamic collapse at `p <= 0.62f` (while `outerVesselAlpha == 0f`)
+     *   so single-pass `0.5x` blur bakes ahead of capsule reveal (`p = 0.54f`).
+     */
+    fun shouldMountVesselBackdrop(
+        progress: Float,
+        direction: MiniPlayerMorphDirection,
+        isVesselVisibleOwner: Boolean,
+        isDynamicTallCardMode: Boolean,
+        isDragging: Boolean,
+        reduceMotion: Boolean,
+    ): Boolean {
+        if (reduceMotion && !isDragging) return false
+        if (!isVesselVisibleOwner || !progress.isFinite()) return false
+        if (progress >= MiniPlayerMorphEngine.VESSEL_BACKDROP_ENGAGE_PROGRESS) return false
+        if (!isDynamicTallCardMode) return true
+        if (direction == MiniPlayerMorphDirection.COLLAPSING && progress <= VESSEL_COLLAPSE_PREMOUNT_PROGRESS) {
+            return true
+        }
+        return computeOuterVesselAlpha(progress, direction) > 0.002f
+    }
+
+    /**
+     * Computes live edge-refraction lens weight (`0f` disables the 3-shader lens pyramid so the
+     * vessel uses single-pass pre-baked `0.5x` blur). Enabled only for finger-driven drags near
+     * the docked pill (`isDragging && p < 0.25f`) outside dynamic tall-card mode.
+     */
+    fun resolveMorphVesselDragLensWeight(
+        progress: Float,
+        opticalLensWeight: Float,
+        vesselAlpha: Float,
+        isDynamicTallCardMode: Boolean,
+        isDragging: Boolean,
+    ): Float {
+        if (isDynamicTallCardMode || !isDragging) return 0f
+        if (!progress.isFinite() || !opticalLensWeight.isFinite() || !vesselAlpha.isFinite()) return 0f
+        if (progress >= VESSEL_DRAG_LENS_MAX_PROGRESS || vesselAlpha <= 0.001f || opticalLensWeight <= 0.002f) {
+            return 0f
+        }
+        val dragWindow = 1f - AmJellyPhysics.smootherstep((progress / VESSEL_DRAG_LENS_MAX_PROGRESS).coerceIn(0f, 1f))
+        return (opticalLensWeight.coerceIn(0f, 1f) * dragWindow).coerceIn(0f, 1f)
     }
 
     private fun clampInnerCardToEnvelope(

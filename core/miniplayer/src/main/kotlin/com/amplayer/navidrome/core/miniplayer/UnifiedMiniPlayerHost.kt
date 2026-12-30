@@ -4,6 +4,7 @@ import android.os.Build
 import android.view.RoundedCorner
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
+import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.navigation.LocalMochiPredictiveBack
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -242,6 +243,7 @@ fun UnifiedMiniPlayerHost(
     }
 
     val predictiveBackEnabled = LocalMochiPredictiveBack.current
+    val reduceMotion = mochiReduceMotion()
     val canCollapseOnBack = enabled && sheetState.isExpanded && !interceptBackForSubView
     BackHandler(enabled = !predictiveBackEnabled && canCollapseOnBack) {
         sheetState.collapse()
@@ -530,15 +532,14 @@ fun UnifiedMiniPlayerHost(
             activeOwner = isVesselVisibleOwner(p),
         )
 
-        val isVesselBackdropMounted by remember(sheetState, isDynamicTallCardMode, useCompactArtworkAnchor) {
+        val isVesselBackdropMounted by remember(sheetState, isDynamicTallCardMode, useCompactArtworkAnchor, reduceMotion) {
             derivedStateOf {
                 val p = sheetState.progress
-                if (!isVesselVisibleOwner(p) || p >= MiniPlayerMorphEngine.VESSEL_BACKDROP_ENGAGE_PROGRESS) {
-                    false
-                } else {
-                    !isDynamicTallCardMode ||
-                        MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(p, sheetState.morphDirection) > 0.002f
-                }
+                MiniPlayerDynamicMorphMath.shouldMountVesselBackdrop(
+                    progress = p, direction = sheetState.morphDirection,
+                    isVesselVisibleOwner = isVesselVisibleOwner(p), isDynamicTallCardMode = isDynamicTallCardMode,
+                    isDragging = sheetState.isDragging, reduceMotion = reduceMotion,
+                )
             }
         }
 
@@ -650,17 +651,16 @@ fun UnifiedMiniPlayerHost(
                                 )
                             },
                             lensFrameProvider = {
-                                val f = currentFrame()
-                                val optical = currentVesselOpticalState(f)
-                                val vesselAlpha = optical.vesselLayerAlpha * currentOuterVesselAlpha()
-                                if (vesselAlpha > 0.001f && optical.lensWeight > 0.002f) {
-                                    LiquidMorphVesselLensFrame(
-                                        rect = f.containerRect,
-                                        cornerRadiusPx = f.containerCornerRadiusPx,
-                                        lensWeight = optical.lensWeight,
-                                    )
-                                } else {
+                                val p = sheetState.progress
+                                if (isDynamicTallCardMode || !sheetState.isDragging || !p.isFinite() || p >= MiniPlayerDynamicMorphMath.VESSEL_DRAG_LENS_MAX_PROGRESS) {
                                     null
+                                } else {
+                                    val f = currentFrame()
+                                    val opt = currentVesselOpticalState(f, p)
+                                    val w = MiniPlayerDynamicMorphMath.resolveMorphVesselDragLensWeight(
+                                        p, opt.lensWeight, opt.vesselLayerAlpha * currentOuterVesselAlpha(), false, true,
+                                    )
+                                    if (w > 0.002f) LiquidMorphVesselLensFrame(f.containerRect, f.containerCornerRadiusPx, w) else null
                                 }
                             },
                             fallback = {

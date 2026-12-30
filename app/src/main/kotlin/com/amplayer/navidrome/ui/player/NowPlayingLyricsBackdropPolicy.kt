@@ -8,6 +8,7 @@ import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 internal const val LYRICS_BACKDROP_WARMUP_NANOS: Long = 1_400_000_000L
 internal const val LYRICS_BACKDROP_THROTTLE_PERIOD_NANOS: Long = 400_000_000L
 internal const val LYRICS_BACKDROP_CAPTURE_WINDOW_NANOS: Long = 34_000_000L
+internal const val LYRICS_BACKDROP_TRANSITION_WARMUP_NANOS: Long = 17_000_000L
 
 /**
  * Tracks lifecycle background/lock transitions so returning to the foreground bumps [resumeEpoch]
@@ -87,8 +88,11 @@ internal class LyricsBackdropEpochTracker(
 }
 
 /**
- * Gates offscreen `activeNowPlayingBackdrop` recording on the Lyrics screen:
- * - Never freezes during sub-view transitions (`detailProgressRunning` or `< 0.995f`).
+ * Gates offscreen `activeNowPlayingBackdrop` recording on the Lyrics / Queue screens:
+ * - During active sub-view transitions (`isDetailProgressRunning`), freezes full-screen recording
+ *   once [hasRecordedBackdrop] is true and the initial transition warmup frame
+ *   ([LYRICS_BACKDROP_TRANSITION_WARMUP_NANOS]) has elapsed, avoiding per-frame full-screen FBO
+ *   recording and glass pill re-blurring during 120Hz T2 springs; immediately refreshes on settle.
  * - Always allows the full [LYRICS_BACKDROP_WARMUP_NANOS] window (`1.4s`, covering the 900ms fluid
  *   ink crossfade plus post-wake scheduling margin) after any song change, ambient artwork update,
  *   theme change, or lifecycle wake — even in Portrait Lyrics Focus Mode, because the compact
@@ -102,10 +106,14 @@ internal fun shouldFreezeLyricsBackdropRecording(
     isDetailProgressRunning: Boolean,
     detailProgressValue: Float,
     elapsedNanos: Long,
+    hasRecordedBackdrop: Boolean = false,
 ): Boolean {
-    if (isDetailProgressRunning || detailProgressValue < 0.995f) return false
-    if (!allowLyricsBackdropThrottleStatic) return false
     val safeElapsed = elapsedNanos.coerceAtLeast(0L)
+    if (isDetailProgressRunning) {
+        return hasRecordedBackdrop && safeElapsed >= LYRICS_BACKDROP_TRANSITION_WARMUP_NANOS
+    }
+    if (detailProgressValue < 0.995f) return false
+    if (!allowLyricsBackdropThrottleStatic) return false
     if (safeElapsed < LYRICS_BACKDROP_WARMUP_NANOS) return false
     if (isPortraitLyricsFocusFrozen) return true
     return ((safeElapsed - LYRICS_BACKDROP_WARMUP_NANOS) % LYRICS_BACKDROP_THROTTLE_PERIOD_NANOS) >=

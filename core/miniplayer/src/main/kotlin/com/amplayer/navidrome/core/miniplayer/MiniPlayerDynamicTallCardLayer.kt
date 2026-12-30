@@ -186,6 +186,7 @@ internal fun MiniPlayerDynamicTallCardLayer(
                         alphaProvider = { 1f },
                         edgeMargins = snapshot.edgeMargins,
                         contentDescription = coverTitle,
+                        videoAspectRatio = snapshot.videoAspectRatio,
                         modifier = stageModifier,
                     )
                 } else if (flyingPainter != null) {

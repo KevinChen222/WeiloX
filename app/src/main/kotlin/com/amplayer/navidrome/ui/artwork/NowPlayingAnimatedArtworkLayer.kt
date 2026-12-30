@@ -53,8 +53,8 @@ import ui.feice.mochi.anim.mochiReduceMotion
 internal class NowPlayingAnimatedFrameHolder {
     private var frozenFrameState by mutableStateOf<ImageBitmap?>(null)
     private var frozenFrameKeyState by mutableStateOf<String?>(null)
-    private var stagedFrame: ImageBitmap? = null
-    private var stagedFrameKey: String? = null
+    @Volatile private var stagedFrame: ImageBitmap? = null
+    @Volatile private var stagedFrameKey: String? = null
     var needsFrozenFallbackUntilLiveDecode: Boolean by mutableStateOf(false)
     var heroArtworkRect: Rect? by mutableStateOf(null)
 
@@ -239,12 +239,14 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
     if (requestKey != null && liveHandoffSeed?.frameBitmap != null && frameHolder.frameFor(requestKey) == null) {
         frameHolder.stageFrame(requestKey, liveHandoffSeed.frameBitmap)
     }
+    val warmVideoAspectRatio = remember(runtime, requestKey, binding.album, binding.songs) {
+        binding.album?.let { runtime.lookupCachedSync(it, binding.songs, includePoster = false)?.videoAspectRatio }
+    }
+    val effectiveVideoAspectRatio = pageState.videoAspectRatio ?: liveHandoffSeed?.videoAspectRatio ?: warmVideoAspectRatio
 
     // Subscribe strictly to visibility threshold crossings so 120Hz handoff frames never recompose.
     val shouldRenderDynamicLayer by remember(pageState.handoffProgressProvider) {
-        derivedStateOf {
-            pageState.handoffProgressProvider() > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD
-        }
+        derivedStateOf { pageState.handoffProgressProvider() > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD }
     }
 
     val prevDecoderLive = remember(requestKey) { booleanArrayOf(false) }
@@ -253,7 +255,7 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
     var warmRecordedForKey by remember(requestKey) { mutableStateOf(false) }
 
     fun captureLiveTextureNow(): ImageBitmap? =
-        captureTopmostVisibleTextureFrame(rootView, layerWindowBounds, pageState.videoAspectRatio)
+        captureTopmostVisibleTextureFrame(rootView, layerWindowBounds, effectiveVideoAspectRatio)
 
     fun isRestingArtworkHiddenForSubView(): Boolean {
         if (isWideLayout) return false
@@ -266,20 +268,21 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
     // Defer main-thread GPU readback and warm disk persistence strictly until the expand morph
     // settles and ExoPlayer has composited its first live frame, then analyze the real 3:4 video
     // bottom edge off-main and refresh pageState.edgeSample immediately.
-    LaunchedEffect(requestKey, isMorphSettled, pageState.isDecoderFirstFrameLive, layerWindowBounds != null) {
+    LaunchedEffect(requestKey, isMorphSettled, pageState.isDecoderFirstFrameLive, pageState.videoAspectRatio != null, layerWindowBounds != null) {
         if (!shouldRunDeferredNowPlayingWarmCapture(isMorphSettled, pageState.isDecoderFirstFrameLive)) return@LaunchedEffect
-        // Wait one VSync after onRenderedFirstFrame so TextureView has composited frame 0.
         withFrameNanos { }
         val captured = frameHolder.frameFor(requestKey)
             ?: captureLiveTextureNow()?.also { frameHolder.commitFrame(requestKey, it) }
         val album = binding.album
         val spec = pageState.spec
-        val needsWarmRecord = !warmRecordedForKey &&
-            (!pageState.isCachedHit || pageState.cachedPosterBitmap == null || pageState.edgeSample == null)
+        val needsWarmRecord = shouldRecordNowPlayingWarmArtwork(
+            warmRecordedForKey, pageState.isCachedHit, pageState.cachedPosterBitmap != null,
+            pageState.edgeSample != null, warmVideoAspectRatio, pageState.videoAspectRatio,
+        )
         if (captured != null && album != null && spec != null && needsWarmRecord) {
             val analysis = runtime.recordWarmArtwork(
-                album = album, songs = binding.songs, spec = spec,
-                capturedImageBitmap = captured, edgeSample = null,
+                album = album, songs = binding.songs, spec = spec, capturedImageBitmap = captured,
+                videoAspectRatio = effectiveVideoAspectRatio, edgeSample = null,
             )
             warmRecordedForKey = true
             pageState.onVideoArtworkAnalyzed(analysis)
@@ -354,6 +357,10 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
         prevAudioPlaying[0] = isAudioPlaying
         prevSubViewBlocking[0] = isSubViewBlocking
     }
+    BindNowPlayingPlayerHandoff(
+        runtime, albumKey, requestKey, binding, activeFrozenFrame, effectiveVideoAspectRatio,
+        isActive = shouldRenderDynamicLayer && (activeFrozenFrame != null || pageState.isDecoderFirstFrameLive),
+    )
 
     val shouldShowFrozenFrame = activeFrozenFrame != null &&
         shouldRenderDynamicLayer &&
@@ -396,15 +403,11 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
         modifier = modifier
             .fillMaxSize()
             .clipToBounds()
-            .onGloballyPositioned { coords ->
-                if (coords.isAttached) {
-                    layerWindowBounds = coords.boundsInWindow()
-                }
-            },
+            .onGloballyPositioned { coords -> if (coords.isAttached) layerWindowBounds = coords.boundsInWindow() },
     ) {
         val viewportAspect = if (maxHeight.value > 1f) maxWidth.value / maxHeight.value else 0.45f
         val stageFraction = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(
-            videoAspectRatio = pageState.videoAspectRatio,
+            videoAspectRatio = effectiveVideoAspectRatio,
             viewportAspectRatio = viewportAspect,
             isNowPlaying = true,
         )
@@ -445,7 +448,7 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
         AnimatedArtworkTextureLayer(
             runtime = runtime,
             owner = AnimatedArtworkOwner.PLAYER,
-            videoAspectRatio = pageState.videoAspectRatio,
+            videoAspectRatio = effectiveVideoAspectRatio,
             featherBottomFraction = AnimatedArtworkEdgeSampler.NOW_PLAYING_FEATHER_BOTTOM_FRACTION,
             edgeMargins = pageState.edgeMargins,
             alphaProvider = {
@@ -466,6 +469,7 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
                 bitmap = frozenFrameToRender,
                 featherBottomFraction = AnimatedArtworkEdgeSampler.NOW_PLAYING_FEATHER_BOTTOM_FRACTION,
                 edgeMargins = pageState.edgeMargins,
+                videoAspectRatio = effectiveVideoAspectRatio,
                 alphaProvider = {
                     computeFrozenToLiveOverlayAlpha(
                         shouldShowFrozenFrame = shouldShowFrozenFrame,

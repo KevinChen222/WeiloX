@@ -104,8 +104,8 @@ internal fun resolveNowPlayingHasActiveExtras(
         playbackSettings.isCrossfadeOrAutomixEnabled
 }
 
-internal const val DYNAMIC_DETAIL_OPEN_FADE_START: Float = 0.34f
-internal const val DYNAMIC_DETAIL_OPEN_FADE_END: Float = 0.84f
+internal const val DYNAMIC_DETAIL_OPEN_FADE_START: Float = 0.62f
+internal const val DYNAMIC_DETAIL_OPEN_FADE_END: Float = 0.94f
 internal const val DYNAMIC_DETAIL_CLOSE_FADE_START: Float = 0.96f
 internal const val DYNAMIC_DETAIL_CLOSE_FADE_END: Float = 0.70f
 
@@ -113,7 +113,7 @@ internal const val DYNAMIC_DETAIL_CLOSE_FADE_END: Float = 0.70f
  * Zero-allocation detail panel (Lyrics / Queue / Compact Header) content alpha for portrait
  * Controls <-> Lyrics/Queue morphs:
  * - Static artwork (`dynamicBlend <= VISIBLE_THRESHOLD`): legacy `[0.08f, 0.90f]` linear ramp.
- * - Dynamic artwork: delays text fade-in to `[0.34f, 0.84f]` on open and fades out early across
+ * - Dynamic artwork: delays text fade-in to `[0.62f, 0.94f]` on open and fades out early across
  *   `[0.96f, 0.70f]` on close, preventing half-lit clipped text behind/over the morphing tall card.
  */
 internal fun computeDetailPanelContentAlpha(
@@ -142,13 +142,14 @@ internal fun computeDetailPanelContentAlpha(
 
 /**
  * Defers hardware inactive-line blur on [NowPlayingLyricsSlot] while the MiniPlayer -> NowPlaying
- * expand morph is still in flight (`!isMorphSettled`), eliminating D4.6 expand stutter when
- * opening directly into Lyrics.
+ * expand morph (`!isMorphSettled`) or portrait sub-view morph (`isSubViewMorphing`) is in flight,
+ * eliminating per-frame RenderEffect blur overhead until settled.
  */
 internal fun resolvePortraitMorphLyricsState(
     lyricsState: LyricsUiState,
     isMorphSettled: Boolean,
-): LyricsUiState = if (isMorphSettled || !lyricsState.inactiveLineBlurEnabled) {
+    isSubViewMorphing: Boolean = false,
+): LyricsUiState = if ((isMorphSettled && !isSubViewMorphing) || !lyricsState.inactiveLineBlurEnabled) {
     lyricsState
 } else {
     lyricsState.copy(inactiveLineBlurEnabled = false)
@@ -156,10 +157,11 @@ internal fun resolvePortraitMorphLyricsState(
 
 /**
  * Gates portrait [NowPlayingLyricsSlot] high-frequency lyric sync / wave / scroll side effects
- * until the sheet expand morph settles.
+ * until both the sheet expand morph and portrait sub-view morph settle.
  */
 internal fun resolvePortraitLyricsSlotActive(
     isExpanded: Boolean,
     isMorphSettled: Boolean,
     subView: NowPlayingSubView,
-): Boolean = isExpanded && isMorphSettled && subView == NowPlayingSubView.LYRICS
+    isSubViewMorphing: Boolean = false,
+): Boolean = isExpanded && isMorphSettled && !isSubViewMorphing && subView == NowPlayingSubView.LYRICS

@@ -48,14 +48,14 @@ import kotlinx.serialization.json.Json
 data class WarmCachedArtwork(
     val cacheKey: String, val spec: PluginAnimatedArtworkSpec, val edgeSample: AnimatedArtworkEdgeSample? = null,
     val edgeMargins: VideoEdgeMargins = VideoEdgeMargins(), val posterBitmap: ImageBitmap? = null,
-    val pluginRevisionKey: String? = null,
+    val pluginRevisionKey: String? = null, val videoAspectRatio: Float? = null,
 )
 
 @Serializable private data class WarmIndexFileDto(val version: Int = 1, val entries: List<WarmIndexEntryDto> = emptyList())
 @Serializable private data class WarmIndexEntryDto(
     val key: String, val spec: PluginAnimatedArtworkSpec, val edgeSample: PersistedEdgeSampleDto? = null,
     val trimTop: Float = 0f, val trimBottom: Float = 0f, val posterHash: String? = null,
-    val pluginRevisionKey: String? = null, val lastAccessMs: Long = 0L,
+    val pluginRevisionKey: String? = null, val lastAccessMs: Long = 0L, val videoAspectRatio: Float? = null,
 )
 @Serializable private data class PersistedEdgeSampleDto(
     val bL: Int, val bT: Int, val bR: Int, val bB: Int, val top: Int, val bot: Int, val botL: Int, val botR: Int,
@@ -84,6 +84,7 @@ class AnimatedArtworkWarmCache internal constructor(
         val key: String, val spec: PluginAnimatedArtworkSpec, val edgeSample: AnimatedArtworkEdgeSample?,
         val edgeMargins: VideoEdgeMargins, val posterHash: String?, val pluginRevisionKey: String?,
         val restoredFromDisk: Boolean, var localFileVerified: Boolean, var lastAccessMs: Long,
+        val videoAspectRatio: Float? = null,
     )
 
     private val lock = Any()
@@ -125,7 +126,10 @@ class AnimatedArtworkWarmCache internal constructor(
         } else if (candidate.restoredFromDisk && !isVideoDiskCached(preferredUrl)) return null
         val posterBitmap = if (includePoster) loadPosterSync(candidate.posterHash) else null
         synchronized(lock) { candidate.lastAccessMs = System.currentTimeMillis() }
-        return WarmCachedArtwork(candidate.key, candidate.spec, candidate.edgeSample, candidate.edgeMargins, posterBitmap, candidate.pluginRevisionKey)
+        return WarmCachedArtwork(
+            candidate.key, candidate.spec, candidate.edgeSample, candidate.edgeMargins,
+            posterBitmap, candidate.pluginRevisionKey, candidate.videoAspectRatio,
+        )
     }
 
     /** Records a live/extracted frame into RAM and (when allowed) disk, detecting baked video borders. */
@@ -133,6 +137,7 @@ class AnimatedArtworkWarmCache internal constructor(
         album: Album, songs: List<Song>, prefs: AnimatedArtworkPrefsSnapshot, spec: PluginAnimatedArtworkSpec,
         capturedBitmap: Bitmap?, edgeSample: AnimatedArtworkEdgeSample? = null,
         explicitEdgeMargins: VideoEdgeMargins? = null, pluginRevisionKey: String? = null,
+        videoAspectRatio: Float? = null,
     ): VideoEdgeMargins {
         if (!spec.hasPlayableVideo) return VideoEdgeMargins()
         ensureLoaded()
@@ -144,7 +149,11 @@ class AnimatedArtworkWarmCache internal constructor(
         val posterHash = if (capturedBitmap != null) sha256Hex16(key) else existing?.posterHash
         val ramBitmap = capturedBitmap?.let { downscaleForPoster(it, MAX_POSTER_DIM_PX) }
         val effectiveRev = pluginRevisionKey ?: synchronized(lock) { activePluginRevisions[album.serverId] }
-        val entry = StoredEntry(key, spec, edgeSample ?: detectedEdge ?: existing?.edgeSample, margins, posterHash, effectiveRev, false, true, System.currentTimeMillis())
+        val effectiveAspectRatio = sanitizeVideoAspectRatio(videoAspectRatio) ?: existing?.videoAspectRatio ?: spec.normalizedAspectRatio
+        val entry = StoredEntry(
+            key, spec, edgeSample ?: detectedEdge ?: existing?.edgeSample, margins, posterHash,
+            effectiveRev, false, true, System.currentTimeMillis(), effectiveAspectRatio,
+        )
         var storedInRam = false
         synchronized(lock) {
             entries[key] = entry; trimEntriesLocked()
@@ -234,8 +243,11 @@ class AnimatedArtworkWarmCache internal constructor(
             val dto = try { JSON.decodeFromString<WarmIndexFileDto>(file.readText()) } catch (_: Throwable) { null } ?: return
             for (item in dto.entries) {
                 if (item.key.isBlank() || !item.spec.hasPlayableVideo) continue
-                entries[item.key] = StoredEntry(item.key, item.spec.copy(headers = emptyMap()), item.edgeSample?.toModel(),
-                    VideoEdgeMargins(item.trimTop, item.trimBottom), item.posterHash, item.pluginRevisionKey, true, false, item.lastAccessMs)
+                entries[item.key] = StoredEntry(
+                    item.key, item.spec.copy(headers = emptyMap()), item.edgeSample?.toModel(),
+                    VideoEdgeMargins(item.trimTop, item.trimBottom), item.posterHash, item.pluginRevisionKey,
+                    true, false, item.lastAccessMs, sanitizeVideoAspectRatio(item.videoAspectRatio),
+                )
             }
             trimEntriesLocked()
         }
@@ -280,8 +292,11 @@ class AnimatedArtworkWarmCache internal constructor(
     private fun persistIndexToDisk() {
         val snapshot = synchronized(lock) {
             entries.values.filter { shouldPersistToDisk(it.spec) }.map { e ->
-                WarmIndexEntryDto(e.key, e.spec.copy(headers = emptyMap()), e.edgeSample?.toDto(),
-                    e.edgeMargins.sanitizedTop, e.edgeMargins.sanitizedBottom, e.posterHash, e.pluginRevisionKey, e.lastAccessMs)
+                WarmIndexEntryDto(
+                    e.key, e.spec.copy(headers = emptyMap()), e.edgeSample?.toDto(),
+                    e.edgeMargins.sanitizedTop, e.edgeMargins.sanitizedBottom, e.posterHash,
+                    e.pluginRevisionKey, e.lastAccessMs, e.videoAspectRatio,
+                )
             }.toMutableList()
         }
         try {
@@ -328,6 +343,10 @@ class AnimatedArtworkWarmCache internal constructor(
 
         fun shouldPersistToDisk(spec: PluginAnimatedArtworkSpec): Boolean = spec.hasPlayableVideo &&
             (spec.sourceKind == AnimatedArtworkSourceKind.LOCAL_SIDECAR || spec.cacheControl?.trim()?.lowercase(Locale.ROOT).let { it != "no-store" && it != "no_store" })
+
+        internal fun sanitizeVideoAspectRatio(ratio: Float?): Float? = ratio?.takeIf {
+            it.isFinite() && it in PluginAnimatedArtworkSpec.MIN_ASPECT_RATIO..PluginAnimatedArtworkSpec.MAX_ASPECT_RATIO
+        }
 
         fun formatPluginRevisionKey(plugin: InstalledPlugin): String =
             "${plugin.version.orEmpty()}|${plugin.contentSha256.orEmpty()}|${plugin.updatedAtEpochMs}|${plugin.enabled}|${plugin.capabilities.supportsAnimatedArtwork}"

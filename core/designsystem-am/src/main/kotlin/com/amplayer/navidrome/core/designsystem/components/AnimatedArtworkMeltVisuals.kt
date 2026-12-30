@@ -1,11 +1,20 @@
 package com.amplayer.navidrome.core.designsystem.components
 
+import android.graphics.BitmapShader
+import android.graphics.ComposeShader
+import android.graphics.LinearGradient
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.Shader
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
@@ -16,19 +25,97 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkTopBorderDetector
 import com.amplayer.navidrome.core.designsystem.theme.MeltGradientStop
 import com.amplayer.navidrome.core.designsystem.theme.NowPlayingMeltGradientSpec
+import com.amplayer.navidrome.core.designsystem.theme.TrimmedCenterCropTransform
 import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
+import kotlin.math.roundToInt
+
+private val FROZEN_FEATHER_STOP_COLORS: IntArray =
+    IntArray(AnimatedArtworkEdgeSampler.FEATHER_STOP_ALPHAS.size) { idx ->
+        val alphaByte =
+            (AnimatedArtworkEdgeSampler.FEATHER_STOP_ALPHAS[idx] * 255f + 0.5f).toInt().coerceIn(0, 255)
+        (alphaByte shl 24) or 0x00FFFFFF
+    }
 
 /**
- * Pure-Compose feathered frozen/poster frame renderer matching live `TextureView` center-crop
- * overscan ([AnimatedArtworkTopBorderDetector.computeTrimmedCenterCropTransform]) and exact
- * `DST_IN` bottom feather stops ([AnimatedArtworkEdgeSampler.FEATHER_STOP_FRACTIONS] /
+ * Pure-Kotlin closed-form 2D affine mapping from source bitmap pixels `(bx, by)` to viewport pixels
+ * `(x', y')` algebraically equivalent to `FeatheredAnimatedArtworkView.applyCenterCropTransform`.
+ */
+@Immutable
+internal data class FrozenFrameShaderTransform(
+    val scaleX: Float,
+    val scaleY: Float,
+    val translateX: Float,
+    val translateY: Float,
+    val trim: TrimmedCenterCropTransform,
+) {
+    fun mapBitmapPoint(bx: Float, by: Float): Pair<Float, Float> =
+        (bx * scaleX + translateX) to (by * scaleY + translateY)
+}
+
+internal fun resolveEffectiveFrozenFrameAspectRatio(
+    bitmapWidth: Int,
+    bitmapHeight: Int,
+    videoAspectRatio: Float?,
+): Float? {
+    val explicit = videoAspectRatio?.takeIf { it.isFinite() && it > 0.05f }
+    if (explicit != null) return explicit
+    return if (bitmapWidth > 0 && bitmapHeight > 0) {
+        bitmapWidth.toFloat() / bitmapHeight.toFloat()
+    } else {
+        null
+    }
+}
+
+internal fun computeFrozenFrameShaderTransform(
+    viewWidth: Float,
+    viewHeight: Float,
+    bitmapWidth: Int,
+    bitmapHeight: Int,
+    videoAspectRatio: Float? = null,
+    edgeMargins: VideoEdgeMargins = VideoEdgeMargins(),
+): FrozenFrameShaderTransform {
+    if (!viewWidth.isFinite() || !viewHeight.isFinite() || viewWidth <= 0f || viewHeight <= 0f ||
+        bitmapWidth <= 0 || bitmapHeight <= 0
+    ) {
+        return FrozenFrameShaderTransform(1f, 1f, 0f, 0f, TrimmedCenterCropTransform(1f, 1f, 0f))
+    }
+    val effectiveRatio = resolveEffectiveFrozenFrameAspectRatio(bitmapWidth, bitmapHeight, videoAspectRatio)
+    val trim = AnimatedArtworkTopBorderDetector.computeTrimmedCenterCropTransform(
+        viewWidth = viewWidth.roundToInt(),
+        viewHeight = viewHeight.roundToInt(),
+        videoAspectRatio = effectiveRatio,
+        margins = edgeMargins,
+    )
+    val baseScaleX = viewWidth / bitmapWidth.toFloat()
+    val baseScaleY = viewHeight / bitmapHeight.toFloat()
+    return FrozenFrameShaderTransform(
+        scaleX = baseScaleX * trim.scaleX,
+        scaleY = baseScaleY * trim.scaleY,
+        translateX = viewWidth * 0.5f * (1f - trim.scaleX),
+        translateY = viewHeight * 0.5f * (1f - trim.scaleY) + trim.translateYPx,
+        trim = trim,
+    )
+}
+
+/**
+ * Single-pass hardware `ComposeShader(BitmapShader, LinearGradient, DST_IN)` feathered frozen/poster
+ * frame renderer (0 Offscreen FBO, 0 `saveLayer`, 0 per-frame allocations at 120Hz) matching live
+ * `TextureView` center-crop overscan ([AnimatedArtworkTopBorderDetector.computeTrimmedCenterCropTransform])
+ * and exact `DST_IN` bottom feather stops ([AnimatedArtworkEdgeSampler.FEATHER_STOP_FRACTIONS] /
  * [AnimatedArtworkEdgeSampler.FEATHER_STOP_ALPHAS]) with 0px shift across `:core:miniplayer` and `:app`.
  */
 @Composable
@@ -39,10 +126,126 @@ fun AnimatedArtworkFeatheredFrozenFrame(
     modifier: Modifier = Modifier,
     edgeMargins: VideoEdgeMargins = VideoEdgeMargins(),
     contentDescription: String? = null,
+    videoAspectRatio: Float? = null,
 ) {
     val clampedFeather = featherBottomFraction.coerceIn(0f, 0.45f)
-    val hasTrim = edgeMargins.hasTrim
-    val bmpRatio = if (bitmap.height > 0) bitmap.width.toFloat() / bitmap.height.toFloat() else null
+    val androidBitmap = remember(bitmap) {
+        runCatching { bitmap.asAndroidBitmap() }.getOrNull()
+            ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+    }
+    if (androidBitmap == null) {
+        AnimatedArtworkFeatheredFrozenFrameFallback(
+            bitmap = bitmap,
+            clampedFeather = clampedFeather,
+            alphaProvider = alphaProvider,
+            edgeMargins = edgeMargins,
+            contentDescription = contentDescription,
+            videoAspectRatio = videoAspectRatio,
+            modifier = modifier,
+        )
+        return
+    }
+
+    val currentAlphaProvider = rememberUpdatedState(alphaProvider)
+    val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
+    val shaderMatrix = remember { Matrix() }
+    val semanticsModifier = if (contentDescription != null) {
+        Modifier.semantics {
+            this.contentDescription = contentDescription
+            role = Role.Image
+        }
+    } else {
+        Modifier
+    }
+
+    Spacer(
+        modifier = modifier
+            .then(semanticsModifier)
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val ready = !androidBitmap.isRecycled && w > 1f && h > 1f
+                val shaderBuilt = if (ready) {
+                    runCatching {
+                        val bmpW = androidBitmap.width
+                        val bmpH = androidBitmap.height
+                        val transform = computeFrozenFrameShaderTransform(
+                            viewWidth = w,
+                            viewHeight = h,
+                            bitmapWidth = bmpW,
+                            bitmapHeight = bmpH,
+                            videoAspectRatio = videoAspectRatio,
+                            edgeMargins = edgeMargins,
+                        )
+                        shaderMatrix.reset()
+                        shaderMatrix.setScale(w / bmpW.toFloat(), h / bmpH.toFloat())
+                        shaderMatrix.postScale(
+                            transform.trim.scaleX,
+                            transform.trim.scaleY,
+                            w * 0.5f,
+                            h * 0.5f,
+                        )
+                        if (transform.trim.translateYPx != 0f) {
+                            shaderMatrix.postTranslate(0f, transform.trim.translateYPx)
+                        }
+                        val bitmapShader = BitmapShader(
+                            androidBitmap,
+                            Shader.TileMode.CLAMP,
+                            Shader.TileMode.CLAMP,
+                        ).apply {
+                            setLocalMatrix(shaderMatrix)
+                        }
+                        val featherShader = if (clampedFeather > 0.005f) {
+                            val featherStartY = h * (1f - clampedFeather)
+                            LinearGradient(
+                                0f,
+                                featherStartY,
+                                0f,
+                                h,
+                                FROZEN_FEATHER_STOP_COLORS,
+                                AnimatedArtworkEdgeSampler.FEATHER_STOP_FRACTIONS,
+                                Shader.TileMode.CLAMP,
+                            )
+                        } else {
+                            null
+                        }
+                        paint.shader = if (featherShader != null) {
+                            ComposeShader(bitmapShader, featherShader, PorterDuff.Mode.DST_IN)
+                        } else {
+                            bitmapShader
+                        }
+                        true
+                    }.getOrDefault(false)
+                } else {
+                    paint.shader = null
+                    false
+                }
+                onDrawBehind {
+                    if (!shaderBuilt || androidBitmap.isRecycled) return@onDrawBehind
+                    val alpha = currentAlphaProvider.value().let {
+                        if (it.isFinite()) it.coerceIn(0f, 1f) else 0f
+                    }
+                    if (alpha <= 0.001f) return@onDrawBehind
+                    paint.alpha = (alpha * 255f + 0.5f).toInt().coerceIn(0, 255)
+                    drawIntoCanvas { canvas ->
+                        canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, paint)
+                    }
+                }
+            },
+    )
+}
+
+@Composable
+private fun AnimatedArtworkFeatheredFrozenFrameFallback(
+    bitmap: ImageBitmap,
+    clampedFeather: Float,
+    alphaProvider: () -> Float,
+    edgeMargins: VideoEdgeMargins,
+    contentDescription: String?,
+    videoAspectRatio: Float?,
+    modifier: Modifier,
+) {
+    val effectiveRatio = resolveEffectiveFrozenFrameAspectRatio(bitmap.width, bitmap.height, videoAspectRatio)
     val maskStops = remember(clampedFeather) {
         if (clampedFeather > 0.005f) {
             val startFrac = (1f - clampedFeather).coerceIn(0f, 1f)
@@ -83,22 +286,20 @@ fun AnimatedArtworkFeatheredFrozenFrame(
         Image(
             bitmap = bitmap,
             contentDescription = contentDescription,
-            contentScale = if (hasTrim) ContentScale.FillBounds else ContentScale.Crop,
+            contentScale = ContentScale.FillBounds,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    if (hasTrim) {
-                        val t = AnimatedArtworkTopBorderDetector.computeTrimmedCenterCropTransform(
-                            size.width.toInt(),
-                            size.height.toInt(),
-                            bmpRatio,
-                            edgeMargins,
-                        )
-                        transformOrigin = TransformOrigin.Center
-                        scaleX = t.scaleX
-                        scaleY = t.scaleY
-                        translationY = t.translateYPx
-                    }
+                    val t = AnimatedArtworkTopBorderDetector.computeTrimmedCenterCropTransform(
+                        size.width.roundToInt(),
+                        size.height.roundToInt(),
+                        effectiveRatio,
+                        edgeMargins,
+                    )
+                    transformOrigin = TransformOrigin.Center
+                    scaleX = t.scaleX
+                    scaleY = t.scaleY
+                    translationY = t.translateYPx
                 },
         )
     }

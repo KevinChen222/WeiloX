@@ -357,23 +357,22 @@ class MiniPlayerMorphEngineTest {
         assertEquals(1f, expDone.fullBackgroundAlpha, 1e-4f)
 
         // COLLAPSING: fullContent swiftly exits over [0.96, 0.72] before cover descends past title row;
-        // miniChrome stays hidden until p=0.22 (staggered behind outer vessel return [0.24, 0.04])
-        // and reaches full 1.0f at p=0.06 before resting handoff.
+        // miniChrome stays hidden until p=0.38 (staggered behind outer vessel return [0.54, 0.18])
+        // and reaches full 1.0f at p=0.12 before resting handoff.
         val colEarlyExit = frameAt(0.72f, MiniPlayerMorphDirection.COLLAPSING)
         assertEquals(0f, colEarlyExit.fullContentAlpha, 1e-4f)
         val colHalf = frameAt(0.52f, MiniPlayerMorphDirection.COLLAPSING)
         assertEquals(0f, colHalf.fullContentAlpha, 1e-4f)
         assertEquals(0f, colHalf.miniChromeAlpha, 1e-4f)
 
-        val colChromeStart = frameAt(0.22f, MiniPlayerMorphDirection.COLLAPSING)
+        val colChromeStart = frameAt(0.38f, MiniPlayerMorphDirection.COLLAPSING)
         assertEquals(0f, colChromeStart.miniChromeAlpha, 1e-4f)
 
-        val colChromeMid = frameAt(0.14f, MiniPlayerMorphDirection.COLLAPSING)
+        val colChromeMid = frameAt(0.25f, MiniPlayerMorphDirection.COLLAPSING)
         assertEquals(0.5f, colChromeMid.miniChromeAlpha, 1e-4f)
-        assertEquals(0f, colChromeMid.fullBackgroundAlpha, 1e-4f)
         assertEquals(0f, colChromeMid.fullContentAlpha, 1e-4f)
 
-        val colLanding = frameAt(0.06f, MiniPlayerMorphDirection.COLLAPSING)
+        val colLanding = frameAt(0.12f, MiniPlayerMorphDirection.COLLAPSING)
         assertEquals(1f, colLanding.miniChromeAlpha, 1e-4f)
         assertEquals(0f, colLanding.fullBackgroundAlpha, 1e-4f)
         assertEquals(0f, colLanding.fullContentAlpha, 1e-4f)

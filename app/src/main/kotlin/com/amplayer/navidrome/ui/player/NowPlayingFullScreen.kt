@@ -21,7 +21,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -60,6 +60,7 @@ import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.amplayer.navidrome.core.designsystem.theme.toLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.components.onArtworkGlassPill
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.backdropEpoch
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassEnvironment
@@ -563,6 +564,7 @@ fun NowPlayingFullScreen(
                                         isPortraitLyricsFocusFrozen, allowLyricsBackdropThrottleStatic,
                                         detailProgress.isRunning, detailProgress.value,
                                         System.nanoTime() - lyricsBackdropEpochTracker.epochNanos,
+                                        hasRecordedBackdrop = activeNowPlayingBackdrop.backdropEpoch() > 0L,
                                     )
                                 },
                             ).testTag("fluid_artwork_background"),
@@ -895,27 +897,23 @@ private fun NowPlayingBackdropLayer(
     cacheFramesAcrossHighRefresh: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val darkenBoost by remember(isWideLayout, detailProgressProvider) {
-        derivedStateOf {
-            if (isWideLayout) {
-                0.14f
-            } else {
-                val raw = detailProgressProvider().coerceIn(0f, 1f)
-                val snapped = when {
-                    raw <= 0.005f -> 0f
-                    raw >= 0.995f -> 1f
-                    else -> (raw * 16f + 0.5f).toInt() / 16f
-                }
-                0.25f * snapped
-            }
+    Box(modifier = modifier) {
+        FluidArtworkBackground(
+            palette = ambient.palette, coverArtId = coverArtId, isPlaying = isPlaying, isExpanded = isExpanded,
+            isDarkTheme = isDarkTheme, isOledMode = isOledMode, darkenBoost = if (isWideLayout) 0.14f else 0f,
+            isPausedByModal = isPausedByModal, artworkBitmap = ambient.bitmap,
+            cacheFramesAcrossHighRefresh = cacheFramesAcrossHighRefresh, modifier = Modifier.fillMaxSize(),
+        )
+        if (!isWideLayout) {
+            Box(
+                modifier = Modifier.fillMaxSize().drawBehind {
+                    val p = detailProgressProvider()
+                    val alpha = if (p.isFinite()) 0.25f * p.coerceIn(0f, 1f) else 0f
+                    if (alpha > 0.002f) drawRect(Color.Black.copy(alpha = alpha))
+                },
+            )
         }
     }
-    FluidArtworkBackground(
-        palette = ambient.palette, coverArtId = coverArtId, isPlaying = isPlaying, isExpanded = isExpanded,
-        isDarkTheme = isDarkTheme, isOledMode = isOledMode, darkenBoost = darkenBoost,
-        isPausedByModal = isPausedByModal, artworkBitmap = ambient.bitmap,
-        cacheFramesAcrossHighRefresh = cacheFramesAcrossHighRefresh, modifier = modifier,
-    )
 }
 
 internal const val SUBVIEW_TRANSITION_DAMPING: Float = 0.92f

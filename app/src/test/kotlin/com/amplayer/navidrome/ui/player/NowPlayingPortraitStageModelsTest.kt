@@ -418,11 +418,12 @@ class NowPlayingPortraitStageModelsTest {
             assertEquals(1f, computeDetailPanelContentAlpha(1f, 0f, closing), 1e-5f)
         }
 
-        // Dynamic artwork OPEN (0 -> 1): delayed fade-in across [0.34, 0.84].
+        // Dynamic artwork OPEN (0 -> 1): delayed fade-in across [0.62, 0.94] (strictly 0f for p <= 0.62).
         assertEquals(0f, computeDetailPanelContentAlpha(0f, 1f, isClosingToControls = false), 1e-5f)
         assertEquals(0f, computeDetailPanelContentAlpha(0.34f, 1f, isClosingToControls = false), 1e-5f)
-        assertEquals(0.5f, computeDetailPanelContentAlpha(0.59f, 1f, isClosingToControls = false), 1e-3f)
-        assertEquals(1f, computeDetailPanelContentAlpha(0.84f, 1f, isClosingToControls = false), 1e-5f)
+        assertEquals(0f, computeDetailPanelContentAlpha(0.62f, 1f, isClosingToControls = false), 1e-5f)
+        assertEquals(0.5f, computeDetailPanelContentAlpha(0.78f, 1f, isClosingToControls = false), 1e-3f)
+        assertEquals(1f, computeDetailPanelContentAlpha(0.94f, 1f, isClosingToControls = false), 1e-5f)
         assertEquals(1f, computeDetailPanelContentAlpha(1f, 1f, isClosingToControls = false), 1e-5f)
 
         // Dynamic artwork CLOSE (1 -> 0): early fade-out across [0.96, 0.70].
@@ -447,16 +448,49 @@ class NowPlayingPortraitStageModelsTest {
         val blurredLyrics = LyricsUiState(inactiveLineBlurEnabled = true)
         val unblurredLyrics = LyricsUiState(inactiveLineBlurEnabled = false)
 
-        // Unsettled expand morph suppresses inactive-line blur; settled restores it cleanly.
+        // Unsettled expand morph or active sub-view morph suppresses inactive-line blur; settled restores it cleanly.
         assertFalse(resolvePortraitMorphLyricsState(blurredLyrics, isMorphSettled = false).inactiveLineBlurEnabled)
         assertTrue(resolvePortraitMorphLyricsState(blurredLyrics, isMorphSettled = true).inactiveLineBlurEnabled)
+        assertFalse(
+            resolvePortraitMorphLyricsState(
+                blurredLyrics,
+                isMorphSettled = true,
+                isSubViewMorphing = true,
+            ).inactiveLineBlurEnabled,
+        )
+        assertTrue(
+            resolvePortraitMorphLyricsState(
+                blurredLyrics,
+                isMorphSettled = true,
+                isSubViewMorphing = false,
+            ).inactiveLineBlurEnabled,
+        )
         assertEquals(unblurredLyrics, resolvePortraitMorphLyricsState(unblurredLyrics, isMorphSettled = false))
+        assertEquals(
+            unblurredLyrics,
+            resolvePortraitMorphLyricsState(unblurredLyrics, isMorphSettled = true, isSubViewMorphing = true),
+        )
 
-        // Lyrics slot high-frequency sync requires expanded + settled + LYRICS subView.
+        // Lyrics slot high-frequency sync requires expanded + settled + not sub-view morphing + LYRICS subView.
         assertFalse(resolvePortraitLyricsSlotActive(isExpanded = true, isMorphSettled = false, subView = NowPlayingSubView.LYRICS))
         assertFalse(resolvePortraitLyricsSlotActive(isExpanded = false, isMorphSettled = true, subView = NowPlayingSubView.LYRICS))
         assertFalse(resolvePortraitLyricsSlotActive(isExpanded = true, isMorphSettled = true, subView = NowPlayingSubView.QUEUE))
         assertFalse(resolvePortraitLyricsSlotActive(isExpanded = true, isMorphSettled = true, subView = NowPlayingSubView.CONTROLS))
-        assertTrue(resolvePortraitLyricsSlotActive(isExpanded = true, isMorphSettled = true, subView = NowPlayingSubView.LYRICS))
+        assertFalse(
+            resolvePortraitLyricsSlotActive(
+                isExpanded = true,
+                isMorphSettled = true,
+                subView = NowPlayingSubView.LYRICS,
+                isSubViewMorphing = true,
+            ),
+        )
+        assertTrue(
+            resolvePortraitLyricsSlotActive(
+                isExpanded = true,
+                isMorphSettled = true,
+                subView = NowPlayingSubView.LYRICS,
+                isSubViewMorphing = false,
+            ),
+        )
     }
 }

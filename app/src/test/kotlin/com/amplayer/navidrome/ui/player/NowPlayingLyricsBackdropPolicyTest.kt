@@ -239,4 +239,77 @@ class NowPlayingLyricsBackdropPolicyTest {
         state = reduceLyricsBackdropWakeState(state, Lifecycle.Event.ON_RESUME)
         assertEquals(3, state.resumeEpoch)
     }
+
+    @Test
+    fun subViewTransitionFreezesFullscreenBackdropRecordingAfterWarmupAndRefreshesOnSettle() {
+        // Before a recorded backdrop exists, never freeze even while detailProgress is running.
+        assertFalse(
+            shouldFreezeLyricsBackdropRecording(
+                isPortraitLyricsFocusFrozen = false,
+                allowLyricsBackdropThrottleStatic = true,
+                isDetailProgressRunning = true,
+                detailProgressValue = 0.25f,
+                elapsedNanos = LYRICS_BACKDROP_TRANSITION_WARMUP_NANOS,
+                hasRecordedBackdrop = false,
+            ),
+        )
+
+        // During initial transition warmup frame (< LYRICS_BACKDROP_TRANSITION_WARMUP_NANOS), record fresh song backdrop.
+        assertFalse(
+            shouldFreezeLyricsBackdropRecording(
+                isPortraitLyricsFocusFrozen = false,
+                allowLyricsBackdropThrottleStatic = true,
+                isDetailProgressRunning = true,
+                detailProgressValue = 0.05f,
+                elapsedNanos = LYRICS_BACKDROP_TRANSITION_WARMUP_NANOS - 1L,
+                hasRecordedBackdrop = true,
+            ),
+        )
+
+        // Once warmed up with a recorded backdrop, freeze full-screen recording across Lyrics and Queue flights.
+        assertTrue(
+            shouldFreezeLyricsBackdropRecording(
+                isPortraitLyricsFocusFrozen = false,
+                allowLyricsBackdropThrottleStatic = true,
+                isDetailProgressRunning = true,
+                detailProgressValue = 0.50f,
+                elapsedNanos = LYRICS_BACKDROP_TRANSITION_WARMUP_NANOS,
+                hasRecordedBackdrop = true,
+            ),
+        )
+        assertTrue(
+            shouldFreezeLyricsBackdropRecording(
+                isPortraitLyricsFocusFrozen = false,
+                allowLyricsBackdropThrottleStatic = false,
+                isDetailProgressRunning = true,
+                detailProgressValue = 0.50f,
+                elapsedNanos = 120_000_000L,
+                hasRecordedBackdrop = true,
+            ),
+        )
+
+        // Immediately unfreezes on the settle frame (detailProgress stops at 1f before 1.4s warmup ends).
+        assertFalse(
+            shouldFreezeLyricsBackdropRecording(
+                isPortraitLyricsFocusFrozen = false,
+                allowLyricsBackdropThrottleStatic = true,
+                isDetailProgressRunning = false,
+                detailProgressValue = 1f,
+                elapsedNanos = 400_000_000L,
+                hasRecordedBackdrop = true,
+            ),
+        )
+
+        // Settled Controls (detailProgress = 0f, not running) must not freeze error-banner backdrops.
+        assertFalse(
+            shouldFreezeLyricsBackdropRecording(
+                isPortraitLyricsFocusFrozen = false,
+                allowLyricsBackdropThrottleStatic = false,
+                isDetailProgressRunning = false,
+                detailProgressValue = 0f,
+                elapsedNanos = 5_000_000_000L,
+                hasRecordedBackdrop = true,
+            ),
+        )
+    }
 }

@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
@@ -228,6 +229,17 @@ internal fun NowPlayingLandscapeLayout(
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
+                        val density = LocalDensity.current
+                        val landscapeControlsFadeRange = remember(density) {
+                            val fadeStartInsetPx = with(density) { 96.dp.toPx() }
+                            val fadeEndInsetPx = with(density) { 52.dp.toPx() }
+                            val rangeProvider: (Float) -> ClosedFloatingPointRange<Float> = { viewportHeightPx ->
+                                val fadeEndPx = (viewportHeightPx - fadeEndInsetPx).coerceAtLeast(0f)
+                                val fadeStartPx = (viewportHeightPx - fadeStartInsetPx).coerceIn(0f, fadeEndPx)
+                                fadeStartPx..fadeEndPx
+                            }
+                            rangeProvider
+                        }
                         NowPlayingLyricsSlot(
                             lyricsState = mediaState.lyricsState,
                             isPlaying = mediaState.playbackState.isPlaying,
@@ -236,6 +248,10 @@ internal fun NowPlayingLandscapeLayout(
                             showInternalBottomControls = false,
                             isActive = chromeState.isExpanded &&
                                 chromeState.wideTargetPanel == NowPlayingDetailSwitchMath.Panel.LYRICS,
+                            bottomFadeHeight = 64.dp,
+                            controlsFadeRange = landscapeControlsFadeRange,
+                            floatingActionBottomPadding = 8.dp,
+                            floatingActionHorizontalPadding = 4.dp,
                             onSeekTo = transportActions.onSeekTo,
                             onToggleTranslation = lyricsActions.onToggleTranslation,
                             onToggleRomanization = lyricsActions.onToggleRomanization,
