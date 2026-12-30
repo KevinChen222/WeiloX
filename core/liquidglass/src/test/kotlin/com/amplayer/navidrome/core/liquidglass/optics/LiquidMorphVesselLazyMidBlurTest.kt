@@ -55,4 +55,22 @@ class LiquidMorphVesselLazyMidBlurTest {
         assertFalse(shouldBakeMorphVesselMidBlur(hasBlur = true, lensActive = false, hasBakedMidBlur = hasBakedMidBlur))
         assertTrue(shouldBakeMorphVesselMidBlur(hasBlur = true, lensActive = true, hasBakedMidBlur = hasBakedMidBlur))
     }
+
+    @Test
+    fun `lazy layer allocation reserves only 4 base layers for dynamic tall-card mode and allocates 4 lens layers on demand`() {
+        assertEquals(4, MORPH_VESSEL_BASE_LAYER_COUNT)
+        assertEquals(4, MORPH_VESSEL_LENS_LAYER_COUNT)
+
+        // Dynamic tall-card mode or inactive lens: only the 4 base layers are allocated
+        assertFalse(shouldAllocateMorphVesselLensLayers(lensActive = false, hasLensFrame = false))
+        assertFalse(shouldAllocateMorphVesselLensLayers(lensActive = false, hasLensFrame = true))
+        assertFalse(shouldAllocateMorphVesselLensLayers(lensActive = true, hasLensFrame = false))
+        assertEquals(4, resolveMorphVesselRequiredLayerCount(lensActive = false, hasLensFrame = false))
+        assertEquals(4, resolveMorphVesselRequiredLayerCount(lensActive = false, hasLensFrame = true))
+        assertEquals(4, resolveMorphVesselRequiredLayerCount(lensActive = true, hasLensFrame = false))
+
+        // Active refraction lens with valid lens frame: lazily creates the remaining 4 layers (8 total)
+        assertTrue(shouldAllocateMorphVesselLensLayers(lensActive = true, hasLensFrame = true))
+        assertEquals(8, resolveMorphVesselRequiredLayerCount(lensActive = true, hasLensFrame = true))
+    }
 }

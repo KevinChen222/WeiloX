@@ -317,7 +317,7 @@ fun NowPlayingFullScreen(
     }
 
     LaunchedEffect(uiController.subView, isExpanded) {
-        if (uiController.subView == NowPlayingSubView.LYRICS || !isExpanded) {
+        if (uiController.subView == NowPlayingSubView.LYRICS && isExpanded) {
             lyricsControlsState.onEnterLyrics()
         }
         if (!isExpanded) {
@@ -384,7 +384,7 @@ fun NowPlayingFullScreen(
 
     LyricsControlsAutoHideEffect(
         state = lyricsControlsState,
-        isExpanded = isExpanded,
+        isExpanded = isExpanded && isMorphSettled,
         isLyricsActive = isPortraitLyricsActive && isMorphSettled,
         isPlaying = playbackState.isPlaying,
         isAutoHideBlocked = isLyricsAutoHideBlocked,
@@ -750,7 +750,7 @@ fun NowPlayingFullScreen(
                                 NowPlayingPortraitStage(
                                     mediaState = stageMediaState,
                                     chromeState = NowPlayingPortraitChromeState(
-                                        isExpanded = isExpanded,
+                                        isExpanded = isExpanded && isMorphSettled,
                                         isMorphSettled = isMorphSettled,
                                         isMenuBackdropActive = isMenuBackdropActive,
                                         volumeLevel = volumeController.volumeFraction,

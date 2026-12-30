@@ -57,6 +57,7 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkOwner
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
+import com.amplayer.navidrome.ui.navigation.resolveAlbumZoomDynamicClosingCoverRect
 
 private data class AlbumDetailWarmContext(val album: Album, val songs: List<Song>)
 private val albumWarmContexts = HashMap<String, Pair<Any, AlbumDetailWarmContext>>()
@@ -78,12 +79,13 @@ internal fun computeColdBloomClipMetrics(
     return ColdBloomClipMetrics(shouldClip = true, bottomPx = lerpFloat(startBottom, safeH, eased), bottomCornerRadiusPx = (28f * dp) * (1f - eased))
 }
 
-/** Resolves Layer C's shared cover rect (static `artworkRect` when `dynamicBlend == 0f`, top-anchored on dynamic morphs). */
+/** Resolves Layer C's shared cover rect (`artworkRect` when static, full `containerRect` on dynamic `CLOSING`, top-anchored on dynamic `OPENING`). */
 internal fun resolveAlbumZoomSharedArtworkRect(
     frame: JellyZoomFrame, sourceBoundsInRoot: Rect, dynamicBlend: Float, phase: JellyZoomPhase,
 ): Rect {
     val blend = if (dynamicBlend.isFinite()) dynamicBlend.coerceIn(0f, 1f) else 0f
     if (blend <= AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD || (phase != JellyZoomPhase.OPENING && phase != JellyZoomPhase.CLOSING)) return frame.artworkRect
+    if (phase == JellyZoomPhase.CLOSING) return resolveAlbumZoomDynamicClosingCoverRect(frame, blend, isClosing = true)
     val c = frame.containerRect
     val srcAspect = (sourceBoundsInRoot.height.coerceAtLeast(1f) / sourceBoundsInRoot.width.coerceAtLeast(1f)).coerceIn(0.5f, 1.6f)
     val topAnchored = Rect(c.left, c.top, c.right, c.top + minOf(c.height, c.width * srcAspect).coerceAtLeast(1f))
@@ -103,7 +105,7 @@ internal fun resolveAlbumZoomSharedArtworkCornerPx(
     val blend = if (dynamicBlend.isFinite()) dynamicBlend.coerceIn(0f, 1f) else 0f
     if (blend <= AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD || (phase != JellyZoomPhase.OPENING && phase != JellyZoomPhase.CLOSING)) return basePx
     val containerPx = if (frame.containerCornerRadiusPx.isFinite()) frame.containerCornerRadiusPx.coerceAtLeast(0f) else basePx
-    return lerpFloat(basePx, containerPx, AnimatedArtworkTransitionMath.smoothstep(blend))
+    return if (phase == JellyZoomPhase.CLOSING) containerPx else lerpFloat(basePx, containerPx, AnimatedArtworkTransitionMath.smoothstep(blend))
 }
 
 @Immutable

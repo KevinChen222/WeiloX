@@ -45,7 +45,7 @@ app/src/main/kotlin/com/amplayer/navidrome/ui/library/LibraryPlaylistsScreen.kt=
 app/src/main/kotlin/com/amplayer/navidrome/ui/local/LocalFolderManagerSection.kt=525
 app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AlbumZoomController.kt=1758
 app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AlbumZoomMath.kt=862
-app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AlbumZoomTransitionHost.kt=1715
+app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AlbumZoomTransitionHost.kt=1708
 app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AnchorCardTransition.kt=1833
 app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AppShellNavigationState.kt=682
 app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/DockScrollMinimization.kt=742
@@ -122,7 +122,7 @@ core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/HalfResLiquidBackdropNode.kt=1021
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidBackdropHost.kt=604
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidGlassLensPrimitive.kt=629
-core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidMorphVesselBackdropNode.kt=815
+core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidMorphVesselBackdropNode.kt=790
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidProgressiveBlur.kt=688
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidSharedBlurredBackdrop.kt=1517
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidSlidingLens.kt=1054

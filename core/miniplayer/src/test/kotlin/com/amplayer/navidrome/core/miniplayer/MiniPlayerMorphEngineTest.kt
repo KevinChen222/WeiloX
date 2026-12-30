@@ -1497,18 +1497,19 @@ class MiniPlayerMorphEngineTest {
     }
 
     @Test
-    fun `programmatic expand keeps 1_0x smooth damped cadence while programmatic collapse accelerates 1_15x`() {
-        assertEquals(1.0f, PROGRAMMATIC_EXPAND_STIFFNESS_MULTIPLIER, 1e-6f)
+    fun `programmatic expand accelerates 1_30x while programmatic collapse accelerates 1_15x`() {
+        assertEquals(1.30f, PROGRAMMATIC_EXPAND_SPEED_MULTIPLIER, 1e-6f)
+        assertEquals(1.69f, PROGRAMMATIC_EXPAND_STIFFNESS_MULTIPLIER, 1e-6f)
         assertEquals(1.15f, PROGRAMMATIC_COLLAPSE_SPEED_MULTIPLIER, 1e-6f)
         assertEquals(1.3225f, PROGRAMMATIC_COLLAPSE_STIFFNESS_MULTIPLIER, 1e-6f)
 
-        // 1. Programmatic expand preserves 1.0x stiffness, damping & threshold (unified ~360-400ms iOS cadence)
+        // 1. Programmatic expand scales stiffness by exact 1.30^2 (1.69x) while preserving damping & threshold
         for (vel in listOf(0f, 1.5f, 4.5f)) {
             val dragExpand = resolveAdaptiveSheetExpandProfile(vel)
             val progExpand = resolveProgrammaticSheetExpandProfile(vel)
             assertEquals(dragExpand.dampingRatio, progExpand.dampingRatio, 1e-6f)
             assertEquals(dragExpand.visibilityThreshold, progExpand.visibilityThreshold, 1e-6f)
-            assertEquals(dragExpand.stiffness * 1.0f, progExpand.stiffness, 1e-3f)
+            assertEquals(dragExpand.stiffness * PROGRAMMATIC_EXPAND_STIFFNESS_MULTIPLIER, progExpand.stiffness, 1e-3f)
         }
 
         // 2. Programmatic collapse scales stiffness by exact 1.15^2 (1.3225x) for both cushion & quick-settle
@@ -1533,15 +1534,22 @@ class MiniPlayerMorphEngineTest {
         assertEquals(quickBase.dampingRatio, progQuick.dampingRatio, 1e-6f)
         assertEquals(quickBase.stiffness * PROGRAMMATIC_COLLAPSE_STIFFNESS_MULTIPLIER, progQuick.stiffness, 1e-3f)
 
-        // 3. Simulated 120Hz tap expand reaches 95% within 330..420ms; collapse completes ~1.15x faster
+        // 3. Simulated 120Hz tap expand reaches 95% within 290..360ms and latches within 420..520ms
         val progTapExpand = resolveProgrammaticSheetExpandProfile(0f)
         val progExpandTraj = AmJellyPhysics.simulateSpringTrajectory(0f, 1f, progTapExpand, durationSeconds = 1.0f, fps = 120)
         val progExpand95 = progExpandTraj.indexOfFirst { it >= 0.95f }
+        val progExpandLatch = progExpandTraj.indexOfFirst { it >= MiniPlayerMorphEngine.SETTLED_HANDOFF_PROGRESS }
         assertTrue("Programmatic tap expand must reach 95%", progExpand95 > 0)
+        assertTrue("Programmatic tap expand must reach latch", progExpandLatch > progExpand95)
         val progExpand95Ms = progExpand95 * (1000f / 120f)
+        val progExpandLatchMs = progExpandLatch * (1000f / 120f)
         assertTrue(
-            "Programmatic tap expand 95% settle time must be in 330..420ms (actual=${progExpand95Ms}ms)",
-            progExpand95Ms in 330f..420f,
+            "Programmatic tap expand 95% settle time must be in 290..360ms (actual=${progExpand95Ms}ms)",
+            progExpand95Ms in 290f..360f,
+        )
+        assertTrue(
+            "Programmatic tap expand latch time must be in 420..520ms (actual=${progExpandLatchMs}ms)",
+            progExpandLatchMs in 420f..520f,
         )
 
         val baseTapCollapse = resolveAdaptiveSheetCollapseProfile(0f, cushionBase)

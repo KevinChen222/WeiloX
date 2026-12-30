@@ -161,8 +161,13 @@ class MiniPlayerDynamicArtworkMorphTest {
             assertEquals("p=1 contentTranslationY ($dir)", 0f, settled.contentTranslationY, 1e-4f)
             assertEquals("p=1 outerVesselAlpha ($dir)", 0f, settled.outerVesselAlpha, 1e-6f)
             assertEquals("p=1 launchThumbCrossfadeAlpha ($dir)", 0f, settled.launchThumbCrossfadeAlpha, 1e-6f)
-            assertEquals("p=1 tallCardLayerAlpha ($dir)", 0f, settled.tallCardLayerAlpha, 1e-6f)
-            assertEquals("p=1 settledBackdropAlpha ($dir)", 1f, settled.settledBackdropAlpha, 1e-6f)
+            if (dir == MiniPlayerMorphDirection.EXPANDING) {
+                assertEquals("p=1 tallCardLayerAlpha ($dir)", 0f, settled.tallCardLayerAlpha, 1e-6f)
+                assertEquals("p=1 settledBackdropAlpha ($dir)", 1f, settled.settledBackdropAlpha, 1e-6f)
+            } else {
+                assertEquals("p=1 unlatched COLLAPSING hands off atomically to Layer 2.5", 1f, settled.tallCardLayerAlpha, 1e-6f)
+                assertEquals("p=1 unlatched COLLAPSING clears Layer 3 backdrop", 0f, settled.settledBackdropAlpha, 1e-6f)
+            }
             assertFalse("p=1 clipCard ($dir)", settled.clipCard)
         }
 
@@ -199,8 +204,8 @@ class MiniPlayerDynamicArtworkMorphTest {
                     isDragging = false,
                 )
 
-                // Zero opacity vacuum: Layer 3 settled backdrop reaches 1f across [0.94, 0.985]
-                // while Layer 2.5 stays 1f opaque through 0.985 before handing off [0.985, 0.996].
+                // Zero opacity vacuum: EXPANDING ramps Layer 3 across [0.94, 0.985] while Layer 2.5
+                // stays 1f opaque through 0.985; COLLAPSING hands off atomically to Layer 2.5 (1f / 0f).
                 assertEquals(
                     "max(tallCardLayerAlpha, settledBackdropAlpha) must be 1f at p=$p ($dir)",
                     1f,
@@ -212,11 +217,16 @@ class MiniPlayerDynamicArtworkMorphTest {
                     "Opacity vacuum detected at p=$p ($dir): tall=${frame.tallCardLayerAlpha}, settled=${frame.settledBackdropAlpha}, combined=$combinedOpacity",
                     combinedOpacity >= 0.9999f,
                 )
-                if (p <= MiniPlayerDynamicMorphMath.TALL_CARD_HANDOFF_START + 1e-5f) {
-                    assertEquals("Layer 2.5 must be 100% opaque at p=$p ($dir)", 1f, frame.tallCardLayerAlpha, 1e-6f)
-                }
-                if (p >= MiniPlayerDynamicMorphMath.SETTLED_BACKDROP_FADE_END - 1e-5f) {
-                    assertEquals("Settled backdrop must be 100% opaque at p=$p ($dir)", 1f, frame.settledBackdropAlpha, 1e-6f)
+                if (dir == MiniPlayerMorphDirection.COLLAPSING) {
+                    assertEquals("COLLAPSING Layer 2.5 must stay 1f opaque at p=$p", 1f, frame.tallCardLayerAlpha, 1e-6f)
+                    assertEquals("COLLAPSING Layer 3 backdrop must stay 0f at p=$p", 0f, frame.settledBackdropAlpha, 1e-6f)
+                } else {
+                    if (p <= MiniPlayerDynamicMorphMath.TALL_CARD_HANDOFF_START + 1e-5f) {
+                        assertEquals("Layer 2.5 must be 100% opaque at p=$p ($dir)", 1f, frame.tallCardLayerAlpha, 1e-6f)
+                    }
+                    if (p >= MiniPlayerDynamicMorphMath.SETTLED_BACKDROP_FADE_END - 1e-5f) {
+                        assertEquals("Settled backdrop must be 100% opaque at p=$p ($dir)", 1f, frame.settledBackdropAlpha, 1e-6f)
+                    }
                 }
 
                 // Uniform top-center-anchored content scale covers innerCardRect with 0px top drift
@@ -263,24 +273,24 @@ class MiniPlayerDynamicArtworkMorphTest {
         assertEquals(0.5f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.13f, MiniPlayerMorphDirection.EXPANDING), 1e-4f)
         assertEquals(0f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.22f, MiniPlayerMorphDirection.EXPANDING), 1e-6f)
 
-        // Collapse outerVesselAlpha: [0.54, 0.18] -> 0f..1f (early vessel return eliminates floating-bar gap)
-        assertEquals(0f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.54f, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
+        // Collapse outerVesselAlpha: [0.42, 0.14] -> 0f..1f (tightened so tall card never exposes huge dark capsule)
+        assertEquals(0f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.42f, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
         assertTrue(
-            "Collapse outerVesselAlpha must already be > 0f at p=0.45",
-            MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.45f, MiniPlayerMorphDirection.COLLAPSING) > 0f,
+            "Collapse outerVesselAlpha must already be > 0f at p=0.38",
+            MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.38f, MiniPlayerMorphDirection.COLLAPSING) > 0f,
         )
-        assertEquals(0.5f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.36f, MiniPlayerMorphDirection.COLLAPSING), 1e-4f)
-        assertEquals(1f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.18f, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
+        assertEquals(0.5f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.28f, MiniPlayerMorphDirection.COLLAPSING), 1e-4f)
+        assertEquals(1f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.14f, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
 
         // Expand launchThumbCrossfadeAlpha: [0.00, 0.20] -> 1f..0f
         assertEquals(1f, MiniPlayerDynamicMorphMath.computeLaunchThumbCrossfadeAlpha(0.00f, MiniPlayerMorphDirection.EXPANDING), 1e-6f)
         assertEquals(0.5f, MiniPlayerDynamicMorphMath.computeLaunchThumbCrossfadeAlpha(0.10f, MiniPlayerMorphDirection.EXPANDING), 1e-4f)
         assertEquals(0f, MiniPlayerDynamicMorphMath.computeLaunchThumbCrossfadeAlpha(0.20f, MiniPlayerMorphDirection.EXPANDING), 1e-6f)
 
-        // Collapse launchThumbCrossfadeAlpha: [0.22, 0.02] -> 0f..1f
-        assertEquals(0f, MiniPlayerDynamicMorphMath.computeLaunchThumbCrossfadeAlpha(0.22f, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
-        assertEquals(0.5f, MiniPlayerDynamicMorphMath.computeLaunchThumbCrossfadeAlpha(0.12f, MiniPlayerMorphDirection.COLLAPSING), 1e-4f)
-        assertEquals(1f, MiniPlayerDynamicMorphMath.computeLaunchThumbCrossfadeAlpha(0.02f, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
+        // Collapse launchThumbCrossfadeAlpha: [0.62, 0.32] -> 0f..1f (1:1 static thumb completes before capsule landing)
+        assertEquals(0f, MiniPlayerDynamicMorphMath.computeLaunchThumbCrossfadeAlpha(0.62f, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
+        assertEquals(0.5f, MiniPlayerDynamicMorphMath.computeLaunchThumbCrossfadeAlpha(0.47f, MiniPlayerMorphDirection.COLLAPSING), 1e-4f)
+        assertEquals(1f, MiniPlayerDynamicMorphMath.computeLaunchThumbCrossfadeAlpha(0.32f, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
 
         // Corner radius peaks at max(32dp, screenCorner) mid-flight, hits screenCorner at p=0.80, then 0f
         assertEquals(0.80f, MiniPlayerDynamicMorphMath.CORNER_FLUSH_START_PROGRESS, 1e-6f)
@@ -367,7 +377,8 @@ class MiniPlayerDynamicArtworkMorphTest {
             assertTrue("Tightened tall-card handoff alpha ($dir) must stay C0/C1 smooth (maxStep=$maxHandoffAlphaStep)", maxHandoffAlphaStep <= 0.35f)
         }
 
-        // Handoff alphas remain strictly direction-invariant across mid-flight reversals
+        // Handoff alphas: with hasDynamicPoster=true, COLLAPSING atomically hands off to Layer 2.5 (1f/0f);
+        // without a dynamic poster, COLLAPSING falls back to the EXPANDING handoff window cleanly.
         for (i in 0..100) {
             val p = i / 100f
             val exp = MiniPlayerDynamicMorphMath.computeFrame(
@@ -379,7 +390,7 @@ class MiniPlayerDynamicArtworkMorphTest {
                 densityPxPerDp = density,
                 isDragging = true,
             )
-            val col = MiniPlayerDynamicMorphMath.computeFrame(
+            val colWithPoster = MiniPlayerDynamicMorphMath.computeFrame(
                 rawProgress = p,
                 direction = MiniPlayerMorphDirection.COLLAPSING,
                 miniArtworkRect = miniArtwork,
@@ -387,9 +398,22 @@ class MiniPlayerDynamicArtworkMorphTest {
                 screenCornerRadiusPx = screenCornerPx,
                 densityPxPerDp = density,
                 isDragging = true,
+                hasDynamicPoster = true,
             )
-            assertEquals("tallCardLayerAlpha must be direction-invariant at p=$p", exp.tallCardLayerAlpha, col.tallCardLayerAlpha, 1e-6f)
-            assertEquals("settledBackdropAlpha must be direction-invariant at p=$p", exp.settledBackdropAlpha, col.settledBackdropAlpha, 1e-6f)
+            val colNoPoster = MiniPlayerDynamicMorphMath.computeFrame(
+                rawProgress = p,
+                direction = MiniPlayerMorphDirection.COLLAPSING,
+                miniArtworkRect = miniArtwork,
+                fullContainerRect = fullRect,
+                screenCornerRadiusPx = screenCornerPx,
+                densityPxPerDp = density,
+                isDragging = true,
+                hasDynamicPoster = false,
+            )
+            assertEquals("COLLAPSING with poster must keep tallCardLayerAlpha=1f at p=$p", 1f, colWithPoster.tallCardLayerAlpha, 1e-6f)
+            assertEquals("COLLAPSING with poster must keep settledBackdropAlpha=0f at p=$p", 0f, colWithPoster.settledBackdropAlpha, 1e-6f)
+            assertEquals("COLLAPSING without poster falls back to EXPANDING tallCardLayerAlpha at p=$p", exp.tallCardLayerAlpha, colNoPoster.tallCardLayerAlpha, 1e-6f)
+            assertEquals("COLLAPSING without poster falls back to EXPANDING settledBackdropAlpha at p=$p", exp.settledBackdropAlpha, colNoPoster.settledBackdropAlpha, 1e-6f)
         }
 
         // Collapse lower breach rides the landing cushion synchronously without exceeding cap
@@ -539,16 +563,17 @@ class MiniPlayerDynamicArtworkMorphTest {
         )
         assertEquals(0f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.22f, MiniPlayerMorphDirection.EXPANDING), 1e-6f)
 
-        // Collapse: outerVessel starts returning at p=0.54 (full at p=0.18), strictly ahead of
+        // Collapse: outerVessel starts returning at p=0.42 (full at p=0.14), strictly ahead of
         // miniChrome starting at p=0.38 (full at p=0.12)
+        assertEquals(0f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.42f, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
         assertTrue(
-            "outerVessel must already be returning at p=0.45 before miniChrome starts at p=0.38",
-            MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.45f, MiniPlayerMorphDirection.COLLAPSING) > 0f,
+            "outerVessel must already be returning at p=0.38 when miniChrome starts",
+            MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.38f, MiniPlayerMorphDirection.COLLAPSING) > 0f,
         )
         assertEquals(0f, chromeAt(0.38f, MiniPlayerMorphDirection.COLLAPSING), 1e-5f)
         assertEquals(0.5f, chromeAt(0.25f, MiniPlayerMorphDirection.COLLAPSING), 1e-4f)
         assertEquals(1f, chromeAt(0.12f, MiniPlayerMorphDirection.COLLAPSING), 1e-5f)
-        assertEquals(1f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.18f, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
+        assertEquals(1f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.14f, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
     }
 
     @Test
@@ -580,8 +605,8 @@ class MiniPlayerDynamicArtworkMorphTest {
                 densityPxPerDp = density,
             )
             assertTrue(
-                "$label p=0.72 innerCardRect.left (${frame72.innerCardRect.left}) must stay > 20px (no early left-wall hit)",
-                frame72.innerCardRect.left > 20f,
+                "$label p=0.72 innerCardRect.left (${frame72.innerCardRect.left}) must stay > 12px (no early left-wall hit)",
+                frame72.innerCardRect.left > 12f,
             )
 
             // Across p in [0, 0.94], left edge never prematurely slams to x = 0
@@ -690,17 +715,17 @@ class MiniPlayerDynamicArtworkMorphTest {
     }
 
     @Test
-    fun `collapse returns outer vessel early across 0_54 to 0_18 and coordinates aspect ratio without skinny vertical bar`() {
-        assertEquals(0.54f, MiniPlayerDynamicMorphMath.OUTER_VESSEL_COLLAPSE_HIGH, 1e-6f)
-        assertEquals(0.18f, MiniPlayerDynamicMorphMath.OUTER_VESSEL_COLLAPSE_LOW, 1e-6f)
+    fun `collapse returns outer vessel across 0_42 to 0_14 and coordinates aspect ratio without skinny vertical bar`() {
+        assertEquals(0.42f, MiniPlayerDynamicMorphMath.OUTER_VESSEL_COLLAPSE_HIGH, 1e-6f)
+        assertEquals(0.14f, MiniPlayerDynamicMorphMath.OUTER_VESSEL_COLLAPSE_LOW, 1e-6f)
         assertTrue(
-            "outerVesselAlpha must be > 0f at collapse p=0.45",
-            MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.45f, MiniPlayerMorphDirection.COLLAPSING) > 0f,
+            "outerVesselAlpha must be > 0f at collapse p=0.36",
+            MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.36f, MiniPlayerMorphDirection.COLLAPSING) > 0f,
         )
         assertEquals(
-            "outerVesselAlpha must reach 1f by collapse p=0.18",
+            "outerVesselAlpha must reach 1f by collapse p=0.14",
             1f,
-            MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.18f, MiniPlayerMorphDirection.COLLAPSING),
+            MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(0.14f, MiniPlayerMorphDirection.COLLAPSING),
             1e-6f,
         )
 
@@ -814,11 +839,11 @@ class MiniPlayerDynamicArtworkMorphTest {
     }
 
     @Test
-    fun `vessel backdrop pre-mounts silently at collapse p up to 0_62 honors reduceMotion and gates live lens to static drags under 0_25`() {
-        // Silent pre-mount window during dynamic tall-card collapse: p in (0.54, 0.62]
+    fun `vessel backdrop pre-mounts silently at collapse p up to 0_72 honors reduceMotion and gates live lens to static drags under 0_25`() {
+        // Silent pre-mount window during dynamic tall-card collapse: p in [0.42, 0.72]
         assertFalse(
             MiniPlayerDynamicMorphMath.shouldMountVesselBackdrop(
-                progress = 0.63f,
+                progress = 0.73f,
                 direction = MiniPlayerMorphDirection.COLLAPSING,
                 isVesselVisibleOwner = true,
                 isDynamicTallCardMode = true,
@@ -826,7 +851,7 @@ class MiniPlayerDynamicArtworkMorphTest {
                 reduceMotion = false,
             ),
         )
-        for (preMountP in listOf(0.62f, 0.58f, 0.54f)) {
+        for (preMountP in listOf(0.72f, 0.58f, 0.42f)) {
             assertEquals(0f, MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(preMountP, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
             assertTrue(
                 "Dynamic collapse must pre-mount vessel backdrop silently at p=$preMountP",
@@ -983,7 +1008,7 @@ class MiniPlayerDynamicArtworkMorphTest {
     }
 
     @Test
-    fun `120Hz programmatic tap expand reaches 95 percent settle time in 330 to 420ms`() {
+    fun `120Hz programmatic tap expand reaches 95 percent settle time in 290 to 360ms`() {
         val profile = resolveProgrammaticSheetExpandProfile(initialVelocity = 0f)
         val traj = AmJellyPhysics.simulateSpringTrajectory(
             start = 0f,
@@ -996,8 +1021,58 @@ class MiniPlayerDynamicArtworkMorphTest {
         assertTrue("Programmatic expand must reach 95% within 1.0s", frame95 > 0)
         val settle95Ms = frame95 * (1000f / 120f)
         assertTrue(
-            "120Hz programmatic expand 95% settle time must be in 330..420ms (actual=${settle95Ms}ms)",
-            settle95Ms in 330f..420f,
+            "120Hz programmatic expand 95% settle time must be in 290..360ms (actual=${settle95Ms}ms)",
+            settle95Ms in 290f..360f,
         )
+    }
+
+    @Test
+    fun `collapse fixes P1 startup square corner and vertical ghosting and P4 aspect convergence with early 1_1 thumb takeover`() {
+        // P1: First collapse frames (p = 0.99, 0.97) start with rounded screen corners and clipCard = true
+        for (p in listOf(0.99f, 0.97f)) {
+            val frame = MiniPlayerDynamicMorphMath.computeFrame(
+                rawProgress = p,
+                direction = MiniPlayerMorphDirection.COLLAPSING,
+                miniArtworkRect = miniArtwork,
+                fullContainerRect = fullRect,
+                screenCornerRadiusPx = screenCornerPx,
+                densityPxPerDp = density,
+                isDragging = false,
+                hasDynamicPoster = true,
+            )
+            assertTrue(
+                "COLLAPSING frame at p=$p must start rounded (actual=${frame.cardCornerPx}, min=${screenCornerPx * 0.95f})",
+                frame.cardCornerPx >= screenCornerPx * 0.95f,
+            )
+            assertTrue("COLLAPSING frame at p=$p must keep clipCard active", frame.clipCard)
+            assertEquals("COLLAPSING startup must atomically hand off tallCardLayerAlpha=1f at p=$p", 1f, frame.tallCardLayerAlpha, 1e-6f)
+            assertEquals("COLLAPSING startup must atomically clear settledBackdropAlpha=0f at p=$p", 0f, frame.settledBackdropAlpha, 1e-6f)
+        }
+
+        // P4: By p <= 0.38, innerCardRect H/W converges to <= 1.05 (1:1 square before entering miniplayer pill)
+        // and by p <= 0.32, launchThumbCrossfadeAlpha has completed 1:1 static cover takeover.
+        for (p in listOf(0.38f, 0.32f, 0.20f, 0.10f, 0.0f)) {
+            val frame = MiniPlayerDynamicMorphMath.computeFrame(
+                rawProgress = p,
+                direction = MiniPlayerMorphDirection.COLLAPSING,
+                miniArtworkRect = miniArtwork,
+                fullContainerRect = fullRect,
+                screenCornerRadiusPx = screenCornerPx,
+                densityPxPerDp = density,
+            )
+            val hwRatio = frame.innerCardRect.height / frame.innerCardRect.width.coerceAtLeast(1f)
+            assertTrue(
+                "COLLAPSING H/W at p=$p must converge to <= 1.05 (actual=$hwRatio)",
+                hwRatio <= 1.05f,
+            )
+            if (p <= 0.32f + 1e-6f) {
+                assertEquals(
+                    "COLLAPSING 1:1 launchThumbCrossfadeAlpha must be 1f by p=$p",
+                    1f,
+                    frame.launchThumbCrossfadeAlpha,
+                    1e-6f,
+                )
+            }
+        }
     }
 }

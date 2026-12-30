@@ -189,18 +189,25 @@ internal class LiquidMorphVesselBackdropNode(
         fun newLayer(strategy: LayerCompositingStrategy) =
             graphicsContext.createGraphicsLayer().apply { compositingStrategy = strategy }
         cachedRawLayer = newLayer(LayerCompositingStrategy.Offscreen)
-        midBlurSourceLayer = newLayer(LayerCompositingStrategy.Auto)
-        cachedMidLayer = newLayer(LayerCompositingStrategy.Offscreen)
         fullBlurSourceLayer = newLayer(LayerCompositingStrategy.Auto)
         cachedFullLayer = newLayer(LayerCompositingStrategy.Offscreen)
-        midMaskLayer = newLayer(LayerCompositingStrategy.Auto)
         fullMaskLayer = newLayer(LayerCompositingStrategy.Auto)
-        lensLayer = newLayer(LayerCompositingStrategy.Auto)
         hasBakedBlur = false
         hasBakedMidBlur = false
         cachedPlanarFaceValid = false
         cachedMasksValid = false
         cachedLensEffectValid = false
+    }
+
+    private fun ensureLensLayers(): Boolean {
+        val gc = requireGraphicsContext()
+        fun ensure(cur: GraphicsLayer?, s: LayerCompositingStrategy) =
+            if (cur != null && !cur.isReleased) cur else gc.createGraphicsLayer().apply { compositingStrategy = s }
+        midBlurSourceLayer = ensure(midBlurSourceLayer, LayerCompositingStrategy.Auto)
+        cachedMidLayer = ensure(cachedMidLayer, LayerCompositingStrategy.Offscreen)
+        midMaskLayer = ensure(midMaskLayer, LayerCompositingStrategy.Auto)
+        lensLayer = ensure(lensLayer, LayerCompositingStrategy.Auto)
+        return midBlurSourceLayer != null && cachedMidLayer != null && midMaskLayer != null && lensLayer != null
     }
 
     override fun onDetach() {
@@ -267,26 +274,18 @@ internal class LiquidMorphVesselBackdropNode(
             height.isFinite() &&
             min(width, height) >= LIQUID_GLASS_MIN_DIMENSION_PX
         val rawLayer = cachedRawLayer
-        val midSrc = midBlurSourceLayer
-        val midLayer = cachedMidLayer
         val fullSrc = fullBlurSourceLayer
         val fullLayer = cachedFullLayer
-        val midMask = midMaskLayer
         val fullMask = fullMaskLayer
-        val lens = lensLayer
         val rawBackdrop = backdrop.raw
         val sourceCoords = rawBackdrop.layerCoordinates
         val targetCoords = targetCoordinates
         val canSample = validBounds &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             rawLayer != null && !rawLayer.isReleased &&
-            midSrc != null && !midSrc.isReleased &&
-            midLayer != null && !midLayer.isReleased &&
             fullSrc != null && !fullSrc.isReleased &&
             fullLayer != null && !fullLayer.isReleased &&
-            midMask != null && !midMask.isReleased &&
             fullMask != null && !fullMask.isReleased &&
-            lens != null && !lens.isReleased &&
             !LiquidBackdropRecordingGuard.isRecording(backdrop.recordingToken) &&
             canSampleFreezableBackdrop(
                 isSourceEnabled = rawBackdrop.isSourceEnabled,
@@ -413,7 +412,11 @@ internal class LiquidMorphVesselBackdropNode(
             }
             val liveFaceActive = applyVibrancy && liveFace.enabled
 
-            if (uniforms.active && lensFrame != null) {
+            if (shouldAllocateMorphVesselLensLayers(uniforms.active, lensFrame != null) && lensFrame != null && ensureLensLayers()) {
+                val midSrc = midBlurSourceLayer!!
+                val midLayer = cachedMidLayer!!
+                val midMask = midMaskLayer!!
+                val lens = lensLayer!!
                 val useVarBlur = hasBlur
                 var masksReady = false
                 if (useVarBlur) {
@@ -434,31 +437,19 @@ internal class LiquidMorphVesselBackdropNode(
                         hasBakedMidBlur = true
                     }
                     masksReady = updateCachedMorphPyramidMasks(
-                        uniforms = uniforms,
-                        blurScale = blurScale,
-                        density = density,
-                        blurLayerW = blurW,
-                        blurLayerH = blurH,
+                        uniforms = uniforms, blurScale = blurScale, density = density, blurLayerW = blurW, blurLayerH = blurH,
                     )
                     if (masksReady) {
-                        if (midMask.renderEffect !== cachedMidMaskEffect) {
-                            midMask.renderEffect = cachedMidMaskEffect
-                        }
-                        if (fullMask.renderEffect !== cachedFullMaskEffect) {
-                            fullMask.renderEffect = cachedFullMaskEffect
-                        }
+                        if (midMask.renderEffect !== cachedMidMaskEffect) midMask.renderEffect = cachedMidMaskEffect
+                        if (fullMask.renderEffect !== cachedFullMaskEffect) fullMask.renderEffect = cachedFullMaskEffect
                     }
                 }
 
                 val lensEffect = obtainCachedLensOnlyEffect(
-                    uniforms = uniforms,
-                    dynamicFace = liveFace,
-                    dynamicFaceActive = liveFaceActive,
+                    uniforms = uniforms, dynamicFace = liveFace, dynamicFaceActive = liveFaceActive,
                 )
                 if (lensEffect != null) {
-                    if (lens.renderEffect !== lensEffect) {
-                        lens.renderEffect = lensEffect
-                    }
+                    if (lens.renderEffect !== lensEffect) lens.renderEffect = lensEffect
                     // Clip tightly to the morphing capsule + refraction pad so the 1.0x composite
                     // only touches the visible capsule rather than the full 1440x3120 viewport.
                     val refrPad = max(refractionAmountPx.let { if (it.isFinite()) it else 0f }, 8f) + 8f
@@ -493,28 +484,10 @@ internal class LiquidMorphVesselBackdropNode(
                     }
                     drawLayer(lens)
                 } else {
-                    drawSettledBlurOrRaw(
-                        hasBlur = hasBlur,
-                        blurScale = blurScale,
-                        liveFace = liveFace,
-                        liveFaceActive = liveFaceActive,
-                        rawLayer = rawLayer,
-                        fullMask = fullMask,
-                        lens = lens,
-                        fullSize = IntSize(fullW, fullH),
-                    )
+                    drawSettledBlurOrRaw(hasBlur, blurScale, liveFace, liveFaceActive, rawLayer, fullMask, IntSize(fullW, fullH))
                 }
             } else {
-                drawSettledBlurOrRaw(
-                    hasBlur = hasBlur,
-                    blurScale = blurScale,
-                    liveFace = liveFace,
-                    liveFaceActive = liveFaceActive,
-                    rawLayer = rawLayer,
-                    fullMask = fullMask,
-                    lens = lens,
-                    fullSize = IntSize(fullW, fullH),
-                )
+                drawSettledBlurOrRaw(hasBlur, blurScale, liveFace, liveFaceActive, rawLayer, fullMask, IntSize(fullW, fullH))
             }
         }
 
@@ -528,32 +501,21 @@ internal class LiquidMorphVesselBackdropNode(
         liveFaceActive: Boolean,
         rawLayer: GraphicsLayer,
         fullMask: GraphicsLayer,
-        lens: GraphicsLayer,
         fullSize: IntSize,
     ) {
         val faceEffect = if (liveFaceActive) obtainCachedPlanarFaceEffect(liveFace) else null
         if (hasBlur) {
-            if (fullMask.renderEffect !== faceEffect) {
-                fullMask.renderEffect = faceEffect
-            }
+            if (fullMask.renderEffect !== faceEffect) fullMask.renderEffect = faceEffect
             val invBlurScale = 1f / blurScale
-            withTransform({
-                scale(scaleX = invBlurScale, scaleY = invBlurScale, pivot = Offset.Zero)
-            }) {
+            withTransform({ scale(scaleX = invBlurScale, scaleY = invBlurScale, pivot = Offset.Zero) }) {
                 drawLayer(fullMask)
             }
+        } else if (faceEffect != null) {
+            if (fullMask.renderEffect !== faceEffect) fullMask.renderEffect = faceEffect
+            fullMask.record(size = fullSize) { drawLayer(rawLayer) }
+            drawLayer(fullMask)
         } else {
-            if (faceEffect != null) {
-                if (lens.renderEffect !== faceEffect) {
-                    lens.renderEffect = faceEffect
-                }
-                lens.record(size = fullSize) {
-                    drawLayer(rawLayer)
-                }
-                drawLayer(lens)
-            } else {
-                drawLayer(rawLayer)
-            }
+            drawLayer(rawLayer)
         }
     }
 
@@ -810,6 +772,19 @@ internal class LiquidMorphVesselBackdropNode(
         shader.setFloatUniform("uLevel", level)
     }
 }
+
+internal const val MORPH_VESSEL_BASE_LAYER_COUNT: Int = 4
+internal const val MORPH_VESSEL_LENS_LAYER_COUNT: Int = 4
+
+internal fun shouldAllocateMorphVesselLensLayers(lensActive: Boolean, hasLensFrame: Boolean): Boolean =
+    lensActive && hasLensFrame
+
+internal fun resolveMorphVesselRequiredLayerCount(lensActive: Boolean, hasLensFrame: Boolean): Int =
+    if (shouldAllocateMorphVesselLensLayers(lensActive, hasLensFrame)) {
+        MORPH_VESSEL_BASE_LAYER_COUNT + MORPH_VESSEL_LENS_LAYER_COUNT
+    } else {
+        MORPH_VESSEL_BASE_LAYER_COUNT
+    }
 
 internal fun shouldBakeMorphVesselMidBlur(hasBlur: Boolean, lensActive: Boolean, hasBakedMidBlur: Boolean): Boolean =
     hasBlur && lensActive && !hasBakedMidBlur

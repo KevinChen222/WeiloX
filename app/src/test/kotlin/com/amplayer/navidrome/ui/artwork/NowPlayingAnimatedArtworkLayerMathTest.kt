@@ -2,9 +2,12 @@ package com.amplayer.navidrome.ui.artwork
 
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkTopBorderDetector
 import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
+import com.amplayer.navidrome.core.miniplayer.MiniPlayerMorphDirection
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkDecoderState
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkOwner
+import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkVideoPoolPolicy
 import com.amplayer.navidrome.ui.resolveFullWindowViewportAspect
+import com.amplayer.navidrome.ui.shouldClaimNowPlayingArtworkOcclusion
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -358,6 +361,163 @@ class NowPlayingAnimatedArtworkLayerMathTest {
                     videoAspectRatio = Float.NaN,
                 ),
                 albumKey,
+            ),
+        )
+    }
+
+    @Test
+    fun `shouldClaimNowPlayingArtworkOcclusion holds true across full collapse flight past p = 0_50f until landing`() {
+        // Frame 0 expand, active expand, settled rest, collapse start, and mid-collapse past p = 0.50f
+        // all hold occlusion while isVisible == true so videoPool.releaseOwner(PLAYER) never blocks mid-flight.
+        assertTrue(shouldClaimNowPlayingArtworkOcclusion(isVisible = true))
+        assertTrue(
+            shouldClaimNowPlayingArtworkOcclusion(
+                isVisible = true,
+                isExpanded = false,
+                morphDirection = MiniPlayerMorphDirection.EXPANDING,
+            ),
+        )
+        assertTrue(
+            shouldClaimNowPlayingArtworkOcclusion(
+                isVisible = true,
+                isExpanded = true,
+                morphDirection = MiniPlayerMorphDirection.COLLAPSING,
+            ),
+        )
+        assertTrue(
+            shouldClaimNowPlayingArtworkOcclusion(
+                isVisible = true,
+                isExpanded = false,
+                morphDirection = MiniPlayerMorphDirection.COLLAPSING,
+            ),
+        )
+        // Releases strictly once finalizeCollapseHandoff() sets isVisible = false.
+        assertFalse(shouldClaimNowPlayingArtworkOcclusion(isVisible = false))
+        assertFalse(
+            shouldClaimNowPlayingArtworkOcclusion(
+                isVisible = false,
+                isExpanded = false,
+                morphDirection = MiniPlayerMorphDirection.COLLAPSING,
+            ),
+        )
+        assertFalse(
+            shouldClaimNowPlayingArtworkOcclusion(
+                isVisible = false,
+                isExpanded = true,
+                morphDirection = MiniPlayerMorphDirection.EXPANDING,
+            ),
+        )
+    }
+
+    @Test
+    fun `resolveNowPlayingAnimatedArtworkLifecycle pauses non-blockingly on collapse start and stays invariant across p = 0_50f`() {
+        // 1. Frame 0 of programmatic expand: claims overlay occlusion without prematurely decoding before expand spring commits
+        val frame0Expand = resolveNowPlayingAnimatedArtworkLifecycle(
+            isExpanded = false,
+            isMorphSettled = false,
+            isSheetVisible = true,
+            morphDirection = MiniPlayerMorphDirection.EXPANDING,
+        )
+        assertTrue(frame0Expand.claimNowPlayingExpanded)
+        assertFalse(frame0Expand.isArtworkSurfaceVisible)
+        assertFalse(frame0Expand.isCollapsing)
+        assertFalse(frame0Expand.pageTransitionSettled)
+
+        // 2. Settled expanded resting Controls: active decoding, not collapsing
+        val settled = resolveNowPlayingAnimatedArtworkLifecycle(
+            isExpanded = true,
+            isMorphSettled = true,
+            isSheetVisible = true,
+            morphDirection = MiniPlayerMorphDirection.EXPANDING,
+        )
+        assertTrue(settled.claimNowPlayingExpanded)
+        assertTrue(settled.isArtworkSurfaceVisible)
+        assertFalse(settled.isCollapsing)
+        assertTrue(settled.pageTransitionSettled)
+        assertTrue(settled.preserveActivePlaybackDuringTransition)
+
+        // 3. Collapse start (p = 0.99, isExpanded still true, isMorphSettled = false, COLLAPSING):
+        //    marks isCollapsing = true (routes isExiting = true -> lightweight videoPool.pauseOwner)
+        //    while keeping claimNowPlayingExpanded & isArtworkSurfaceVisible = true.
+        val collapseStart = resolveNowPlayingAnimatedArtworkLifecycle(
+            isExpanded = true,
+            isMorphSettled = false,
+            isSheetVisible = true,
+            morphDirection = MiniPlayerMorphDirection.COLLAPSING,
+        )
+        assertTrue(collapseStart.claimNowPlayingExpanded)
+        assertTrue(collapseStart.isArtworkSurfaceVisible)
+        assertTrue(collapseStart.isCollapsing)
+        assertFalse(collapseStart.pageTransitionSettled)
+        assertTrue(collapseStart.preserveActivePlaybackDuringTransition)
+
+        // 4. Mid-collapse crossing p = 0.50f (isExpanded flips true -> false while still COLLAPSING):
+        //    policy MUST remain bit-for-bit identical so zero LaunchedEffects / releaseOwner fire mid-flight!
+        val midCollapseBelowHalf = resolveNowPlayingAnimatedArtworkLifecycle(
+            isExpanded = false,
+            isMorphSettled = false,
+            isSheetVisible = true,
+            morphDirection = MiniPlayerMorphDirection.COLLAPSING,
+        )
+        assertEquals(collapseStart, midCollapseBelowHalf)
+
+        // 5. Interactive drag-down cancelled and flung back up (morphDirection flips COLLAPSING -> EXPANDING):
+        //    clears isCollapsing immediately so warm decoder resumes in < 1ms without cold re-prepare.
+        val dragCancelReExpand = resolveNowPlayingAnimatedArtworkLifecycle(
+            isExpanded = true,
+            isMorphSettled = false,
+            isSheetVisible = true,
+            morphDirection = MiniPlayerMorphDirection.EXPANDING,
+        )
+        assertTrue(dragCancelReExpand.claimNowPlayingExpanded)
+        assertTrue(dragCancelReExpand.isArtworkSurfaceVisible)
+        assertFalse(dragCancelReExpand.isCollapsing)
+        assertFalse(dragCancelReExpand.pageTransitionSettled)
+        assertTrue(dragCancelReExpand.preserveActivePlaybackDuringTransition)
+
+        // 6. Collapse landed (isSheetVisible = false): releases ownership cleanly.
+        val landed = resolveNowPlayingAnimatedArtworkLifecycle(
+            isExpanded = false,
+            isMorphSettled = false,
+            isSheetVisible = false,
+            morphDirection = MiniPlayerMorphDirection.COLLAPSING,
+        )
+        assertFalse(landed.claimNowPlayingExpanded)
+        assertFalse(landed.isArtworkSurfaceVisible)
+        assertFalse(landed.isCollapsing)
+        assertFalse(landed.pageTransitionSettled)
+        assertFalse(landed.preserveActivePlaybackDuringTransition)
+
+        // 7. Portrait sub-view morphing gates pageTransitionSettled in portrait, not wide layout.
+        val portraitMorphing = resolveNowPlayingAnimatedArtworkLifecycle(
+            isExpanded = true,
+            isMorphSettled = true,
+            isSheetVisible = true,
+            morphDirection = MiniPlayerMorphDirection.EXPANDING,
+            isWideLayout = false,
+            isPortraitSubViewMorphing = true,
+        )
+        assertFalse(portraitMorphing.pageTransitionSettled)
+        val wideMorphing = resolveNowPlayingAnimatedArtworkLifecycle(
+            isExpanded = true,
+            isMorphSettled = true,
+            isSheetVisible = true,
+            morphDirection = MiniPlayerMorphDirection.EXPANDING,
+            isWideLayout = true,
+            isPortraitSubViewMorphing = true,
+        )
+        assertTrue(wideMorphing.pageTransitionSettled)
+
+        // 8. Confirm lightweight collapse pause preserves visual state & never triggers synchronous decoder teardown.
+        assertFalse(AnimatedArtworkVideoPoolPolicy.shouldReleaseDecoderOnPause("ineligible"))
+        assertTrue(
+            shouldPreserveAnimatedVisualOnPause(
+                owner = AnimatedArtworkOwner.PLAYER,
+                prefsEnabled = true,
+                reduceMotion = false,
+                hasPlayableAsset = true,
+                hasCurrentDecoderError = false,
+                pauseReason = null,
             ),
         )
     }

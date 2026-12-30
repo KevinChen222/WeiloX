@@ -152,7 +152,9 @@ class AnimatedArtworkEdgeSamplerTest {
         val playerBottomTone = HctColorMath.argbToHct(playerSpec.bottomAnchorColor.toArgb()).tone
         val playerSeamTone = HctColorMath.argbToHct(playerSpec.midBridgeColor.toArgb()).tone
 
-        assertTrue("Achromatic white anchor tone ($albumBottomTone) must cap near 36.0", albumBottomTone in 35.0..37.0)
+        assertTrue("Achromatic white anchor tone ($albumBottomTone) must cap near 30.0", albumBottomTone in 29.0..31.0)
+        assertTrue("Achromatic white player tone ($playerBottomTone) must cap near 30.0", playerBottomTone in 29.0..31.0)
+        assertEquals(30.0, AnimatedArtworkEdgeSampler.resolveAdaptiveAnchorTone(HctColor(0.0, 0.0, 100.0), isAchromatic = true), 1e-6)
         assertTrue(abs(albumBottomTone - playerBottomTone) <= 2.0)
         assertTrue("Seam tone ($playerSeamTone) must stay <= bottom edge ($whiteEdgeTone)", playerSeamTone <= whiteEdgeTone + 0.5)
         assertTrue(HctColorMath.contrastRatio(Color.White, albumSpec.stableBackdropColor) >= 4.5)
@@ -169,6 +171,51 @@ class AnimatedArtworkEdgeSamplerTest {
         assertTrue(abs(pastelAlbumTone - pastelPlayerTone) <= 2.0)
         assertTrue(HctColorMath.contrastRatio(Color.White, pastelAlbum.stableBackdropColor) >= 4.5)
         assertTrue(HctColorMath.contrastRatio(Color.White, pastelPlayer.bottomAnchorColor) >= 4.5)
+    }
+
+    @Test
+    fun `Lover-style high-key pastel pink preserves boosted chroma when darkened while honoring WCAG contrast`() {
+        val loverPastelPink = 0xFFF4B6D2.toInt()
+        val sample = AnimatedArtworkEdgeSampler.sampleEdges(solidPixels(64, 64, loverPastelPink), 64, 64)
+        val edgeHct = HctColorMath.argbToHct(sample.bottomEdgeColor.toArgb())
+
+        assertFalse("Lover pastel pink must remain chromatic", sample.isAchromatic)
+        assertTrue("Lover pastel pink raw tone (${edgeHct.tone}) must exceed 54.0", edgeHct.tone > 54.0)
+
+        val albumSpec = AnimatedArtworkEdgeSampler.buildAlbumDetailMeltSpec(sample)
+        val playerSpec = AnimatedArtworkEdgeSampler.buildNowPlayingMeltSpec(sample)
+        val albumHct = HctColorMath.argbToHct(albumSpec.stableBackdropColor.toArgb())
+        val playerHct = HctColorMath.argbToHct(playerSpec.bottomAnchorColor.toArgb())
+
+        assertTrue(
+            "Album pastel chroma (${albumHct.chroma}) must be boosted above raw source (${edgeHct.chroma})",
+            albumHct.chroma > edgeHct.chroma + 3.0,
+        )
+        assertTrue(
+            "NowPlaying pastel chroma (${playerHct.chroma}) must be boosted above raw source (${edgeHct.chroma})",
+            playerHct.chroma > edgeHct.chroma + 3.0,
+        )
+        assertTrue("Boosted chroma must stay within MAX_ADAPTIVE_CHROMA cap", playerHct.chroma <= 48.5)
+        assertTrue(
+            "Pastel hue (${playerHct.hue}) must stay aligned with source (${edgeHct.hue})",
+            HctColorMath.hueDistance(edgeHct.hue, playerHct.hue) <= 5.0,
+        )
+        assertTrue(HctColorMath.contrastRatio(Color.White, albumSpec.stableBackdropColor) >= 4.5)
+        assertTrue(HctColorMath.contrastRatio(Color.White, playerSpec.bottomAnchorColor) >= 4.5)
+        assertTrue(HctColorMath.contrastRatio(Color.White, playerSpec.midBridgeColor) >= 4.5)
+
+        // Mid-tone muted cover (rawTone <= 54.0) should not receive the high-key pastel boost
+        val midMuted = 0xFF5D6D7E.toInt()
+        val midSample = AnimatedArtworkEdgeSampler.sampleEdges(solidPixels(64, 64, midMuted), 64, 64)
+        val midEdgeHct = HctColorMath.argbToHct(midSample.bottomEdgeColor.toArgb())
+        assertTrue("Mid muted raw tone (${midEdgeHct.tone}) expected <= 54.0", midEdgeHct.tone <= 54.0)
+        val midAlbumHct = HctColorMath.argbToHct(
+            AnimatedArtworkEdgeSampler.buildAlbumDetailMeltSpec(midSample).stableBackdropColor.toArgb(),
+        )
+        assertTrue(
+            "Mid-tone cover chroma (${midAlbumHct.chroma}) should not exceed raw source (${midEdgeHct.chroma}) significantly",
+            midAlbumHct.chroma <= midEdgeHct.chroma + 1.0,
+        )
     }
 
     @Test

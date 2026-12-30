@@ -6,18 +6,59 @@ import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTallCa
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import com.amplayer.navidrome.core.jelly.JellyZoomFrame
 
-internal const val DYNAMIC_CLOSE_TALL_OUT_START_OPEN_PROGRESS: Float = 0.26f
-internal const val DYNAMIC_CLOSE_TALL_OUT_END_OPEN_PROGRESS: Float = 0.14f
-internal const val DYNAMIC_CLOSE_COVER_IN_START_OPEN_PROGRESS: Float = 0.22f
-internal const val DYNAMIC_CLOSE_COVER_IN_END_OPEN_PROGRESS: Float = 0.12f
+internal const val DYNAMIC_CLOSE_TALL_OUT_START_OPEN_PROGRESS: Float = 0.76f
+internal const val DYNAMIC_CLOSE_TALL_OUT_END_OPEN_PROGRESS: Float = 0.46f
 internal const val DYNAMIC_CLOSE_DETAIL_FADE_START_OPEN_PROGRESS: Float = 0.94f
 internal const val DYNAMIC_CLOSE_DETAIL_FADE_END_OPEN_PROGRESS: Float = 0.72f
 internal const val CLOSING_VIEWPORT_TOP_LOCK_END_PROGRESS: Float = 0.40f
 internal const val CLOSING_VIEWPORT_TOP_RAMP_START_PROGRESS: Float = 0.60f
 
 /**
- * Tightened C0 tall-card exit alpha during dynamic `CLOSING` (`0.26 -> 0.14`) so the overlap
- * with C2 (`0.22 -> 0.12`) stays within 2–3 frames without any transparency dip.
+ * True while `AlbumZoomTransitionHost` is in dynamic-artwork `CLOSING` mode (valid dynamic blend
+ * above `VISIBLE_THRESHOLD` with a captured dynamic frame bitmap).
+ */
+internal fun isAlbumZoomDynamicClosingActive(
+    isClosing: Boolean,
+    dynamicBlend: Float,
+    hasDynamicFrame: Boolean,
+): Boolean = isClosing &&
+    hasDynamicFrame &&
+    dynamicBlend.isFinite() &&
+    dynamicBlend > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD
+
+/**
+ * Keeps parked Layer B (`AlbumDetailScreen` at `zIndex = -1f`) mounted throughout dynamic `CLOSING`
+ * until landing `clearState()` so `TextureView` destruction and `releaseOwner(ALBUM)` never cause a
+ * mid-flight 1-frame stall at `p = 0.24f` (the `ALBUM` decoder is already paused on `isExiting`).
+ */
+internal fun shouldKeepAlbumZoomDetailMounted(
+    isClosing: Boolean,
+    isClosingDetailFadeActive: Boolean,
+    dynamicBlend: Float,
+    hasDynamicFrame: Boolean,
+): Boolean = !isClosing ||
+    isClosingDetailFadeActive ||
+    isAlbumZoomDynamicClosingActive(isClosing, dynamicBlend, hasDynamicFrame)
+
+/**
+ * Resolves Layer C's C2 static-cover rect during dynamic `CLOSING`: fills and shares
+ * [JellyZoomFrame.containerRect] (`ContentScale.Crop`) inside the same parent
+ * `AnalyticZoomCardShape` clip as C0, eliminating the 1:1 `topAnchored` H/W cliff, bottom-edge
+ * upward rebound, and double-rounded-corner edge artifact.
+ */
+internal fun resolveAlbumZoomDynamicClosingCoverRect(
+    frame: JellyZoomFrame,
+    dynamicBlend: Float,
+    isClosing: Boolean = true,
+): Rect {
+    val blend = if (dynamicBlend.isFinite()) dynamicBlend.coerceIn(0f, 1f) else 0f
+    if (!isClosing || blend <= AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD) return frame.artworkRect
+    return frame.containerRect
+}
+
+/**
+ * One-way C0 tall-card fade-out during dynamic `CLOSING` (`0.76 -> 0.46`) above the 100% opaque
+ * C2 static-cover backing so combined opacity stays identically `1.0f` across the entire flight.
  */
 internal fun computeAlbumZoomDynamicTallCardAlpha(
     openProgress: Float,
@@ -40,13 +81,14 @@ internal fun computeAlbumZoomDynamicTallCardAlpha(
     val p = if (openProgress.isFinite()) openProgress.coerceIn(0f, 1f) else 0f
     val t = ((p - DYNAMIC_CLOSE_TALL_OUT_END_OPEN_PROGRESS) /
         (DYNAMIC_CLOSE_TALL_OUT_START_OPEN_PROGRESS - DYNAMIC_CLOSE_TALL_OUT_END_OPEN_PROGRESS)).coerceIn(0f, 1f)
-    val tallAlpha = 1f - (1f - t) * (1f - t)
+    val tallAlpha = AnimatedArtworkTransitionMath.smoothstep(t)
     return (AnimatedArtworkTransitionMath.smoothstep(blend) * tallAlpha).coerceIn(0f, 1f)
 }
 
 /**
- * Tightened C2 1:1 shared-cover take-over alpha during dynamic `CLOSING` (`0.22 -> 0.12`) so
- * the handoff from C0 (`0.26 -> 0.14`) finishes within 2–3 frames with zero triple-layer ghosting.
+ * One-way opaque C2 static-cover backing during dynamic `CLOSING`: returns `1f` directly beneath
+ * the fading C0 tall card so `1 - (1 - tallAlpha) * (1 - sharedCoverAlpha) == 1.0f` everywhere
+ * (eliminating V-shaped luminance dips and background text bleed-through).
  */
 internal fun computeAlbumZoomDynamicSharedCoverAlpha(
     openProgress: Float,
@@ -64,13 +106,7 @@ internal fun computeAlbumZoomDynamicSharedCoverAlpha(
             isClosing = false,
         )
     }
-    val blend = if (dynamicBlend.isFinite()) dynamicBlend.coerceIn(0f, 1f) else 0f
-    if (blend <= AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD) return 1f
-    val p = if (openProgress.isFinite()) openProgress.coerceIn(0f, 1f) else 0f
-    val u = ((DYNAMIC_CLOSE_COVER_IN_START_OPEN_PROGRESS - p) /
-        (DYNAMIC_CLOSE_COVER_IN_START_OPEN_PROGRESS - DYNAMIC_CLOSE_COVER_IN_END_OPEN_PROGRESS)).coerceIn(0f, 1f)
-    val squareAlpha = 1f - (1f - u) * (1f - u)
-    return (1f - AnimatedArtworkTransitionMath.smoothstep(blend) * (1f - squareAlpha)).coerceIn(0f, 1f)
+    return 1f
 }
 
 /**

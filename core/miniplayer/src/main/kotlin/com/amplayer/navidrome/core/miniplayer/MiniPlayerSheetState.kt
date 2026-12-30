@@ -348,11 +348,13 @@ class MiniPlayerSheetState(
 }
 
 /**
- * Stiffness multiplier for programmatic tap-to-open (`expand()`). Keeping `1.0f` preserves the
- * unified ~360–400ms iOS smooth damped expand cadence across static and dynamic tracks without
- * altering interactive drag-release physics.
+ * Speed multiplier for programmatic tap-to-open (`expand()`). Harmonic oscillator scaling
+ * (`k' = k * 1.30^2 = 1.69 * k`) with identical `dampingRatio` restores the crisp ~325ms iOS
+ * main expand cadence without altering interactive drag-release physics.
  */
-internal const val PROGRAMMATIC_EXPAND_STIFFNESS_MULTIPLIER: Float = 1.0f
+internal const val PROGRAMMATIC_EXPAND_SPEED_MULTIPLIER: Float = 1.30f
+internal const val PROGRAMMATIC_EXPAND_STIFFNESS_MULTIPLIER: Float =
+    PROGRAMMATIC_EXPAND_SPEED_MULTIPLIER * PROGRAMMATIC_EXPAND_SPEED_MULTIPLIER
 
 /**
  * Speed multiplier for programmatic back/button close (`collapse()`). Harmonic oscillator scaling
@@ -364,8 +366,7 @@ internal const val PROGRAMMATIC_COLLAPSE_STIFFNESS_MULTIPLIER: Float =
     PROGRAMMATIC_COLLAPSE_SPEED_MULTIPLIER * PROGRAMMATIC_COLLAPSE_SPEED_MULTIPLIER
 
 /**
- * Computes the programmatic expand spring profile (`1.0x` stiffness, same damping) for the
- * unified ~360–400ms iOS smooth damped expand cadence.
+ * Computes the `1.30x` faster programmatic expand spring profile (`k' = 1.69 * k`, same damping).
  */
 internal fun resolveProgrammaticSheetExpandProfile(initialVelocity: Float): AmJellySpringProfile {
     val base = resolveAdaptiveSheetExpandProfile(initialVelocity)

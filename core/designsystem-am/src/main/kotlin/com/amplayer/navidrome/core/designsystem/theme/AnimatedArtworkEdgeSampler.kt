@@ -77,6 +77,10 @@ object AnimatedArtworkEdgeSampler {
     private const val BLACK_BAR_CHANNEL_MAX: Int = 12
     private const val BLACK_BAR_INTERIOR_LUMINANCE_DELTA: Double = 0.04
     private const val ACHROMATIC_CHROMA_MAX: Double = 10.0
+    private const val ACHROMATIC_ANCHOR_TONE_CAP: Double = 30.0
+    private const val PASTEL_HIGH_KEY_TONE_THRESHOLD: Double = 54.0
+    private const val PASTEL_DARKEN_DELTA_THRESHOLD: Double = 15.0
+    private const val PASTEL_CHROMA_BOOST_FACTOR: Double = 1.22
     private const val HORIZONTAL_SPLIT_HUE_MIN_DEG: Double = 24.0
     private const val HORIZONTAL_SPLIT_CHROMA_MIN: Double = 14.0
 
@@ -205,7 +209,7 @@ object AnimatedArtworkEdgeSampler {
      * - `< 10`: gentle anti-crush floor `9.0 + (rawTone / 10.0)`
      * - `10..26`: faithfully preserves deep dark covers without washing upward
      * - `26..54`: monotonic compression into `26..38`
-     * - `> 54`: smooth transition into `38..42` (achromatic capped at `36.0`)
+     * - `> 54`: smooth transition into `38..42` (achromatic capped at `30.0`)
      */
     fun resolveAdaptiveAnchorTone(edgeHct: HctColor, isAchromatic: Boolean): Double {
         val rawTone = edgeHct.tone.coerceIn(0.0, 100.0)
@@ -215,7 +219,7 @@ object AnimatedArtworkEdgeSampler {
             rawTone <= 54.0 -> 26.0 + ((rawTone - 26.0) / 28.0) * 12.0
             else -> 38.0 + ((rawTone - 54.0) / 46.0).coerceIn(0.0, 1.0) * 4.0
         }
-        return if (isAchromatic) mapped.coerceAtMost(36.0) else mapped
+        return if (isAchromatic) mapped.coerceAtMost(ACHROMATIC_ANCHOR_TONE_CAP) else mapped
     }
 
     /**
@@ -330,11 +334,7 @@ object AnimatedArtworkEdgeSampler {
     }
 
     private fun deriveDeepMeltColor(
-        edgeColor: Color,
-        moodColor: Color,
-        isAchromatic: Boolean,
-        targetTone: Double,
-        maxChroma: Double,
+        edgeColor: Color, moodColor: Color, isAchromatic: Boolean, targetTone: Double, maxChroma: Double,
     ): Color {
         val hue: Double
         val chroma: Double
@@ -344,8 +344,9 @@ object AnimatedArtworkEdgeSampler {
             val edgeHct = HctColorMath.argbToHct(edgeColor.toArgb())
             val moodHct = HctColorMath.argbToHct(moodColor.toArgb())
             hue = if (edgeHct.chroma >= ACHROMATIC_CHROMA_MAX) edgeHct.hue else moodHct.hue
-            val sourceChroma = if (edgeHct.chroma >= ACHROMATIC_CHROMA_MAX) edgeHct.chroma else moodHct.chroma * 0.75
-            chroma = sourceChroma.coerceIn(0.0, maxChroma)
+            val baseChroma = (if (edgeHct.chroma >= ACHROMATIC_CHROMA_MAX) edgeHct.chroma else moodHct.chroma * 0.75).coerceIn(0.0, maxChroma)
+            val isDarkenedPastel = edgeHct.tone > PASTEL_HIGH_KEY_TONE_THRESHOLD && (edgeHct.tone - targetTone) > PASTEL_DARKEN_DELTA_THRESHOLD
+            chroma = if (isDarkenedPastel) (baseChroma * PASTEL_CHROMA_BOOST_FACTOR).coerceIn(baseChroma, maxChroma) else baseChroma
         }
         var tone = targetTone
         var color = HctColorMath.hctToColor(hue = hue, chroma = chroma, tone = tone)
@@ -360,18 +361,14 @@ object AnimatedArtworkEdgeSampler {
     private fun isMarginRow(pixels: IntArray, width: Int, y: Int, allowBlackBar: Boolean): Boolean {
         val rowOffset = y * width
         var marginCount = 0
-        for (x in 0 until width) {
-            if (isMarginPixel(pixels[rowOffset + x], allowBlackBar)) marginCount++
-        }
+        for (x in 0 until width) if (isMarginPixel(pixels[rowOffset + x], allowBlackBar)) marginCount++
         return marginCount.toFloat() / width.toFloat() >= MARGIN_PIXEL_RATIO_THRESHOLD
     }
 
     private fun isMarginCol(pixels: IntArray, width: Int, x: Int, top: Int, bottom: Int, allowBlackBar: Boolean): Boolean {
         val count = (bottom - top).coerceAtLeast(1)
         var marginCount = 0
-        for (y in top until bottom) {
-            if (isMarginPixel(pixels[y * width + x], allowBlackBar)) marginCount++
-        }
+        for (y in top until bottom) if (isMarginPixel(pixels[y * width + x], allowBlackBar)) marginCount++
         return marginCount.toFloat() / count.toFloat() >= MARGIN_PIXEL_RATIO_THRESHOLD
     }
 
