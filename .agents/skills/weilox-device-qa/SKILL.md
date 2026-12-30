@@ -30,7 +30,7 @@ description: >-
 
 ## 端到端验收闭环
 
-0. **云端编 Release / 本机只测分工**：在云端 Remote 完成代码改动时，默认在远端 Linux VM 直接编好 **Release APK（`:app:assembleRelease`，不编 Debug 以免造成性能/帧率测试偏差；Release 已内置完整 `content://com.amplayer.navidrome.debug` Automation 能力）**并走完 JVM 门禁；交付给本机 Windows 时，仅需提供 PowerShell 可直接执行的 `adb -s <SERIAL> install -r` 装包与 Automation 驱动命令（无需在 Windows 本地运行 Gradle 编译）。
+0. **GitHub Actions 构建 / 本机只测分工**：原则上不在本地构建 APK，统一推送到 GitHub 由 Actions 构建（不编 Debug，Release 已内置完整 `content://com.amplayer.navidrome.debug` Automation 能力）：**非 `main` 分支**推送自动触发 `branch-qa-apk.yml` 产出与正式版同签名的草稿 QA APK Artifact（不创建 Release/Tag、不改版本号）；**`main` 分支**仅在用户明确验收通过后递增版本号并推送，触发 `android-build.yml` 构建发布 test release。交付给本机 Windows 时，仅需提供 PowerShell 可直接执行的 `gh run download`、`adb -s <SERIAL> install -r` 与 Automation 测试命令。
 1. **构建与静态门禁优先**：末改后先跑交付脚本确认零回归与 `arm64-v8a` Release APK `< 30 MB`：
    ```bash
    JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash scripts/verify-delivery.sh --with-apk

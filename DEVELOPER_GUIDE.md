@@ -98,13 +98,10 @@
 # 1. 模块边界 + 卫生护栏 + 基线防抬高 + 文档完整性 + JVM 单测 + androidTest 编译
 JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew verifyModuleBoundaries verifyJvm :app:verifyHygieneBaselineHistory -PbaselineTargetBranch=main :app:assembleDebugAndroidTest --no-daemon
 
-# 2. 交付一键校验（verifyJvm + lintVitalRelease；--with-apk 编 arm64-v8a 并校验 < 30 MB）
+# 2. 交付一键校验（verifyJvm + lintVitalRelease；--with-apk 校验 arm64-v8a < 30 MB）
 JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash scripts/verify-delivery.sh --with-apk
 
-# 3. 单独构建 Release APK + lintVitalRelease
-JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew :app:assembleRelease :app:lintVitalRelease --no-daemon
-
-# 4. 无头模拟器（必带 -no-window；或 scripts/run-emulator-test.sh）与性能/功耗验收
+# 3. 无头模拟器（必带 -no-window；或 scripts/run-emulator-test.sh）与性能/功耗验收
 "$ANDROID_HOME/emulator/emulator" -avd amplayer_api35 -port 5554 \
   -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
 adb -s emulator-5554 install -r app/build/outputs/apk/release/app-x86_64-release.apk
@@ -113,11 +110,12 @@ adb -s emulator-5554 shell "dumpsys gfxinfo com.amplayer.navidrome reset && slee
 adb -s emulator-5554 shell "PID=\$(pidof com.amplayer.navidrome); top -b -n 2 -d 1 -H -p \$PID | head -n 20; dumpsys meminfo com.amplayer.navidrome | head -n 25"
 adb -s emulator-5554 logcat -d | grep -cE 'FATAL EXCEPTION|Fatal signal|ANR in com\.amplayer\.navidrome|SQLiteConnectionPool'
 
-# 5. 发布与晋升（Releases 3 槽位：stable -> plugin-navidrome -> test）：
-gh workflow run android-build.yml --ref main -f mode=promote_stable -f promote_tag=v<version> -f release_notes="<更新汇总>"
+# 4. GitHub Actions 构建与发布（默认不在本地编 APK：非 main 推分支由 branch-qa-apk.yml 产同签名草稿 Artifact、不改版本号；main 验收后改版本号由 android-build.yml 产 test release；3 槽位：stable/plugin-navidrome/test）
+gh run download <run-id> -n weilox-qa-<sha>-arm64-v8a-signed -D .\qa-apk
+gh workflow run android-build.yml --ref main -f mode=promote_stable -f promote_tag=v<version> -f release_notes="<更新>"
 gh workflow run android-build.yml --ref main -f mode=publish_plugin
 
-# 6. 插件离线 QuickJS 校验、契约测试与版本化打包（demo-plugin-pkg 与参考插件 plugins/navidrome）
+# 5. 插件离线 QuickJS 校验、契约测试与版本化打包（demo-plugin-pkg 与参考插件 plugins/navidrome）
 JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew :core:plugin-runtime:verifyPluginScript :core:plugin-runtime:testPluginContract -PpluginFile=plugins/navidrome --no-daemon
 JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=plugins/navidrome -PoutputZip=/tmp/weilox-navidrome-v1.0.0.wlxplugin --no-daemon
 ```
