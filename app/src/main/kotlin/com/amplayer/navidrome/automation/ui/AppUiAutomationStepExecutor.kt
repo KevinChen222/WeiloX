@@ -305,7 +305,11 @@ internal class AppUiAutomationStepExecutor(
                 val albumId = params["albumId"]?.trim()?.takeIf { it.isNotEmpty() }
                     ?: resolveAlbumId(bindings, params)
                     ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Album not found for params=$params")
-                if (!AppUiAutomationAlbumZoomOpener.tryOpenAlbumViaZoomCard(registry, scrollExecutor, bindings, params, albumId)) {
+                val usedZoom = AppUiAutomationAlbumZoomOpener.tryOpenAlbumViaZoomCard(
+                    registry, scrollExecutor, bindings, params, albumId,
+                )
+                AppUiAutomationAlbumZoomOpener.recordLastAlbumZoomUsed(albumId, usedZoom)
+                if (!usedZoom) {
                     nav.openAlbumById(serverId, albumId)
                 }
                 ok(bindings)

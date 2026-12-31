@@ -557,11 +557,11 @@ fun NowPlayingFullScreen(
                             modifier = Modifier.fillMaxSize().liquidGlassSource(
                                 backdrop = activeNowPlayingBackdrop, enabled = isInternalBackdropNeeded,
                                 invalidationEpoch = lyricsBackdropInvalidationEpoch, syncStandaloneConsumers = true,
+                                onDrawOverlay = rememberLyricsBackdropRemainderOverlay(detailProgress, isWideLayout, uiController.subView != NowPlayingSubView.CONTROLS),
                                 freezeRecording = {
                                     shouldFreezeLyricsBackdropRecording(
                                         isPortraitLyricsFocusFrozen, allowLyricsBackdropThrottleStatic,
-                                        detailProgress.isRunning, detailProgress.value,
-                                        System.nanoTime() - lyricsBackdropEpochTracker.epochNanos,
+                                        detailProgress.isRunning, detailProgress.value, System.nanoTime() - lyricsBackdropEpochTracker.epochNanos,
                                         hasRecordedBackdrop = activeNowPlayingBackdrop.backdropEpoch() > 0L,
                                     )
                                 },

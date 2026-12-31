@@ -13,6 +13,7 @@ import com.amplayer.navidrome.core.automation.navigation.UiTargetParamSpec
 import com.amplayer.navidrome.core.automation.registry.TargetRegistry
 import com.amplayer.navidrome.core.automation.spi.UiActionExecutionOutcome
 import com.amplayer.navidrome.core.playback.PlaybackController
+import com.amplayer.navidrome.ui.settings.SettingsAutomationContributor
 import java.util.Locale
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.delay
@@ -29,6 +30,7 @@ internal class AppUiAutomationActionExecutor(
     private val uiDispatcher: CoroutineContext = AndroidUiDispatcher.Main,
     private val serverSwitchBackingProvider: (() -> ServerSwitchBackingState?)? = null,
     private val serverSwitchScrollToItem: (suspend (LazyListState, Int) -> Unit)? = null,
+    private val touchInjector: AppAutomationTouchInjector? = null,
 ) {
     suspend fun executeAction(
         targetId: String,
@@ -48,6 +50,18 @@ internal class AppUiAutomationActionExecutor(
         val density = bindings?.densityProvider() ?: 1f
         val viewportHeight = bindings?.viewportHeightPxProvider() ?: 0f
 
+        if (normalizedAction == UiNavActions.DRAG) {
+            val injector = touchInjector
+                ?: return@withContext fail(UiNavErrorCodes.BRIDGE_UNAVAILABLE, "Synthetic touch injector is not bound")
+            return@withContext injector.executeDrag(normalizedId, params)
+        }
+        if (normalizedId == AppAutomationTouchInjector.TARGET_UI_VIEWPORT && normalizedAction == ACTION_READ) {
+            if (bindings == null) return@withContext fail(UiNavErrorCodes.BRIDGE_UNAVAILABLE, "UI shell is not attached")
+            return@withContext UiActionExecutionOutcome(
+                ok = true, actionExecuted = true, executionMode = UiExecutionMode.SEMANTIC_CALLBACK,
+                visible = true, enabled = true, value = resolveHostPage(bindings).currentPage, mutationCommitted = false,
+            )
+        }
         if (normalizedId == "navigation.back" || normalizedAction == UiNavActions.BACK) {
             val res = stepExecutor.executeStep(UiNavStepSpec(1, UiNavigationPlanner.STEP_NAVIGATE_BACK, "", ""))
             return@withContext UiActionExecutionOutcome(
@@ -71,28 +85,48 @@ internal class AppUiAutomationActionExecutor(
                 bindings, playbackController, registry, normalizedId, params,
             )
         }
+        if (normalizedId == SettingsAutomationContributor.TARGET_THEME_MODE && normalizedAction == ACTION_READ && bindings != null) {
+            val registered = registry.findTargetsById(normalizedId).firstOrNull()
+            val rect = registered?.boundsPx
+            val vis = rect != null && !rect.isEmpty && (viewportHeight <= 0f || (rect.bottom > 0f && rect.top < viewportHeight))
+            return@withContext UiActionExecutionOutcome(
+                ok = true, actionExecuted = true, executionMode = UiExecutionMode.SEMANTIC_CALLBACK,
+                visible = vis, enabled = true, value = bindings.uiSettingsViewModel.themeMode.value.name.lowercase(Locale.ROOT),
+                boundsDp = rect?.toUiRectDp(density), mutationCommitted = false,
+            )
+        }
         if (normalizedAction == UiNavActions.SET_OPTION) {
             var optionMatches = filterRegisteredTargets(registry.findTargetsById(normalizedId), params)
-            val optionPrep = AppUiAutomationDetailAndServerSupport.prepareTargetForAction(
-                registry = registry,
-                scrollExecutor = scrollExecutor,
-                bindings = bindings,
-                normalizedId = normalizedId,
-                normalizedAction = normalizedAction,
-                params = params,
-                currentMatches = optionMatches,
-                viewportHeight = viewportHeight,
-            )
-            if (optionPrep is AutoScrollActionPrep.ShortCircuit) return@withContext optionPrep.outcome
-            val effectiveOptionParams = (optionPrep as? AutoScrollActionPrep.Proceed)?.resolvedParams ?: params
+            val skipThemeAutoScroll = normalizedId == SettingsAutomationContributor.TARGET_THEME_MODE &&
+                (bindings == null || resolveHostPage(bindings).currentPage != "settings.appearance")
+            val effectiveOptionParams = if (skipThemeAutoScroll) {
+                params
+            } else {
+                val optionPrep = AppUiAutomationDetailAndServerSupport.prepareTargetForAction(
+                    registry = registry,
+                    scrollExecutor = scrollExecutor,
+                    bindings = bindings,
+                    normalizedId = normalizedId,
+                    normalizedAction = normalizedAction,
+                    params = params,
+                    currentMatches = optionMatches,
+                    viewportHeight = viewportHeight,
+                )
+                if (optionPrep is AutoScrollActionPrep.ShortCircuit) return@withContext optionPrep.outcome
+                (optionPrep as? AutoScrollActionPrep.Proceed)?.resolvedParams ?: params
+            }
             optionMatches = filterRegisteredTargets(registry.findTargetsById(normalizedId), effectiveOptionParams)
             val registered = optionMatches.firstOrNull()
             val rect = registered?.boundsPx
             val vis = rect != null && !rect.isEmpty &&
                 (viewportHeight <= 0f || (rect.bottom > 0f && rect.top < viewportHeight))
-            return@withContext AppUiAutomationActionHandlers.handleSetOptionAction(
+            val outcome = AppUiAutomationActionHandlers.handleSetOptionAction(
                 bindings, registry, registered, normalizedId, effectiveOptionParams, vis, rect?.toUiRectDp(density),
             )
+            if (normalizedId == SettingsAutomationContributor.TARGET_THEME_MODE && outcome.mutationCommitted) {
+                registry.bumpRevision()
+            }
+            return@withContext outcome
         }
 
         var matches = filterRegisteredTargets(registry.findTargetsById(normalizedId), params)

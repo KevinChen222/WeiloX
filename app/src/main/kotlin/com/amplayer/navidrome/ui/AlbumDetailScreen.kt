@@ -29,6 +29,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -101,10 +102,12 @@ import com.amplayer.navidrome.ui.navigation.ALBUM_PALETTE_GATE_TIMEOUT_MS
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomHeroPreview
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomSuppressDynamicStageBacking
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumPagePullToDismiss
 import com.amplayer.navidrome.ui.navigation.computeAlbumHeroShadowStrength
 import com.amplayer.navidrome.ui.navigation.isAlbumListSettledAtTop
+import com.amplayer.navidrome.ui.navigation.resolveAlbumDetailBackdropFreezeState
 import com.amplayer.navidrome.ui.navigation.shouldHoldColdAlbumBackdropGate
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
@@ -197,15 +200,8 @@ fun AlbumDetailScreen(
     val toastController = LocalWeiloToastController.current
     val listState = rememberLazyListState()
     var albumRootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    BindDockScrollMinimization(
-        listState = listState,
-        onScrollMinimizedChanged = onScrollMinimizedChanged,
-        allowUpwardExpand = false,
-    )
-    val collapseState = rememberLargeTitleCollapseState(
-        listState = listState,
-        collapseStartDp = 240.dp, collapseEndDp = 315.dp, pinThresholdDp = 285.dp,
-    )
+    BindDockScrollMinimization(listState = listState, onScrollMinimizedChanged = onScrollMinimizedChanged, allowUpwardExpand = false)
+    val collapseState = rememberLargeTitleCollapseState(listState, collapseStartDp = 240.dp, collapseEndDp = 315.dp, pinThresholdDp = 285.dp)
     RegisterAutomationScrollContainer("library.album.detail", aliasId = "album.detail", listState = listState, collapseState = collapseState, collapseStartDp = 240f, pinThresholdDp = 285f, collapseEndDp = 315f)
     // Single shared LiquidBackdrop on Layer A, kept live across nav transitions so glass controls
     // stay continuously transparent with zero white/opaque fallback flash, while recording ONLY the
@@ -473,21 +469,23 @@ fun AlbumDetailScreen(
             // scrolling artwork and tracks transparently. Record once and freeze during zoom/nav
             // flight (unless a cold palette crossfade is active) so controls never snap on settle
             // or drag-dismiss while maintaining zero per-frame recording cost during 120Hz flight.
+            val suppressDynamicStageBackingProvider = LocalAlbumZoomSuppressDynamicStageBacking.current
             val shouldFreezeBackdrop = (isZoomTransitioning || isNavTransitioning) && !isBackdropCrossfading
+            val dynamicBackdropWasSuppressed = remember(albumGateScopeKey) { booleanArrayOf(false) }
+            val backingVisibilityModifier = if (suppressDynamicStageBackingProvider != null) {
+                Modifier.fillMaxSize().graphicsLayer { alpha = if (suppressDynamicStageBackingProvider()) 0f else 1f }
+            } else Modifier.fillMaxSize()
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .albumPagePullToDismiss(
-                        controller = zoomController,
-                        isAtListTop = isListSettledAtTop,
-                        isBlocked = isPagePullDismissBlocked,
-                        viewportWidthPx = { viewportWidthPx },
-                        viewportHeightPx = { viewportHeightPx },
-                    )
+                modifier = Modifier.fillMaxSize()
+                    .albumPagePullToDismiss(zoomController, isListSettledAtTop, isPagePullDismissBlocked, { viewportWidthPx }, { viewportHeightPx })
                     .liquidGlassSource(
-                        backdrop = activeGlassBackdrop,
-                        enabled = true,
-                        freezeRecording = { shouldFreezeBackdrop },
+                        backdrop = activeGlassBackdrop, enabled = true,
+                        freezeRecording = {
+                            val suppressed = suppressDynamicStageBackingProvider?.invoke() == true
+                            resolveAlbumDetailBackdropFreezeState(
+                                shouldFreezeBackdrop, suppressed, suppressed && zoomController?.phase == JellyZoomPhase.OPENING, dynamicBackdropWasSuppressed,
+                            )
+                        },
                         maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
                     ),
             ) {
@@ -497,7 +495,7 @@ fun AlbumDetailScreen(
                         isBackdropCrossfading = false
                         if (zoomController?.phase != JellyZoomPhase.CLOSING) dockBackdropSignal?.requestSettledSample()
                     },
-                    isDarkTheme = isDarkTheme, isOledMode = colors.isOled, modifier = Modifier.fillMaxSize(),
+                    isDarkTheme = isDarkTheme, isOledMode = colors.isOled, modifier = backingVisibilityModifier,
                 ) {}
                 val artworkScrollOffsetProvider = rememberAlbumDetailScrollOffsetProvider(
                     listState = listState, albumKey = albumEntityKey, fallbackHeroHeightPx = viewportHeightPx * 0.65f,
@@ -505,9 +503,8 @@ fun AlbumDetailScreen(
                 AlbumDetailAnimatedArtworkBackdropLayer(
                     runtime = animatedArtworkRuntime, pageState = animatedArtworkState,
                     viewportWidth = this@BoxWithConstraints.maxWidth, viewportHeight = this@BoxWithConstraints.maxHeight,
-                    scrollOffsetPxProvider = artworkScrollOffsetProvider,
-                    zoomController = zoomController,
-                    modifier = Modifier.fillMaxSize(),
+                    scrollOffsetPxProvider = artworkScrollOffsetProvider, zoomController = zoomController,
+                    modifier = backingVisibilityModifier,
                 )
 
                 // Layer B: Scrolling Hero + Action Bar + Track List

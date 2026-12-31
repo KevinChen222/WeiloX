@@ -23,13 +23,9 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalView
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkMeltGradientCanvas
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import com.amplayer.navidrome.core.designsystem.components.NowPlayingBaseMeltCanvas
@@ -174,9 +170,9 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
     val frameHolder = binding.frameHolder
     if (runtime == null || !pageState.transition.hasAsset) return
     val requestKey = pageState.transition.requestKey
-    val rootView = LocalView.current
+    val stageHandle = remember { FeatheredArtworkStageHandle() }
+    val hasCommittedLiveFrame = stageHandle.hasCommittedLiveFrame
     val reduceMotion = mochiReduceMotion()
-    var layerWindowBounds by remember { mutableStateOf<Rect?>(null) }
 
     // Inherit edge/margin/aspect metadata from an active AlbumDetail slot without stealing its
     // mid-playback frame whenever a WarmCache frame-0 poster is already available.
@@ -211,10 +207,10 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
     var warmRecordedForKey by remember(requestKey) { mutableStateOf(false) }
 
     fun capturePausedMorphFrameNow(): ImageBitmap? =
-        captureTopmostVisibleTextureFrame(rootView, layerWindowBounds, effectiveVideoAspectRatio, maxDim = MORPH_FROZEN_FRAME_MAX_DIM_PX)
+        stageHandle.captureLiveFrameBitmap(MORPH_FROZEN_FRAME_MAX_DIM_PX)
 
     fun captureWarmFirstFrameNow(): ImageBitmap? =
-        captureTopmostVisibleTextureFrame(rootView, layerWindowBounds, effectiveVideoAspectRatio, maxDim = DEFAULT_FROZEN_FRAME_MAX_DIM_PX)
+        stageHandle.captureLiveFrameBitmap(DEFAULT_FROZEN_FRAME_MAX_DIM_PX)
 
     fun isRestingArtworkHiddenForSubView(): Boolean {
         if (isWideLayout) return false
@@ -228,9 +224,9 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
     // starts; only persists verified t ≈ 0ms frames (never overwrites frame 0 with resume frames).
     LaunchedEffect(
         requestKey, isMorphSettled, pageState.isDecoderFirstFrameLive, pageState.isDecoderActivelyDecoding,
-        pageState.playStartMode, pageState.posterCapturedAtFrameZero, pageState.videoAspectRatio != null, layerWindowBounds != null,
+        pageState.playStartMode, pageState.posterCapturedAtFrameZero, pageState.videoAspectRatio != null, hasCommittedLiveFrame,
     ) {
-        if (!shouldRunDeferredNowPlayingWarmCapture(isMorphSettled, pageState.isDecoderFirstFrameLive)) return@LaunchedEffect
+        if (!shouldRunDeferredNowPlayingWarmCapture(isMorphSettled, pageState.isDecoderFirstFrameLive) || !hasCommittedLiveFrame) return@LaunchedEffect
         if (!pageState.gateDecision.shouldDecodeNow || !pageState.isDecoderActivelyDecoding) return@LaunchedEffect
         val isTrueFirstFrame = AnimatedArtworkPlaybackGate.isTrueFirstFrameCaptureEligible(
             playStartMode = pageState.playStartMode,
@@ -247,7 +243,7 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
         )
         if (!needsWarmRecord || album == null || spec == null) return@LaunchedEffect
         withFrameNanos { }
-        if (!pageState.isDecoderFirstFrameLive || isRestingArtworkHiddenForSubView()) return@LaunchedEffect
+        if (!pageState.isDecoderFirstFrameLive || !stageHandle.hasCommittedLiveFrame || isRestingArtworkHiddenForSubView()) return@LaunchedEffect
         val captured = if (isTrueFirstFrame || pageState.firstFramePoster == null) {
             captureWarmFirstFrameNow()
         } else {
@@ -289,7 +285,7 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
     val needsImmediateCapture = AnimatedArtworkPlaybackGate.shouldCaptureCurrentFrameOnFreeze(
         shouldRenderDynamicLayer = shouldRenderDynamicLayer,
         isLayerHiddenOrOffScreen = !enteringSubView && isRestingArtworkHiddenForSubView(),
-        isDecoderLiveOrJustPaused = pageState.isDecoderFirstFrameLive || prevDecoderLive[0],
+        isDecoderLiveOrJustPaused = (pageState.isDecoderFirstFrameLive || prevDecoderLive[0]) && hasCommittedLiveFrame,
         enteringFreezeTransition = enteringFreezeTransition,
         justLostLiveDecoder = justLostLiveDecoder,
         hasFreshPausedFrame = frameHolder.hasFreshPausedFrameFor(requestKey),
@@ -306,7 +302,8 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
     )
     val isLiveVideoReadyForReveal = pageState.gateDecision.shouldDecodeNow &&
         pageState.isDecoderFirstFrameLive &&
-        pageState.isDecoderActivelyDecoding
+        pageState.isDecoderActivelyDecoding &&
+        hasCommittedLiveFrame
 
     SideEffect {
         if (immediateCaptured != null) {
@@ -348,6 +345,7 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
             frameHolder.hasFreshPausedFrameFor(requestKey) -> frameHolder.pausedCurrentFrameFor(requestKey)
             shouldRenderDynamicLayer &&
                 !isRestingArtworkHiddenForSubView() &&
+                stageHandle.hasCommittedLiveFrame &&
                 (pageState.isDecoderFirstFrameLive || prevDecoderLive[0]) -> {
                 if (runtime.videoPool.state.value.owner == AnimatedArtworkOwner.PLAYER &&
                     runtime.videoPool.state.value.isDecoding
@@ -412,8 +410,7 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .clipToBounds()
-            .onGloballyPositioned { coords -> if (coords.isAttached) layerWindowBounds = coords.boundsInWindow() },
+            .clipToBounds(),
     ) {
         val viewportAspect = if (maxHeight.value > 1f) maxWidth.value / maxHeight.value else 0.45f
         val stageFraction = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(effectiveVideoAspectRatio, viewportAspect, isNowPlaying = true)
@@ -470,6 +467,8 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
                     isHidden = isRestingArtworkHiddenForSubView(),
                 )
             },
+            stageHandle = stageHandle,
+            mediaKey = requestKey,
             modifier = stageTransformModifier,
         )
 

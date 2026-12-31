@@ -10,7 +10,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
@@ -18,6 +20,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import java.io.IOException
 import okhttp3.OkHttpClient
 
 /**
@@ -59,7 +62,7 @@ internal object AnimatedArtworkExoFactory {
             .apply { if (!req.mimeType.isNullOrBlank()) setMimeType(req.mimeType) }
             .build()
         val isRemote = AnimatedArtworkCachePolicy.isRemoteUrl(req.mediaUrl)
-        val dataSourceFactory: DataSource.Factory = if (isRemote) {
+        val baseDataSourceFactory: DataSource.Factory = if (isRemote) {
             val httpFactory = OkHttpDataSource.Factory(okHttpClient).apply {
                 if (req.headers.isNotEmpty()) setDefaultRequestProperties(req.headers)
             }
@@ -67,6 +70,7 @@ internal object AnimatedArtworkExoFactory {
         } else {
             DefaultDataSource.Factory(context)
         }
+        val dataSourceFactory = wrapWithTestFaultPolicyIfActive(baseDataSourceFactory)
         val cleanPath = req.mediaUrl.substringBefore('?').substringBefore('#').lowercase()
         return when {
             cleanPath.endsWith(".m3u8") -> HlsMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem)
@@ -74,6 +78,62 @@ internal object AnimatedArtworkExoFactory {
                 cleanPath.endsWith(".m4v") || cleanPath.endsWith(".webm") ->
                 ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem)
             else -> DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItem)
+        }
+    }
+
+    /**
+     * Returns [delegateFactory] untouched on the production fast path (`null` policy -> zero
+     * wrapper allocation); wraps `DataSource.open` only while [AnimatedArtworkTestFaultPolicy] has
+     * an active non-expired video fault configured.
+     */
+    internal fun wrapWithTestFaultPolicyIfActive(
+        delegateFactory: DataSource.Factory,
+    ): DataSource.Factory {
+        if (!AnimatedArtworkTestFaultPolicy.hasActiveVideoFault()) return delegateFactory
+        return FaultInjectingDataSourceFactory(delegateFactory)
+    }
+
+    private class FaultInjectingDataSourceFactory(
+        private val delegateFactory: DataSource.Factory,
+    ) : DataSource.Factory {
+        override fun createDataSource(): DataSource =
+            FaultInjectingDataSource(delegateFactory.createDataSource())
+    }
+
+    private class FaultInjectingDataSource(
+        private val delegate: DataSource,
+    ) : DataSource {
+        override fun addTransferListener(transferListener: TransferListener) {
+            delegate.addTransferListener(transferListener)
+        }
+
+        override fun open(dataSpec: DataSpec): Long {
+            val decision = AnimatedArtworkTestFaultPolicy.consumeVideoOpenDecision()
+            if (decision != null) {
+                if (decision.delayMs > 0L) {
+                    try {
+                        Thread.sleep(decision.delayMs)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw IOException("Animated artwork fault delay interrupted")
+                    }
+                }
+                if (decision.failOpen) {
+                    throw IOException("Simulated animated artwork video load failure (fault_inject)")
+                }
+            }
+            return delegate.open(dataSpec)
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+            delegate.read(buffer, offset, length)
+
+        override fun getUri(): Uri? = delegate.uri
+
+        override fun getResponseHeaders(): Map<String, List<String>> = delegate.responseHeaders
+
+        override fun close() {
+            delegate.close()
         }
     }
 

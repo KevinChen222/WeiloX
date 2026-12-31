@@ -6,6 +6,7 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.network.SharedOkHttpClient
+import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkTestFaultPolicy
 import com.amplayer.navidrome.core.source.AnimatedArtworkSourceKind
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginAnimatedArtworkSpec
@@ -20,6 +21,7 @@ import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -255,6 +257,12 @@ class AnimatedArtworkResolver internal constructor(
         endpoint: String?,
         isWifiConnected: Boolean,
     ): PluginAnimatedArtworkSpec? {
+        // Production fast path: single volatile null read returns 0L with zero allocation.
+        val faultDelayMs = AnimatedArtworkTestFaultPolicy.currentMetadataDelayMs()
+        if (faultDelayMs > 0L) {
+            delay(faultDelayMs)
+        }
+
         // 1. Local album-directory sidecar (SAF content:// or direct file:// — 100% offline).
         val localSpec = withContext(Dispatchers.IO) {
             localSidecarResolver(album, songs)

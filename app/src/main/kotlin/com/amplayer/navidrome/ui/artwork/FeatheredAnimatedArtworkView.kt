@@ -25,13 +25,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -40,6 +44,38 @@ import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkTopBorderDe
 import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkOwner
 import kotlin.math.abs
+
+/** Lightweight direct handle to the mounted [FeatheredAnimatedArtworkView] for zero-traversal live readback. */
+internal class FeatheredArtworkStageHandle {
+    private var hostView: FeatheredAnimatedArtworkView? = null
+    private var committedLiveFrameState by mutableStateOf(false)
+
+    val hasCommittedLiveFrame: Boolean
+        get() = committedLiveFrameState && hostView?.hasCommittedLiveFrame == true
+
+    internal fun attach(view: FeatheredAnimatedArtworkView) {
+        if (hostView !== view) {
+            hostView?.setCommittedFrameListener(null)
+            hostView = view
+        }
+        view.setCommittedFrameListener(::onCommittedLiveFrameChanged)
+        onCommittedLiveFrameChanged(view.hasCommittedLiveFrame)
+    }
+
+    internal fun detach(view: FeatheredAnimatedArtworkView?) {
+        if (view == null || hostView === view) {
+            hostView?.setCommittedFrameListener(null)
+            hostView = null
+            onCommittedLiveFrameChanged(false)
+        }
+    }
+
+    internal fun onCommittedLiveFrameChanged(committed: Boolean) {
+        if (committedLiveFrameState != committed) committedLiveFrameState = committed
+    }
+
+    fun captureLiveFrameBitmap(maxDimPx: Int): ImageBitmap? = hostView?.captureLiveFrameBitmap(maxDimPx)
+}
 
 /**
  * Hardware-composited single feathered stage holding both live `TextureView` and unfeathered
@@ -77,6 +113,8 @@ internal class FeatheredAnimatedArtworkView(
     private var attachCallback: ((Surface) -> Unit)? = null
     private var detachCallback: ((Surface?) -> Unit)? = null
     private var frameUpdatedCallback: (() -> Unit)? = null
+    private var committedFrameListener: ((Boolean) -> Unit)? = null
+    private var mediaKey: String? = null
     private var videoAspectRatio: Float? = null
     private var edgeMargins: VideoEdgeMargins = VideoEdgeMargins()
     private var featherBottomFraction: Float = DEFAULT_FEATHER_BOTTOM_FRACTION
@@ -85,6 +123,10 @@ internal class FeatheredAnimatedArtworkView(
     private var cachedBlurWidth: Int = -1
     private var cachedBlurHeight: Int = -1
     private var cachedBlurFraction: Float = -1f
+
+    @Volatile
+    var hasCommittedLiveFrame: Boolean = false
+        private set
 
     init {
         setWillNotDraw(false)
@@ -95,6 +137,7 @@ internal class FeatheredAnimatedArtworkView(
         addView(stageContentFrame)
         textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                setHasCommittedLiveFrame(false)
                 bindSurfaceTexture(st)
                 applyCenterCropTransform(width, height)
             }
@@ -105,14 +148,26 @@ internal class FeatheredAnimatedArtworkView(
             }
 
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                setHasCommittedLiveFrame(false)
                 releaseBoundSurface()
                 return true
             }
 
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                setHasCommittedLiveFrame(true)
                 frameUpdatedCallback?.invoke()
             }
         }
+    }
+
+    internal fun setCommittedFrameListener(listener: ((Boolean) -> Unit)?) {
+        committedFrameListener = listener
+    }
+
+    private fun setHasCommittedLiveFrame(committed: Boolean) {
+        if (hasCommittedLiveFrame == committed) return
+        hasCommittedLiveFrame = committed
+        committedFrameListener?.invoke(committed)
     }
 
     fun configure(
@@ -122,7 +177,12 @@ internal class FeatheredAnimatedArtworkView(
         onDetachSurface: (Surface?) -> Unit,
         edgeMargins: VideoEdgeMargins = VideoEdgeMargins(),
         onFrameUpdated: (() -> Unit)? = null,
+        mediaKey: String? = null,
     ) {
+        if (this.mediaKey != mediaKey) {
+            this.mediaKey = mediaKey
+            setHasCommittedLiveFrame(false)
+        }
         val ratioChanged = this.videoAspectRatio != videoAspectRatio || this.edgeMargins != edgeMargins
         val clampedFeather = featherBottomFraction.coerceIn(0f, 0.45f)
         val featherChanged = abs(this.featherBottomFraction - clampedFeather) > 0.001f
@@ -145,6 +205,20 @@ internal class FeatheredAnimatedArtworkView(
             invalidate()
         }
         ensureSurfaceAttached()
+    }
+
+    fun captureLiveFrameBitmap(maxDimPx: Int): ImageBitmap? {
+        if (!hasCommittedLiveFrame || !textureView.isAvailable || textureView.width <= 0 || textureView.height <= 0) return null
+        val (targetW, targetH) = computeFrozenFrameCaptureSize(textureView.width, textureView.height, videoAspectRatio, maxDimPx)
+        val raw = try { textureView.getBitmap(targetW, targetH) } catch (_: Throwable) { null } ?: return null
+        val bounded = try { downscaleFrozenBitmapIfNeeded(raw, targetW, targetH) } catch (_: Throwable) {
+            if (!raw.isRecycled) raw.recycle(); return null
+        }
+        val hasOpaque = try {
+            hasNonTransparentFramePixels(bounded.width, bounded.height) { x, y -> (bounded.getPixel(x, y) ushr 24) and 0xFF }
+        } catch (_: Throwable) { false }
+        if (!hasOpaque) { if (!bounded.isRecycled) bounded.recycle(); return null }
+        return try { bounded.asImageBitmap() } catch (_: Throwable) { if (!bounded.isRecycled) bounded.recycle(); null }
     }
 
     fun setFrozenOverlayBitmap(bitmap: Bitmap?) {
@@ -172,6 +246,7 @@ internal class FeatheredAnimatedArtworkView(
     }
 
     fun releaseBoundSurface() {
+        setHasCommittedLiveFrame(false)
         val old = activeSurface
         activeSurface = null
         detachCallback?.invoke(old)
@@ -331,74 +406,67 @@ internal class FeatheredAnimatedArtworkView(
         fun computeCenterCropScale(viewWidth: Int, viewHeight: Int, videoAspectRatio: Float?): Pair<Float, Float> =
             AnimatedArtworkTopBorderDetector.computeTrimmedCenterCropTransform(viewWidth, viewHeight, videoAspectRatio)
                 .let { it.scaleX to it.scaleY }
+
+        private val LIVE_FRAME_SAMPLE_FRACTIONS: FloatArray = floatArrayOf(0.20f, 0.50f, 0.80f)
+        internal const val MIN_LIVE_FRAME_SAMPLE_ALPHA: Int = 8
+
+        /** Multi-point alpha check rejecting empty transparent buffers returned by un-updated `TextureView`s. */
+        internal fun hasNonTransparentFramePixels(width: Int, height: Int, alphaAt: (Int, Int) -> Int): Boolean {
+            if (width <= 0 || height <= 0) return false
+            val maxX = width - 1; val maxY = height - 1
+            for (fy in LIVE_FRAME_SAMPLE_FRACTIONS) {
+                val y = (fy * maxY).toInt().coerceIn(0, maxY)
+                for (fx in LIVE_FRAME_SAMPLE_FRACTIONS) {
+                    if (alphaAt((fx * maxX).toInt().coerceIn(0, maxX), y) >= MIN_LIVE_FRAME_SAMPLE_ALPHA) return true
+                }
+            }
+            return false
+        }
     }
 }
 
 @Composable
 internal fun AnimatedArtworkTextureLayer(
-    runtime: AnimatedArtworkRuntime,
-    owner: AnimatedArtworkOwner,
-    videoAspectRatio: Float?,
-    featherBottomFraction: Float,
-    alphaProvider: () -> Float,
-    modifier: Modifier = Modifier,
-    edgeMargins: VideoEdgeMargins = VideoEdgeMargins(),
-    frozenBitmap: ImageBitmap? = null,
-    liveVisibleProvider: () -> Boolean = { true },
-    frozenOverlayAlphaProvider: () -> Float = { 0f },
+    runtime: AnimatedArtworkRuntime, owner: AnimatedArtworkOwner, videoAspectRatio: Float?,
+    featherBottomFraction: Float, alphaProvider: () -> Float, modifier: Modifier = Modifier,
+    edgeMargins: VideoEdgeMargins = VideoEdgeMargins(), frozenBitmap: ImageBitmap? = null,
+    liveVisibleProvider: () -> Boolean = { true }, frozenOverlayAlphaProvider: () -> Float = { 0f },
+    stageHandle: FeatheredArtworkStageHandle? = null, mediaKey: String? = null,
 ) {
     val hostRef = remember { arrayOfNulls<FeatheredAnimatedArtworkView>(1) }
     val androidFrozenBitmap = remember(frozenBitmap) {
         frozenBitmap?.let { bmp ->
-            runCatching { bmp.asAndroidBitmap() }.getOrNull()
-                ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+            runCatching { bmp.asAndroidBitmap() }.getOrNull()?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
         }
     }
-    DisposableEffect(runtime, owner) {
+    fun bindView(view: FeatheredAnimatedArtworkView) {
+        hostRef[0] = view
+        stageHandle?.attach(view)
+        view.configure(
+            videoAspectRatio = videoAspectRatio, featherBottomFraction = featherBottomFraction,
+            onAttachSurface = { surface -> runtime.videoPool.attachSurface(owner, surface) },
+            onDetachSurface = { surface -> runtime.videoPool.detachSurface(owner, surface) },
+            edgeMargins = edgeMargins, onFrameUpdated = { runtime.videoPool.notifySurfaceTextureUpdated(owner) },
+            mediaKey = mediaKey,
+        )
+        view.setFrozenOverlayBitmap(androidFrozenBitmap)
+    }
+    DisposableEffect(runtime, owner, stageHandle) {
         onDispose {
-            hostRef[0]?.setFrozenOverlayBitmap(null)
-            hostRef[0]?.releaseBoundSurface()
+            val host = hostRef[0]
+            stageHandle?.detach(host)
+            host?.setFrozenOverlayBitmap(null)
+            host?.releaseBoundSurface()
             hostRef[0] = null
         }
     }
     AndroidView(
-        factory = { ctx ->
-            FeatheredAnimatedArtworkView(ctx).also { view ->
-                hostRef[0] = view
-                view.configure(
-                    videoAspectRatio = videoAspectRatio,
-                    featherBottomFraction = featherBottomFraction,
-                    onAttachSurface = { surface -> runtime.videoPool.attachSurface(owner, surface) },
-                    onDetachSurface = { surface -> runtime.videoPool.detachSurface(owner, surface) },
-                    edgeMargins = edgeMargins,
-                    onFrameUpdated = { runtime.videoPool.notifySurfaceTextureUpdated(owner) },
-                )
-                view.setFrozenOverlayBitmap(androidFrozenBitmap)
-            }
+        factory = { ctx -> FeatheredAnimatedArtworkView(ctx).also(::bindView) },
+        update = ::bindView,
+        modifier = modifier.graphicsLayer { alpha = alphaProvider().coerceIn(0f, 1f) }.drawWithContent {
+            hostRef[0]?.setStageVisibility(liveVisible = liveVisibleProvider(), frozenOverlayAlpha = frozenOverlayAlphaProvider())
+            drawContent()
         },
-        update = { view ->
-            hostRef[0] = view
-            view.configure(
-                videoAspectRatio = videoAspectRatio,
-                featherBottomFraction = featherBottomFraction,
-                onAttachSurface = { surface -> runtime.videoPool.attachSurface(owner, surface) },
-                onDetachSurface = { surface -> runtime.videoPool.detachSurface(owner, surface) },
-                edgeMargins = edgeMargins,
-                onFrameUpdated = { runtime.videoPool.notifySurfaceTextureUpdated(owner) },
-            )
-            view.setFrozenOverlayBitmap(androidFrozenBitmap)
-        },
-        modifier = modifier
-            .graphicsLayer {
-                alpha = alphaProvider().coerceIn(0f, 1f)
-            }
-            .drawWithContent {
-                hostRef[0]?.setStageVisibility(
-                    liveVisible = liveVisibleProvider(),
-                    frozenOverlayAlpha = frozenOverlayAlphaProvider(),
-                )
-                drawContent()
-            },
     )
 }
 
@@ -409,31 +477,16 @@ internal fun AnimatedArtworkTextureLayer(
  */
 @Composable
 internal fun AnimatedArtworkTopStatusBarScrim(
-    topLuminance: Float,
-    alphaProvider: () -> Float,
-    modifier: Modifier = Modifier,
-    tintColor: Color = Color(0xFF1F1F1F),
+    topLuminance: Float, alphaProvider: () -> Float, modifier: Modifier = Modifier, tintColor: Color = Color(0xFF1F1F1F),
 ) {
-    val peakAlpha = remember(topLuminance) {
-        AnimatedArtworkEdgeSampler.computeTopStatusBarScrimPeakAlpha(topLuminance)
-    }
+    val peakAlpha = remember(topLuminance) { AnimatedArtworkEdgeSampler.computeTopStatusBarScrimPeakAlpha(topLuminance) }
     if (peakAlpha <= 0.001f) return
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val scrimHeight = statusTop + 52.dp
+    val scrimHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 52.dp
     val stops = remember(peakAlpha, tintColor) {
-        arrayOf(
-            0.00f to tintColor.copy(alpha = peakAlpha),
-            0.35f to tintColor.copy(alpha = peakAlpha * 0.58f),
-            0.72f to tintColor.copy(alpha = peakAlpha * 0.18f),
-            1.00f to Color.Transparent,
-        )
+        arrayOf(0.00f to tintColor.copy(alpha = peakAlpha), 0.35f to tintColor.copy(alpha = peakAlpha * 0.58f),
+            0.72f to tintColor.copy(alpha = peakAlpha * 0.18f), 1.00f to Color.Transparent)
     }
-    Canvas(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(scrimHeight)
-            .graphicsLayer { alpha = alphaProvider().coerceIn(0f, 1f) },
-    ) {
+    Canvas(modifier = modifier.fillMaxWidth().height(scrimHeight).graphicsLayer { alpha = alphaProvider().coerceIn(0f, 1f) }) {
         if (size.width <= 1f || size.height <= 1f) return@Canvas
         drawRect(brush = Brush.verticalGradient(colorStops = stops, startY = 0f, endY = size.height))
     }

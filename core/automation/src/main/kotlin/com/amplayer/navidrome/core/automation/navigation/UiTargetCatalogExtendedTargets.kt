@@ -44,6 +44,18 @@ internal object UiTargetCatalogExtendedTargets {
         UiTargetParamSpec("mode", "enum", false, "Dismiss mode", listOf("scrim", "back", "button")),
     )
 
+    private val DRAG_PARAMS = listOf(
+        UiTargetParamSpec("startXFrac", "float", true, "Normalized drag start X in [0.0, 1.0]", min = 0.0, max = 1.0),
+        UiTargetParamSpec("startYFrac", "float", true, "Normalized drag start Y in [0.0, 1.0]", min = 0.0, max = 1.0),
+        UiTargetParamSpec("endXFrac", "float", true, "Normalized drag end X in [0.0, 1.0]", min = 0.0, max = 1.0),
+        UiTargetParamSpec("endYFrac", "float", true, "Normalized drag end Y in [0.0, 1.0]", min = 0.0, max = 1.0),
+        UiTargetParamSpec("durationMs", "int", false, "Drag sweep duration in ms [30, 3000]", min = 30.0, max = 3000.0),
+        UiTargetParamSpec("holdMs", "int", false, "Optional endpoint hold duration in ms [0, 1500]", min = 0.0, max = 1500.0),
+        UiTargetParamSpec("releaseMode", "enum", false, "Touch release event mode", listOf("up", "cancel")),
+        UiTargetParamSpec("delayBeforeMs", "int", false, "Optional delay before touch down in ms [0, 5000]", min = 0.0, max = 5000.0),
+        UiTargetParamSpec("settle", "bool", false, "Wait for UI settle after gesture completes (default true)"),
+    )
+
     private fun t(
         id: String,
         category: String,
@@ -307,6 +319,10 @@ internal object UiTargetCatalogExtendedTargets {
                 UiTargetParamSpec("title", "string", false, "Displayed source title"),
             ),
             actions = ACT_READ_CLICK, via = listOf("servers.quick_switcher.panel")),
+
+        // Global viewport touch gesture surface
+        t("ui.viewport", "navigation", "Global active window viewport for normalized continuous touch drag gestures",
+            params = DRAG_PARAMS, actions = listOf("read", UiNavActions.DRAG), type = "custom"),
     )
 
     val COVERAGE: List<UiFeatureCoverageEntry> = listOf(
@@ -323,6 +339,7 @@ internal object UiTargetCatalogExtendedTargets {
         cov("nowplaying.lyrics.share.sheet", "player.lyrics.share.sheet", "Lyrics share card modal overlay and controls"),
         cov("nowplaying.subview.header.current", "player.subview.header.current", "Compact sub-view header track card returning to controls"),
         cov("nowplaying.subview.header.more", "player.subview.header.more", "Compact sub-view header more menu trigger"),
+        cov("shell.viewport", "ui.viewport", "Global active viewport for continuous touch drag gestures"),
     )
 
     fun resolveUnreachableReason(

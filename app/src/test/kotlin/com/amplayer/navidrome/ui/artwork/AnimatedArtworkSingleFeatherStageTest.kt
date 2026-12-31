@@ -244,6 +244,183 @@ class AnimatedArtworkSingleFeatherStageTest {
     }
 
     @Test
+    fun `NEW-01 fast-open drag before TextureView commits a live frame forces non-blank poster fallback`() {
+        // Decoder reported firstFrameRendered=true, but TextureView.onSurfaceTextureUpdated has not fired yet.
+        val dragBeforeSurfaceCommit = resolveAlbumDetailFrozenFrameState(
+            displayFrameRole = AnimatedArtworkDisplayFrameRole.PAUSED_CURRENT_FRAME,
+            isClosing = false,
+            isDragging = true,
+            shouldRenderDynamicLayer = true,
+            isDecoderFirstFrameLive = true,
+            shouldDecodeNow = false,
+            hasFreshPausedFrame = false,
+            immediateCaptured = null,
+            closingControllerFrame = null,
+            cachedHandoffFrame = null,
+            pausedCurrentFrame = null,
+            firstFramePoster = "poster@0s",
+            hasCommittedLiveFrame = false,
+            dragCaptureExhausted = false,
+            decoderCurrentPositionMs = 500L,
+        )
+        assertEquals("poster@0s", dragBeforeSurfaceCommit.activeFrozenFrame)
+        assertTrue(dragBeforeSurfaceCommit.shouldShowFrozenFrame)
+
+        // Even while settled (not dragging), never reveal an uncommitted transparent TextureView.
+        val settledBeforeSurfaceCommit = resolveAlbumDetailFrozenFrameState(
+            displayFrameRole = AnimatedArtworkDisplayFrameRole.FIRST_FRAME,
+            isClosing = false,
+            isDragging = false,
+            shouldRenderDynamicLayer = true,
+            isDecoderFirstFrameLive = true,
+            shouldDecodeNow = true,
+            hasFreshPausedFrame = false,
+            immediateCaptured = null,
+            closingControllerFrame = null,
+            cachedHandoffFrame = null,
+            pausedCurrentFrame = null,
+            firstFramePoster = "poster@0s",
+            hasCommittedLiveFrame = false,
+            dragCaptureExhausted = false,
+            decoderCurrentPositionMs = 16L,
+        )
+        assertEquals("poster@0s", settledBeforeSurfaceCommit.activeFrozenFrame)
+        assertTrue(settledBeforeSurfaceCommit.shouldShowFrozenFrame)
+    }
+
+    @Test
+    fun `NEW-01 drag within 120ms of playback start falls back immediately while mid-playback allows bounded 1-frame defer`() {
+        for (posMs in listOf(0L, 60L, DRAG_DEFER_MIN_DECODER_POSITION_MS)) {
+            val earlyDrag = resolveAlbumDetailFrozenFrameState(
+                displayFrameRole = AnimatedArtworkDisplayFrameRole.PAUSED_CURRENT_FRAME,
+                isClosing = false,
+                isDragging = true,
+                shouldRenderDynamicLayer = true,
+                isDecoderFirstFrameLive = true,
+                shouldDecodeNow = false,
+                hasFreshPausedFrame = false,
+                immediateCaptured = null,
+                closingControllerFrame = null,
+                cachedHandoffFrame = null,
+                pausedCurrentFrame = null,
+                firstFramePoster = "poster@0s",
+                hasCommittedLiveFrame = true,
+                dragCaptureExhausted = false,
+                decoderCurrentPositionMs = posMs,
+            )
+            assertEquals("pos=$posMs must immediately show poster fallback", "poster@0s", earlyDrag.activeFrozenFrame)
+            assertTrue("pos=$posMs must force shouldShowFrozenFrame=true", earlyDrag.shouldShowFrozenFrame)
+        }
+
+        // Above 120ms with a real committed live frame, allow Tier 2 (1-frame defer, zero Frame-0 flash).
+        val midDragDefer = resolveAlbumDetailFrozenFrameState(
+            displayFrameRole = AnimatedArtworkDisplayFrameRole.PAUSED_CURRENT_FRAME,
+            isClosing = false,
+            isDragging = true,
+            shouldRenderDynamicLayer = true,
+            isDecoderFirstFrameLive = true,
+            shouldDecodeNow = false,
+            hasFreshPausedFrame = false,
+            immediateCaptured = null,
+            closingControllerFrame = "poster@0s",
+            cachedHandoffFrame = null,
+            pausedCurrentFrame = "stale@2s",
+            firstFramePoster = "poster@0s",
+            hasCommittedLiveFrame = true,
+            dragCaptureExhausted = false,
+            decoderCurrentPositionMs = DRAG_DEFER_MIN_DECODER_POSITION_MS + 1L,
+        )
+        assertNull(midDragDefer.activeFrozenFrame)
+        assertFalse(midDragDefer.shouldShowFrozenFrame)
+    }
+
+    @Test
+    fun `NEW-01 bounded 1-frame capture failure forces Tier 3 fallback priority chain and BUG-05 prefers live capture`() {
+        // Tier 3 fallback priority once 1-frame async drag capture fails (dragCaptureExhausted == true):
+        // pausedCurrentFrame ?: closingControllerFrame ?: cachedHandoffFrame ?: firstFramePoster
+        val fallbackPaused = resolveAlbumDetailFrozenFrameState(
+            displayFrameRole = AnimatedArtworkDisplayFrameRole.PAUSED_CURRENT_FRAME,
+            isClosing = false, isDragging = true, shouldRenderDynamicLayer = true,
+            isDecoderFirstFrameLive = true, shouldDecodeNow = false, hasFreshPausedFrame = false,
+            immediateCaptured = null, closingControllerFrame = "closing", cachedHandoffFrame = "handoff",
+            pausedCurrentFrame = "paused", firstFramePoster = "poster@0s",
+            hasCommittedLiveFrame = true, dragCaptureExhausted = true, decoderCurrentPositionMs = 4_200L,
+        )
+        assertEquals("paused", fallbackPaused.activeFrozenFrame)
+        assertTrue(fallbackPaused.shouldShowFrozenFrame)
+
+        val fallbackClosing = resolveAlbumDetailFrozenFrameState(
+            displayFrameRole = AnimatedArtworkDisplayFrameRole.PAUSED_CURRENT_FRAME,
+            isClosing = false, isDragging = true, shouldRenderDynamicLayer = true,
+            isDecoderFirstFrameLive = true, shouldDecodeNow = false, hasFreshPausedFrame = false,
+            immediateCaptured = null, closingControllerFrame = "closing", cachedHandoffFrame = "handoff",
+            pausedCurrentFrame = null, firstFramePoster = "poster@0s",
+            hasCommittedLiveFrame = true, dragCaptureExhausted = true, decoderCurrentPositionMs = 4_200L,
+        )
+        assertEquals("closing", fallbackClosing.activeFrozenFrame)
+        assertTrue(fallbackClosing.shouldShowFrozenFrame)
+
+        val fallbackHandoff = resolveAlbumDetailFrozenFrameState(
+            displayFrameRole = AnimatedArtworkDisplayFrameRole.PAUSED_CURRENT_FRAME,
+            isClosing = false, isDragging = true, shouldRenderDynamicLayer = true,
+            isDecoderFirstFrameLive = true, shouldDecodeNow = false, hasFreshPausedFrame = false,
+            immediateCaptured = null, closingControllerFrame = null, cachedHandoffFrame = "handoff",
+            pausedCurrentFrame = null, firstFramePoster = "poster@0s",
+            hasCommittedLiveFrame = true, dragCaptureExhausted = true, decoderCurrentPositionMs = 4_200L,
+        )
+        assertEquals("handoff", fallbackHandoff.activeFrozenFrame)
+        assertTrue(fallbackHandoff.shouldShowFrozenFrame)
+
+        val fallbackPoster = resolveAlbumDetailFrozenFrameState(
+            displayFrameRole = AnimatedArtworkDisplayFrameRole.PAUSED_CURRENT_FRAME,
+            isClosing = false, isDragging = true, shouldRenderDynamicLayer = true,
+            isDecoderFirstFrameLive = true, shouldDecodeNow = false, hasFreshPausedFrame = false,
+            immediateCaptured = null, closingControllerFrame = null, cachedHandoffFrame = null,
+            pausedCurrentFrame = null, firstFramePoster = "poster@0s",
+            hasCommittedLiveFrame = true, dragCaptureExhausted = true, decoderCurrentPositionMs = 4_200L,
+        )
+        assertEquals("poster@0s", fallbackPoster.activeFrozenFrame)
+        assertTrue(fallbackPoster.shouldShowFrozenFrame)
+
+        // BUG-05 guard: Tier 1 live capture always beats poster even if dragCaptureExhausted was previously set.
+        val tier1DirectCapture = resolveAlbumDetailFrozenFrameState(
+            displayFrameRole = AnimatedArtworkDisplayFrameRole.PAUSED_CURRENT_FRAME,
+            isClosing = false, isDragging = true, shouldRenderDynamicLayer = true,
+            isDecoderFirstFrameLive = true, shouldDecodeNow = false, hasFreshPausedFrame = false,
+            immediateCaptured = "live@4.2s", closingControllerFrame = "poster@0s", cachedHandoffFrame = "handoff",
+            pausedCurrentFrame = "stale@1s", firstFramePoster = "poster@0s",
+            hasCommittedLiveFrame = true, dragCaptureExhausted = true, decoderCurrentPositionMs = 4_200L,
+        )
+        assertEquals("live@4.2s", tier1DirectCapture.activeFrozenFrame)
+        assertTrue(tier1DirectCapture.shouldShowFrozenFrame)
+    }
+
+    @Test
+    fun `NEW-01 multi-point live frame alpha validation rejects empty transparent buffers and accepts real video frames`() {
+        assertFalse(FeatheredAnimatedArtworkView.hasNonTransparentFramePixels(384, 384) { _, _ -> 0 })
+        assertFalse(
+            FeatheredAnimatedArtworkView.hasNonTransparentFramePixels(384, 384) { _, _ ->
+                FeatheredAnimatedArtworkView.MIN_LIVE_FRAME_SAMPLE_ALPHA - 1
+            },
+        )
+        assertFalse(FeatheredAnimatedArtworkView.hasNonTransparentFramePixels(0, 384) { _, _ -> 255 })
+        assertFalse(FeatheredAnimatedArtworkView.hasNonTransparentFramePixels(384, 0) { _, _ -> 255 })
+        assertTrue(FeatheredAnimatedArtworkView.hasNonTransparentFramePixels(384, 384) { _, _ -> 255 })
+        assertTrue(FeatheredAnimatedArtworkView.hasNonTransparentFramePixels(1, 1) { _, _ -> 255 })
+        // Accepts frames where only center sample is opaque (e.g. letterboxed dark/translucent edge).
+        assertTrue(
+            FeatheredAnimatedArtworkView.hasNonTransparentFramePixels(100, 100) { x, y ->
+                if (x in 45..55 && y in 45..55) 255 else 0
+            },
+        )
+
+        // Detached FeatheredArtworkStageHandle defaults safely to uncommitted & null readback.
+        val handle = FeatheredArtworkStageHandle()
+        assertFalse(handle.hasCommittedLiveFrame)
+        assertNull(handle.captureLiveFrameBitmap(MORPH_FROZEN_FRAME_MAX_DIM_PX))
+    }
+
+    @Test
     fun `BUG-02 resolveAlbumZoomSharedArtworkRect fills full containerRect on dynamic CLOSING while keeping OPENING unchanged`() {
         val containerRect = Rect(left = 100f, top = 120f, right = 900f, bottom = 1420f) // 800 x 1300 tall card
         val artworkRect = Rect(left = 200f, top = 260f, right = 800f, bottom = 860f) // 600 x 600 inner square

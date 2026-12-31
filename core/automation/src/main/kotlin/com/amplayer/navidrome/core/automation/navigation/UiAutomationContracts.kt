@@ -50,6 +50,7 @@ object UiNavActions {
     const val CLICK: String = "click"
     const val LONG_CLICK: String = "long_click"
     const val SCROLL: String = "scroll"
+    const val DRAG: String = "drag"
     const val BACK: String = "back"
     const val INPUT_TEXT: String = "input_text"
     const val SET_SLIDER: String = "set_slider"
@@ -57,7 +58,7 @@ object UiNavActions {
     const val DISMISS: String = "dismiss"
     const val SUBMIT: String = "submit"
 
-    val ALL: Set<String> = setOf(CLICK, LONG_CLICK, SCROLL, BACK, INPUT_TEXT, SET_SLIDER, SET_OPTION, DISMISS, SUBMIT)
+    val ALL: Set<String> = setOf(CLICK, LONG_CLICK, SCROLL, DRAG, BACK, INPUT_TEXT, SET_SLIDER, SET_OPTION, DISMISS, SUBMIT)
 }
 
 /**
@@ -324,6 +325,7 @@ data class UiNavigationResult(
     val menuOwner: String? = null,
     val candidates: List<UiCandidateItem> = emptyList(),
     val boundsDp: UiRectDp? = null,
+    val albumZoomUsed: Boolean? = null,
     val failedStep: Int? = null,
     val errorCode: String? = null,
     val message: String? = null,

@@ -312,4 +312,86 @@ class NowPlayingLyricsBackdropPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun remainderScrimAlphaMaintainsExactSteadyStateDarkeningAcrossDetailProgressRange() {
+        val sampleProgresses = listOf(0f, 0.05f, 0.15f, 0.30f, 0.50f, 0.75f, 0.90f, 0.99f, 0.9949f)
+        for (p in sampleProgresses) {
+            val aRem = computeLyricsBackdropRemainderScrimAlpha(
+                detailProgress = p,
+                isWideLayout = false,
+                isTargetDetailSubView = true,
+            )
+            assertTrue("Expected positive remainder alpha for p=$p, got $aRem", aRem > 0f)
+            assertTrue("Expected remainder alpha <= 0.25f for p=$p, got $aRem", aRem <= 0.250001f)
+            val screenScrim = 0.25f * p
+            val remainingLuminance = (1f - screenScrim) * (1f - aRem)
+            val totalDarkening = 1f - remainingLuminance
+            assertEquals("Remaining luminance invariant failed at p=$p", 0.75f, remainingLuminance, 1e-5f)
+            assertEquals("Total darkening invariant failed at p=$p", 0.25f, totalDarkening, 1e-5f)
+        }
+    }
+
+    @Test
+    fun remainderScrimAlphaReturnsZeroWhenWideOrNonDetailOrSettled() {
+        // Wide layout never applies portrait detail scrim.
+        assertEquals(
+            0f,
+            computeLyricsBackdropRemainderScrimAlpha(
+                detailProgress = 0.30f,
+                isWideLayout = true,
+                isTargetDetailSubView = true,
+            ),
+            0f,
+        )
+        // Non-detail target (Controls) must not apply remainder scrim.
+        assertEquals(
+            0f,
+            computeLyricsBackdropRemainderScrimAlpha(
+                detailProgress = 0.30f,
+                isWideLayout = false,
+                isTargetDetailSubView = false,
+            ),
+            0f,
+        )
+        // Settled threshold (>= 0.995f) returns 0f so single-pass recording takes over cleanly.
+        for (settled in listOf(0.995f, 0.999f, 1f, 1.05f)) {
+            assertEquals(
+                "Expected 0f when settled at p=$settled",
+                0f,
+                computeLyricsBackdropRemainderScrimAlpha(
+                    detailProgress = settled,
+                    isWideLayout = false,
+                    isTargetDetailSubView = true,
+                ),
+                0f,
+            )
+        }
+    }
+
+    @Test
+    fun remainderScrimAlphaHandlesOutOfBoundsAndNonFiniteInputsSafely() {
+        // Negative spring undershoot clamps to p = 0f -> full 0.25f remainder scrim.
+        assertEquals(
+            0.25f,
+            computeLyricsBackdropRemainderScrimAlpha(
+                detailProgress = -0.15f,
+                isWideLayout = false,
+                isTargetDetailSubView = true,
+            ),
+            1e-6f,
+        )
+        // Non-finite values degrade safely to 0f without NaN propagation.
+        for (nonFinite in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {
+            assertEquals(
+                0f,
+                computeLyricsBackdropRemainderScrimAlpha(
+                    detailProgress = nonFinite,
+                    isWideLayout = false,
+                    isTargetDetailSubView = true,
+                ),
+                0f,
+            )
+        }
+    }
 }

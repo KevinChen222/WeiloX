@@ -168,7 +168,8 @@ class MainActivity : ComponentActivity() {
         if (
             ev?.actionMasked == MotionEvent.ACTION_DOWN &&
             ::automationLifecycleGuard.isInitialized &&
-            !automationLifecycleGuard.isFastPathIdle()
+            !automationLifecycleGuard.isFastPathIdle() &&
+            !com.amplayer.navidrome.automation.ui.AppAutomationTouchInjector.isDispatchingSyntheticTouch
         ) {
             automationLifecycleGuard.onUserTouchDown()
         }
