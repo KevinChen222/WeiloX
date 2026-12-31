@@ -140,10 +140,22 @@ internal fun computeDetailPanelContentAlpha(
     return (staticAlpha + (dynamicAlpha - staticAlpha) * blendT).coerceIn(0f, 1f)
 }
 
+internal const val LYRICS_SUBVIEW_BLUR_DEFER_THRESHOLD: Float = 0.88f
+
+/**
+ * Returns `true` while the portrait Controls <-> Detail morph has not yet reached
+ * [LYRICS_SUBVIEW_BLUR_DEFER_THRESHOLD] (or has non-finite progress), deferring RenderEffect
+ * inactive-line blur and offscreen lyric pre-warming for the main opening spring (~150ms)
+ * without waiting for the ~440ms settling tail.
+ */
+internal fun isPortraitSubViewBlurDeferred(detailProgress: Float): Boolean =
+    !detailProgress.isFinite() || detailProgress < LYRICS_SUBVIEW_BLUR_DEFER_THRESHOLD
+
 /**
  * Defers hardware inactive-line blur on [NowPlayingLyricsSlot] while the MiniPlayer -> NowPlaying
- * expand morph (`!isMorphSettled`) or portrait sub-view morph (`isSubViewMorphing`) is in flight,
- * eliminating per-frame RenderEffect blur overhead until settled.
+ * expand morph (`!isMorphSettled`) or portrait sub-view blur deferral window (`isSubViewMorphing`,
+ * driven by [isPortraitSubViewBlurDeferred]) is active, eliminating per-frame RenderEffect blur
+ * overhead during the main opening spring.
  */
 internal fun resolvePortraitMorphLyricsState(
     lyricsState: LyricsUiState,
@@ -157,11 +169,12 @@ internal fun resolvePortraitMorphLyricsState(
 
 /**
  * Gates portrait [NowPlayingLyricsSlot] high-frequency lyric sync / wave / scroll side effects
- * until both the sheet expand morph and portrait sub-view morph settle.
+ * until the sheet expand morph settles. Sub-view morphing no longer gates activation so the
+ * karaoke word clock starts immediately when the lyrics panel mounts without a ~360ms freeze.
  */
 internal fun resolvePortraitLyricsSlotActive(
     isExpanded: Boolean,
     isMorphSettled: Boolean,
     subView: NowPlayingSubView,
     isSubViewMorphing: Boolean = false,
-): Boolean = isExpanded && isMorphSettled && !isSubViewMorphing && subView == NowPlayingSubView.LYRICS
+): Boolean = isExpanded && isMorphSettled && subView == NowPlayingSubView.LYRICS

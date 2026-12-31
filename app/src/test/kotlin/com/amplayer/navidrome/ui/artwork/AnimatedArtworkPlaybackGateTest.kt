@@ -302,4 +302,32 @@ class AnimatedArtworkPlaybackGateTest {
         assertEquals(288 to 384, computeFrozenFrameCaptureSize(1080, 1440, 0.75f, MORPH_FROZEN_FRAME_MAX_DIM_PX))
         assertEquals(384 to 384, computeFrozenFrameCaptureSize(1080, 1440, 1.0f, MORPH_FROZEN_FRAME_MAX_DIM_PX))
     }
+
+    @Test
+    fun `BUG-05 enteringDragging triggers Frame-0 sync capture once and BUG-07 single-stage overlay stays normalized`() {
+        // Entering drag while live video plays (no fresh paused frame yet) -> must capture synchronously on Frame 0.
+        assertTrue(
+            shouldCaptureCurrentFrameOnFreeze(
+                shouldRenderDynamicLayer = true,
+                isLayerHiddenOrOffScreen = false,
+                isDecoderLiveOrJustPaused = true,
+                enteringFreezeTransition = true,
+                hasFreshPausedFrame = false,
+            ),
+        )
+        // Once Frame-0 capture landed (hasFreshPausedFrame == true), entering CLOSING or continuing drag skips redundant readback.
+        assertFalse(
+            shouldCaptureCurrentFrameOnFreeze(
+                shouldRenderDynamicLayer = true,
+                isLayerHiddenOrOffScreen = false,
+                isDecoderLiveOrJustPaused = true,
+                enteringFreezeTransition = true,
+                hasFreshPausedFrame = true,
+            ),
+        )
+        // Single-stage internal frozen overlay uses dynamicArtworkAlpha = 1f so outer graphicsLayer scales whole stage once.
+        assertEquals(1f, AnimatedArtworkPlaybackGate.computeFrozenToLiveOverlayAlpha(true, 0f, 1f, false), 1e-5f)
+        assertEquals(0.4f, AnimatedArtworkPlaybackGate.computeFrozenToLiveOverlayAlpha(false, 0.4f, 1f, false), 1e-5f)
+        assertEquals(0f, AnimatedArtworkPlaybackGate.computeFrozenToLiveOverlayAlpha(true, 1f, 1f, true), 1e-5f)
+    }
 }

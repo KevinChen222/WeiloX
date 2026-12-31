@@ -178,6 +178,7 @@ internal object DiagnosticsSessionSupport {
         mode: DiagnosticsCaptureMode,
         requiresNav: Boolean,
         requestId: String?,
+        requiresAct: Boolean = false,
     ): DiagnosticsPrepareOutcome.Denied? {
         val session = sessionManager.currentSnapshot()
         if (!session.isActive) {
@@ -195,7 +196,7 @@ internal object DiagnosticsSessionSupport {
             DiagnosticsCaptureMode.SHOTS -> required += AdbAutomationScope.SCREENSHOTS
             DiagnosticsCaptureMode.VIDEO -> required += AdbAutomationScope.SCREENRECORD
         }
-        if (requiresNav) required += AdbAutomationScope.UI_READ_NAV
+        if (requiresAct) required += AdbAutomationScope.UI_ACT else if (requiresNav) required += AdbAutomationScope.UI_READ_NAV
         val missing = required - session.grantedScopes
         if (missing.isNotEmpty()) {
             return DiagnosticsPrepareOutcome.Denied(

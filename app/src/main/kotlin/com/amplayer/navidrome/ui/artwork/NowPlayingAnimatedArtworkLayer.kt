@@ -30,7 +30,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalView
-import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkFeatheredFrozenFrame
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkMeltGradientCanvas
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import com.amplayer.navidrome.core.designsystem.components.NowPlayingBaseMeltCanvas
@@ -444,8 +443,13 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
                 scaleY = scale
             }
 
-        // Keep TextureView mounted at alpha = 0f during sub-view flight & scaling so SurfaceTexture
-        // stays warm for instant playback without hardware surface recreation.
+        val frozenFrameToRender = activeFrozenFrame?.takeIf {
+            shouldRenderDynamicLayer && (shouldShowFrozenFrame || isFrozenDissolveVisible)
+        }
+
+        // Single feathered stage: keep TextureView mounted at alpha = 0f while frozen and composite
+        // unfeathered frozen overlay inside stageContentFrame before AGSL blur + single DST_IN
+        // feather so frozen -> live dissolves have zero bottom-band double-alpha flash.
         AnimatedArtworkTextureLayer(
             runtime = runtime,
             owner = AnimatedArtworkOwner.PLAYER,
@@ -453,32 +457,21 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
             featherBottomFraction = AnimatedArtworkEdgeSampler.NOW_PLAYING_FEATHER_BOTTOM_FRACTION,
             edgeMargins = pageState.edgeMargins,
             alphaProvider = {
-                if (shouldShowFrozenFrame || isRestingArtworkHiddenForSubView()) 0f
+                if (isRestingArtworkHiddenForSubView()) 0f
                 else pageState.snapshot.dynamicArtworkAlpha
+            },
+            frozenBitmap = frozenFrameToRender,
+            liveVisibleProvider = { !shouldShowFrozenFrame },
+            frozenOverlayAlphaProvider = {
+                AnimatedArtworkPlaybackGate.computeFrozenToLiveOverlayAlpha(
+                    shouldShowFrozenFrame = shouldShowFrozenFrame,
+                    dissolveProgress = frozenDissolveAnim.value,
+                    dynamicArtworkAlpha = 1f,
+                    isHidden = isRestingArtworkHiddenForSubView(),
+                )
             },
             modifier = stageTransformModifier,
         )
-
-        val frozenFrameToRender = activeFrozenFrame?.takeIf {
-            shouldRenderDynamicLayer && (shouldShowFrozenFrame || isFrozenDissolveVisible)
-        }
-        if (frozenFrameToRender != null) {
-            AnimatedArtworkFeatheredFrozenFrame(
-                bitmap = frozenFrameToRender,
-                featherBottomFraction = AnimatedArtworkEdgeSampler.NOW_PLAYING_FEATHER_BOTTOM_FRACTION,
-                edgeMargins = pageState.edgeMargins,
-                videoAspectRatio = effectiveVideoAspectRatio,
-                alphaProvider = {
-                    AnimatedArtworkPlaybackGate.computeFrozenToLiveOverlayAlpha(
-                        shouldShowFrozenFrame = shouldShowFrozenFrame,
-                        dissolveProgress = frozenDissolveAnim.value,
-                        dynamicArtworkAlpha = pageState.snapshot.dynamicArtworkAlpha,
-                        isHidden = isRestingArtworkHiddenForSubView(),
-                    )
-                },
-                modifier = stageTransformModifier,
-            )
-        }
 
         if (meltSpec != null && shouldRenderDynamicLayer) {
             AnimatedArtworkMeltGradientCanvas(

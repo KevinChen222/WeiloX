@@ -1844,4 +1844,122 @@ class MiniPlayerMorphEngineTest {
             ),
         )
     }
+
+    @Test
+    fun `drag cancel and predictive back cancel preserve geometryDirection COLLAPSING with C0 continuity and clean p=1 settle`() {
+        val manualDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) = Unit
+        }
+        val state = MiniPlayerSheetState(
+            scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + manualDispatcher),
+        )
+
+        fun computeWithState(
+            p: Float,
+            direction: MiniPlayerMorphDirection = state.geometryDirection,
+            isDragging: Boolean = state.isDragging,
+            latched: Boolean = state.expandedHandoffLatched,
+        ) = MiniPlayerMorphEngine.computeFrame(
+            rawProgress = p,
+            direction = direction,
+            miniContainerRect = miniContainer,
+            miniArtworkRect = miniArtwork,
+            fullContainerRect = fullRect,
+            targetArtworkRect = heroArtwork,
+            miniCornerRadiusPx = 68f,
+            screenCornerRadiusPx = 96f,
+            targetArtworkScale = 1f,
+            targetArtworkCornerDp = 12f,
+            densityPxPerDp = density,
+            isDragging = isDragging,
+            expandedHandoffLatched = latched,
+        )
+
+        // Fresh expand uses EXPANDING geometryDirection
+        state.expand()
+        assertFalse(state.lastExpandOriginWasDragCancel)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.morphDirection)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.geometryDirection)
+
+        // 1. Pull-down cancel at p = 0.90: semantic morphDirection flips to EXPANDING while
+        // geometryDirection stays COLLAPSING -> < 0.01px containerRect & artworkRect delta
+        state.beginInteractiveDrag(fromExpanded = true)
+        kotlinx.coroutines.runBlocking { state.snapProgress(0.90f) }
+        assertEquals(MiniPlayerMorphDirection.COLLAPSING, state.geometryDirection)
+        val preRelease90 = computeWithState(0.90f)
+
+        state.settleInteractiveDrag(velocityYPxPerSec = 0f, velocityThresholdPxPerSec = 700f)
+        assertTrue(state.lastExpandOriginWasDragCancel)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.morphDirection)
+        assertEquals(MiniPlayerMorphDirection.COLLAPSING, state.geometryDirection)
+        assertFalse(state.isDragging)
+        val postRelease90 = computeWithState(0.90f)
+
+        assertEquals(preRelease90.containerRect.left, postRelease90.containerRect.left, 0.01f)
+        assertEquals(preRelease90.containerRect.top, postRelease90.containerRect.top, 0.01f)
+        assertEquals(preRelease90.containerRect.right, postRelease90.containerRect.right, 0.01f)
+        assertEquals(preRelease90.containerRect.bottom, postRelease90.containerRect.bottom, 0.01f)
+        assertEquals(preRelease90.artworkRect.left, postRelease90.artworkRect.left, 0.01f)
+        assertEquals(preRelease90.artworkRect.top, postRelease90.artworkRect.top, 0.01f)
+        assertEquals(preRelease90.artworkRect.right, postRelease90.artworkRect.right, 0.01f)
+        assertEquals(preRelease90.artworkRect.bottom, postRelease90.artworkRect.bottom, 0.01f)
+        assertEquals(preRelease90.containerCornerRadiusPx, postRelease90.containerCornerRadiusPx, 0.01f)
+        assertEquals(preRelease90.fullContentAlpha, postRelease90.fullContentAlpha, 1e-5f)
+
+        // Regression guard: flipping to EXPANDING at p = 0.90 would cause a massive single-frame top jump
+        val wrongExpanding90 = computeWithState(0.90f, direction = MiniPlayerMorphDirection.EXPANDING)
+        assertTrue(
+            "Regression guard: EXPANDING vs COLLAPSING top delta at p=0.90 must be > 80px",
+            abs(preRelease90.containerRect.top - wrongExpanding90.containerRect.top) > 80f,
+        )
+
+        // 2. Predictive-back cancel at p = 0.76 via cancelCollapseToExpanded(): < 0.01px delta
+        state.beginInteractiveDrag(fromExpanded = true)
+        kotlinx.coroutines.runBlocking { state.snapProgress(0.76f) }
+        val preCancel76 = computeWithState(0.76f)
+
+        state.cancelCollapseToExpanded()
+        assertTrue(state.lastExpandOriginWasDragCancel)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.morphDirection)
+        assertEquals(MiniPlayerMorphDirection.COLLAPSING, state.geometryDirection)
+        assertFalse(state.isDragging)
+        val postCancel76 = computeWithState(0.76f)
+
+        assertEquals(preCancel76.containerRect.left, postCancel76.containerRect.left, 0.01f)
+        assertEquals(preCancel76.containerRect.top, postCancel76.containerRect.top, 0.01f)
+        assertEquals(preCancel76.containerRect.right, postCancel76.containerRect.right, 0.01f)
+        assertEquals(preCancel76.containerRect.bottom, postCancel76.containerRect.bottom, 0.01f)
+        assertEquals(preCancel76.artworkRect.left, postCancel76.artworkRect.left, 0.01f)
+        assertEquals(preCancel76.artworkRect.top, postCancel76.artworkRect.top, 0.01f)
+        assertEquals(preCancel76.artworkRect.right, postCancel76.artworkRect.right, 0.01f)
+        assertEquals(preCancel76.artworkRect.bottom, postCancel76.artworkRect.bottom, 0.01f)
+
+        // 3. Clean p = 1f settle and latched overshoot settle in COLLAPSING geometryDirection
+        val settledUnlatched = computeWithState(1f, direction = MiniPlayerMorphDirection.COLLAPSING, isDragging = false, latched = false)
+        assertEquals(fullRect.left, settledUnlatched.containerRect.left, 0.01f)
+        assertEquals(fullRect.top, settledUnlatched.containerRect.top, 0.01f)
+        assertEquals(fullRect.right, settledUnlatched.containerRect.right, 0.01f)
+        assertEquals(fullRect.bottom, settledUnlatched.containerRect.bottom, 0.01f)
+        assertEquals(0f, settledUnlatched.containerCornerRadiusPx, 1e-5f)
+        assertEquals(1f, settledUnlatched.fullContentAlpha, 1e-5f)
+        assertEquals(1f, settledUnlatched.fullBackgroundAlpha, 1e-5f)
+        assertFalse(settledUnlatched.clipContainer)
+        assertTrue(settledUnlatched.isHeroArtworkVisible)
+        assertFalse(settledUnlatched.isMorphArtworkVisible)
+
+        for (latchedP in listOf(0.997f, 1.0f, 1.003f)) {
+            val settledLatched = computeWithState(latchedP, direction = MiniPlayerMorphDirection.COLLAPSING, isDragging = false, latched = true)
+            assertEquals("Latched COLLAPSING corner must be 0f at p=$latchedP", 0f, settledLatched.containerCornerRadiusPx, 1e-5f)
+            assertEquals("Latched COLLAPSING fullContentAlpha must be 1f at p=$latchedP", 1f, settledLatched.fullContentAlpha, 1e-5f)
+            assertEquals("Latched COLLAPSING fullBackgroundAlpha must be 1f at p=$latchedP", 1f, settledLatched.fullBackgroundAlpha, 1e-5f)
+            assertFalse(settledLatched.clipContainer)
+            assertTrue(settledLatched.isHeroArtworkVisible)
+            assertFalse(settledLatched.isMorphArtworkVisible)
+        }
+
+        // Fresh expand clears lastExpandOriginWasDragCancel and restores geometryDirection = EXPANDING
+        state.expand()
+        assertFalse(state.lastExpandOriginWasDragCancel)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.geometryDirection)
+    }
 }

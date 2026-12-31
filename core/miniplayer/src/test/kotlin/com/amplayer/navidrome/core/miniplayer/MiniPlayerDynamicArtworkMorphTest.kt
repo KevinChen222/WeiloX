@@ -1146,4 +1146,135 @@ class MiniPlayerDynamicArtworkMorphTest {
             assertEquals(0f, safe, 1e-6f)
         }
     }
+
+    @Test
+    fun `drag cancel and predictive back cancel preserve C0 innerCardRect continuity at p=0_90 and p=0_76 and settle cleanly at p=1`() {
+        val manualDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) = Unit
+        }
+        val state = MiniPlayerSheetState(
+            scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + manualDispatcher),
+        )
+        val regularMiniContainer = Rect(42f, 2040f, 1038f, 2176f)
+        val heroArtwork = Rect(84f, 300f, 996f, 1212f)
+        val miniCornerPx = regularMiniContainer.height * 0.5f
+
+        fun computeDynamicPair(
+            p: Float,
+            direction: MiniPlayerMorphDirection = state.geometryDirection,
+            isDragging: Boolean = state.isDragging,
+            latched: Boolean = state.expandedHandoffLatched,
+        ): Pair<MiniPlayerMorphFrame, MiniPlayerDynamicMorphFrame> {
+            val outer = MiniPlayerMorphEngine.computeFrame(
+                rawProgress = p,
+                direction = direction,
+                miniContainerRect = regularMiniContainer,
+                miniArtworkRect = miniArtwork,
+                fullContainerRect = fullRect,
+                targetArtworkRect = heroArtwork,
+                miniCornerRadiusPx = miniCornerPx,
+                screenCornerRadiusPx = screenCornerPx,
+                targetArtworkScale = 1f,
+                targetArtworkCornerDp = 12f,
+                densityPxPerDp = density,
+                isDragging = isDragging,
+                expandedHandoffLatched = latched,
+            )
+            val dyn = MiniPlayerDynamicMorphMath.computeFrame(
+                rawProgress = p,
+                direction = direction,
+                miniArtworkRect = miniArtwork,
+                fullContainerRect = fullRect,
+                screenCornerRadiusPx = screenCornerPx,
+                densityPxPerDp = density,
+                isDragging = isDragging,
+                expandedHandoffLatched = latched,
+                outerContainerRect = outer.containerRect,
+            )
+            return outer to dyn
+        }
+
+        // 1. Pull-down drag cancel at p = 0.90: innerCardRect and containerRect stay C0-continuous (< 0.01px)
+        state.beginInteractiveDrag(fromExpanded = true)
+        kotlinx.coroutines.runBlocking { state.snapProgress(0.90f) }
+        val (preOuter90, preDyn90) = computeDynamicPair(0.90f)
+
+        state.settleInteractiveDrag(velocityYPxPerSec = 0f, velocityThresholdPxPerSec = 700f)
+        assertTrue(state.lastExpandOriginWasDragCancel)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.morphDirection)
+        assertEquals(MiniPlayerMorphDirection.COLLAPSING, state.geometryDirection)
+        val (postOuter90, postDyn90) = computeDynamicPair(0.90f)
+
+        assertEquals(preOuter90.containerRect.top, postOuter90.containerRect.top, 0.01f)
+        assertEquals(preDyn90.innerCardRect.left, postDyn90.innerCardRect.left, 0.01f)
+        assertEquals(preDyn90.innerCardRect.top, postDyn90.innerCardRect.top, 0.01f)
+        assertEquals(preDyn90.innerCardRect.right, postDyn90.innerCardRect.right, 0.01f)
+        assertEquals(preDyn90.innerCardRect.bottom, postDyn90.innerCardRect.bottom, 0.01f)
+        assertEquals(preDyn90.cardCornerPx, postDyn90.cardCornerPx, 0.01f)
+        assertEquals(preDyn90.contentScale, postDyn90.contentScale, 1e-5f)
+        assertEquals(preDyn90.contentTranslationX, postDyn90.contentTranslationX, 0.01f)
+        assertEquals(preDyn90.contentTranslationY, postDyn90.contentTranslationY, 0.01f)
+        assertEquals(preDyn90.outerVesselAlpha, postDyn90.outerVesselAlpha, 1e-6f)
+        assertEquals(preDyn90.meltTailAlpha, postDyn90.meltTailAlpha, 1e-6f)
+
+        // Regression guard: flipping innerCardRect to EXPANDING at p = 0.90 would teleport > 150px
+        val (_, wrongDyn90) = computeDynamicPair(0.90f, direction = MiniPlayerMorphDirection.EXPANDING)
+        assertTrue(
+            "Regression guard: EXPANDING vs COLLAPSING innerCardRect.top delta at p=0.90 must be > 150px",
+            abs(preDyn90.innerCardRect.top - wrongDyn90.innerCardRect.top) > 150f,
+        )
+
+        // 2. Predictive-back cancel at p = 0.76 via cancelCollapseToExpanded(): < 0.01px delta
+        state.beginInteractiveDrag(fromExpanded = true)
+        kotlinx.coroutines.runBlocking { state.snapProgress(0.76f) }
+        val (preOuter76, preDyn76) = computeDynamicPair(0.76f)
+
+        state.cancelCollapseToExpanded()
+        assertTrue(state.lastExpandOriginWasDragCancel)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.morphDirection)
+        assertEquals(MiniPlayerMorphDirection.COLLAPSING, state.geometryDirection)
+        val (postOuter76, postDyn76) = computeDynamicPair(0.76f)
+
+        assertEquals(preOuter76.containerRect.left, postOuter76.containerRect.left, 0.01f)
+        assertEquals(preOuter76.containerRect.top, postOuter76.containerRect.top, 0.01f)
+        assertEquals(preOuter76.containerRect.right, postOuter76.containerRect.right, 0.01f)
+        assertEquals(preOuter76.containerRect.bottom, postOuter76.containerRect.bottom, 0.01f)
+        assertEquals(preDyn76.innerCardRect.left, postDyn76.innerCardRect.left, 0.01f)
+        assertEquals(preDyn76.innerCardRect.top, postDyn76.innerCardRect.top, 0.01f)
+        assertEquals(preDyn76.innerCardRect.right, postDyn76.innerCardRect.right, 0.01f)
+        assertEquals(preDyn76.innerCardRect.bottom, postDyn76.innerCardRect.bottom, 0.01f)
+        assertEquals(preDyn76.cardCornerPx, postDyn76.cardCornerPx, 0.01f)
+
+        // 3. Vessel backdrop remains mounted during low-progress drag cancel (p = 0.45) matching outerVesselAlpha > 0
+        assertTrue(
+            MiniPlayerDynamicMorphMath.shouldMountVesselBackdrop(
+                progress = 0.45f,
+                direction = state.geometryDirection,
+                isVesselVisibleOwner = true,
+                isDynamicTallCardMode = true,
+                isDragging = false,
+                reduceMotion = false,
+            ),
+        )
+
+        // 4. Clean p = 1f settle in COLLAPSING geometryDirection (unlatched and latched)
+        for (latched in listOf(false, true)) {
+            val (settledOuter, settledDyn) = computeDynamicPair(
+                p = 1f,
+                direction = MiniPlayerMorphDirection.COLLAPSING,
+                isDragging = false,
+                latched = latched,
+            )
+            assertEquals(fullRect.left, settledDyn.innerCardRect.left, 0.01f)
+            assertEquals(fullRect.top, settledDyn.innerCardRect.top, 0.01f)
+            assertEquals(fullRect.right, settledDyn.innerCardRect.right, 0.01f)
+            assertEquals(fullRect.bottom, settledDyn.innerCardRect.bottom, 0.01f)
+            assertEquals(0f, settledDyn.cardCornerPx, 1e-5f)
+            assertEquals(0f, settledDyn.tallCardLayerAlpha, 1e-5f)
+            assertEquals(1f, settledDyn.settledBackdropAlpha, 1e-5f)
+            assertFalse(settledDyn.clipCard)
+            assertEquals(0f, settledOuter.containerCornerRadiusPx, 1e-5f)
+            assertEquals(1f, settledOuter.fullContentAlpha, 1e-5f)
+        }
+    }
 }

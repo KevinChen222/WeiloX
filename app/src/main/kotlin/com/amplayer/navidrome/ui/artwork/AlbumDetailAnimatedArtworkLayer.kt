@@ -86,19 +86,21 @@ internal fun computeColdBloomClipMetrics(
     return ColdBloomClipMetrics(shouldClip = true, bottomPx = lerpFloat(startBottom, safeH, eased), bottomCornerRadiusPx = (28f * dp) * (1f - eased))
 }
 
-/** Resolves Layer C's shared cover rect (static `artworkRect` when `dynamicBlend == 0f`, top-anchored on dynamic morphs). */
+/** Resolves Layer C's shared cover rect (static `artworkRect`, top-anchored on dynamic `OPENING`, full `containerRect` on dynamic `CLOSING`). */
 internal fun resolveAlbumZoomSharedArtworkRect(
     frame: JellyZoomFrame, sourceBoundsInRoot: Rect, dynamicBlend: Float, phase: JellyZoomPhase,
 ): Rect {
     val blend = if (dynamicBlend.isFinite()) dynamicBlend.coerceIn(0f, 1f) else 0f
     if (blend <= AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD || (phase != JellyZoomPhase.OPENING && phase != JellyZoomPhase.CLOSING)) return frame.artworkRect
     val c = frame.containerRect
-    val srcAspect = (sourceBoundsInRoot.height.coerceAtLeast(1f) / sourceBoundsInRoot.width.coerceAtLeast(1f)).coerceIn(0.5f, 1.6f)
-    val topAnchored = Rect(c.left, c.top, c.right, c.top + minOf(c.height, c.width * srcAspect).coerceAtLeast(1f))
+    val targetRect = if (phase == JellyZoomPhase.CLOSING) c else {
+        val srcAspect = (sourceBoundsInRoot.height.coerceAtLeast(1f) / sourceBoundsInRoot.width.coerceAtLeast(1f)).coerceIn(0.5f, 1.6f)
+        Rect(c.left, c.top, c.right, c.top + minOf(c.height, c.width * srcAspect).coerceAtLeast(1f))
+    }
     val t = AnimatedArtworkTransitionMath.smoothstep(blend)
-    return if (t >= 0.999f) topAnchored else Rect(
-        lerpFloat(frame.artworkRect.left, topAnchored.left, t), lerpFloat(frame.artworkRect.top, topAnchored.top, t),
-        lerpFloat(frame.artworkRect.right, topAnchored.right, t), lerpFloat(frame.artworkRect.bottom, topAnchored.bottom, t),
+    return if (t >= 0.999f) targetRect else Rect(
+        lerpFloat(frame.artworkRect.left, targetRect.left, t), lerpFloat(frame.artworkRect.top, targetRect.top, t),
+        lerpFloat(frame.artworkRect.right, targetRect.right, t), lerpFloat(frame.artworkRect.bottom, targetRect.bottom, t),
     )
 }
 
@@ -201,6 +203,28 @@ internal fun resolvePublishedDynamicArtworkBlend(
     }
 }
 
+@Immutable
+internal data class AlbumDetailFrozenFrameResolution<T>(val activeFrozenFrame: T?, val shouldShowFrozenFrame: Boolean)
+
+/** Pure Album Detail frozen-frame selector isolating `pausedCurrentFrame` from `firstFramePoster` during drag. */
+internal fun <T> resolveAlbumDetailFrozenFrameState(
+    displayFrameRole: AnimatedArtworkDisplayFrameRole, isClosing: Boolean, isDragging: Boolean,
+    shouldRenderDynamicLayer: Boolean, isDecoderFirstFrameLive: Boolean, shouldDecodeNow: Boolean,
+    hasFreshPausedFrame: Boolean, immediateCaptured: T?, closingControllerFrame: T?,
+    cachedHandoffFrame: T?, pausedCurrentFrame: T?, firstFramePoster: T?,
+): AlbumDetailFrozenFrameResolution<T> {
+    val freshPaused = immediateCaptured ?: pausedCurrentFrame?.takeIf { hasFreshPausedFrame }
+    val active = when {
+        displayFrameRole == AnimatedArtworkDisplayFrameRole.FIRST_FRAME && !isClosing && !isDragging -> firstFramePoster ?: pausedCurrentFrame
+        isDragging && !isClosing -> freshPaused ?: if (isDecoderFirstFrameLive) null else (pausedCurrentFrame ?: firstFramePoster)
+        else -> immediateCaptured ?: closingControllerFrame?.takeIf { isClosing } ?: cachedHandoffFrame ?: pausedCurrentFrame ?: firstFramePoster
+    }
+    val deferFrozenDuringDrag = isDragging && !hasFreshPausedFrame && immediateCaptured == null && isDecoderFirstFrameLive
+    val showFrozen = !deferFrozenDuringDrag && active != null && shouldRenderDynamicLayer &&
+        (isClosing || isDragging || !isDecoderFirstFrameLive || !shouldDecodeNow)
+    return AlbumDetailFrozenFrameResolution(activeFrozenFrame = active, shouldShowFrozenFrame = showFrozen)
+}
+
 @Composable
 internal fun AlbumDetailAnimatedArtworkBackdropLayer(
     runtime: AnimatedArtworkRuntime?, pageState: AnimatedArtworkPageState, viewportWidth: Dp,
@@ -232,15 +256,16 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
     var layerWindowBounds by remember { mutableStateOf<Rect?>(null) }
     val requestKey = pageState.transition.requestKey
     val nowPlayingExpanded by runtime.nowPlayingExpanded.collectAsStateWithLifecycle()
-    var retainedFrozenFrame by remember(requestKey) { mutableStateOf<ImageBitmap?>(null) }
+    var pausedCurrentFrame by remember(requestKey) { mutableStateOf<ImageBitmap?>(null) }
     var hasFreshPausedFrame by remember(requestKey) { mutableStateOf(false) }
     var warmRecordedForKey by remember(requestKey) { mutableStateOf(false) }
     val prevDecoderLive = remember(requestKey) { booleanArrayOf(false) }
     val prevNowPlayingExpanded = remember(requestKey) { booleanArrayOf(false) }
+    val prevIsDragging = remember(requestKey) { booleanArrayOf(false) }
     val prevIsClosing = remember(requestKey) { booleanArrayOf(false) }
     val liveHandoffToken = remember { Any() }
 
-    DisposableEffect(requestKey) { onDispose { retainedFrozenFrame = null; hasFreshPausedFrame = false } }
+    DisposableEffect(requestKey) { onDispose { pausedCurrentFrame = null; hasFreshPausedFrame = false } }
     DisposableEffect(runtime, liveHandoffToken) { onDispose { runtime.liveHandoff.unregister(liveHandoffToken) } }
 
     fun captureLiveTextureNow(maxDim: Int = DEFAULT_FROZEN_FRAME_MAX_DIM_PX): ImageBitmap? =
@@ -256,7 +281,6 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
         derivedStateOf { isAlbumDetailStageClearedOffScreen(latestScrollOffsetPxProvider(), heroStageHeightPx) }
     }
     val albumKey = requestKey?.removeSuffix(":${AnimatedArtworkOwner.ALBUM.wireKey}")
-
     val isActiveVisualPhase = pageState.transition.phase == AnimatedArtworkTransitionPhase.HANDOFF ||
         pageState.transition.phase == AnimatedArtworkTransitionPhase.PLAYING
     val canRecordTrueFirstFrame = AnimatedArtworkPlaybackGate.isTrueFirstFrameCaptureEligible(
@@ -267,35 +291,34 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
             (!pageState.posterCapturedAtFrameZero && canRecordTrueFirstFrame)
         )
 
-    // Capture a verified Frame-0 poster (540px) off-interaction to populate/self-heal WarmCache.
+    // Capture a verified Frame-0 poster (540px) off-interaction to populate/self-heal WarmCache (never written to pausedCurrentFrame).
     LaunchedEffect(requestKey, pageState.isDecoderFirstFrameLive, isActiveVisualPhase, pageState.spec, needsWarmRecord, canRecordTrueFirstFrame, layerWindowBounds != null) {
-        if (requestKey == null || !pageState.isDecoderFirstFrameLive || !isActiveVisualPhase) return@LaunchedEffect
-        if (retainedFrozenFrame == null || (canRecordTrueFirstFrame && !pageState.posterCapturedAtFrameZero)) withFrameNanos { }
-        val captured = if (canRecordTrueFirstFrame && !pageState.posterCapturedAtFrameZero) {
-            captureLiveTextureNow(DEFAULT_FROZEN_FRAME_MAX_DIM_PX) ?: retainedFrozenFrame
-        } else retainedFrozenFrame ?: captureLiveTextureNow(DEFAULT_FROZEN_FRAME_MAX_DIM_PX)
-        if (captured != null && retainedFrozenFrame == null) retainedFrozenFrame = captured
-        if (needsWarmRecord && captured != null) {
-            val warmCtx = albumWarmContexts[requestKey]?.second; val spec = pageState.spec
-            if (warmCtx != null && spec != null) {
-                val isTrueFirst = AnimatedArtworkPlaybackGate.isTrueFirstFrameCaptureEligible(
-                    pageState.playStartMode, pageState.decoderCurrentPositionMs, pageState.isDecoderFirstFrameLive,
-                )
-                val analysis = runtime.recordWarmArtwork(warmCtx.album, warmCtx.songs, spec, captured, edgeSample = null, isTrueFirstFrame = isTrueFirst)
-                warmRecordedForKey = true; pageState.onVideoArtworkAnalyzed(analysis); pageState.onWarmPosterRecorded(captured, isTrueFirst)
-            }
+        if (requestKey == null || !pageState.isDecoderFirstFrameLive || !isActiveVisualPhase || !needsWarmRecord) return@LaunchedEffect
+        val warmCtx = albumWarmContexts[requestKey]?.second; val spec = pageState.spec
+        if (warmCtx == null || spec == null) return@LaunchedEffect
+        withFrameNanos { }
+        val livePhase = zoomController?.phase
+        if (!pageState.isDecoderFirstFrameLive || stageClearedOffScreen || livePhase == JellyZoomPhase.DRAGGING ||
+            livePhase == JellyZoomPhase.CANCELING || livePhase == JellyZoomPhase.CLOSING
+        ) return@LaunchedEffect
+        val isTrueFirst = AnimatedArtworkPlaybackGate.isTrueFirstFrameCaptureEligible(
+            pageState.playStartMode, pageState.decoderCurrentPositionMs, pageState.isDecoderFirstFrameLive,
+        )
+        val captured = if (isTrueFirst || pageState.firstFramePoster == null) captureLiveTextureNow(DEFAULT_FROZEN_FRAME_MAX_DIM_PX) else pageState.firstFramePoster
+        if (captured != null) {
+            val analysis = runtime.recordWarmArtwork(warmCtx.album, warmCtx.songs, spec, captured, edgeSample = null, isTrueFirstFrame = isTrueFirst)
+            warmRecordedForKey = true; pageState.onVideoArtworkAnalyzed(analysis); pageState.onWarmPosterRecorded(captured, isTrueFirst)
         }
     }
 
-    // Entering DRAGGING: pause immediately (TextureView freezes at 0ms), then pre-capture 384px
-    // on the next frame so releasing into CLOSING executes with 0ms readback overhead.
+    // Fallback async 384px drag capture if Frame-0 synchronous readback returned null.
     LaunchedEffect(requestKey, isDragging) {
         if (!isDragging || requestKey == null) return@LaunchedEffect
         runtime.videoPool.pauseOwner(AnimatedArtworkOwner.ALBUM, AnimatedArtworkVideoPoolPolicy.REASON_TRANSITION_DRAGGING)
         if (stageClearedOffScreen || hasFreshPausedFrame) return@LaunchedEffect
         withFrameNanos { }
         captureLiveTextureNow(MORPH_FROZEN_FRAME_MAX_DIM_PX)?.let { captured ->
-            retainedFrozenFrame = captured; hasFreshPausedFrame = true
+            pausedCurrentFrame = captured; hasFreshPausedFrame = true
             if (albumKey != null) runtime.liveHandoff.cacheCapturedFrame(albumKey, captured)
             if (zoomController != null && !stageClearedOffScreen) zoomController.activeDynamicFrameBitmap = captured
         }
@@ -303,27 +326,28 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
 
     val enteringNowPlayingPreemption = nowPlayingExpanded && !prevNowPlayingExpanded[0]
     val justLostLiveDecoder = prevDecoderLive[0] && !pageState.isDecoderFirstFrameLive
+    val enteringDragging = !prevIsDragging[0] && isDragging
     val enteringClosing = !prevIsClosing[0] && isClosing
-    val cachedHandoffFrame = if (enteringNowPlayingPreemption && retainedFrozenFrame == null && pageState.firstFramePoster == null && albumKey != null) {
+    if (enteringDragging && !hasFreshPausedFrame) runtime.videoPool.pauseOwner(AnimatedArtworkOwner.ALBUM, AnimatedArtworkVideoPoolPolicy.REASON_TRANSITION_DRAGGING)
+    else if (enteringClosing && !hasFreshPausedFrame) runtime.videoPool.pauseOwner(AnimatedArtworkOwner.ALBUM, AnimatedArtworkVideoPoolPolicy.REASON_TRANSITION_SCALING)
+    val cachedHandoffFrame = if (enteringNowPlayingPreemption && pausedCurrentFrame == null && pageState.firstFramePoster == null && albumKey != null) {
         runtime.liveHandoff.peekFor(albumKey = albumKey, captureFrame = false)?.frameBitmap
     } else null
     val needsSyncCapture = shouldCaptureCurrentFrameOnFreeze(
         shouldRenderDynamicLayer = snapshot.shouldRenderDynamicLayer, isLayerHiddenOrOffScreen = stageClearedOffScreen,
         isDecoderLiveOrJustPaused = pageState.isDecoderFirstFrameLive || prevDecoderLive[0],
-        enteringFreezeTransition = enteringClosing || enteringNowPlayingPreemption,
-        justLostLiveDecoder = justLostLiveDecoder && retainedFrozenFrame == null && pageState.firstFramePoster == null && cachedHandoffFrame == null,
+        enteringFreezeTransition = enteringDragging || enteringClosing || enteringNowPlayingPreemption,
+        justLostLiveDecoder = justLostLiveDecoder && pausedCurrentFrame == null && pageState.firstFramePoster == null && cachedHandoffFrame == null,
         hasFreshPausedFrame = hasFreshPausedFrame,
     )
-    if (enteringClosing && !hasFreshPausedFrame) {
-        runtime.videoPool.pauseOwner(AnimatedArtworkOwner.ALBUM, AnimatedArtworkVideoPoolPolicy.REASON_TRANSITION_SCALING)
-    }
     val immediateCaptured = if (needsSyncCapture) captureLiveTextureNow(MORPH_FROZEN_FRAME_MAX_DIM_PX) else null
-    val activeFrozenFrame = if (pageState.displayFrameRole == AnimatedArtworkDisplayFrameRole.FIRST_FRAME && !isClosing && !isDragging) {
-        pageState.firstFramePoster ?: retainedFrozenFrame
-    } else {
-        immediateCaptured ?: zoomController?.activeDynamicFrameBitmap?.takeIf { isClosing }
-            ?: cachedHandoffFrame ?: retainedFrozenFrame ?: pageState.firstFramePoster
-    }
+    val (activeFrozenFrame, shouldShowFrozenFrame) = resolveAlbumDetailFrozenFrameState(
+        displayFrameRole = pageState.displayFrameRole, isClosing = isClosing, isDragging = isDragging,
+        shouldRenderDynamicLayer = snapshot.shouldRenderDynamicLayer, isDecoderFirstFrameLive = pageState.isDecoderFirstFrameLive,
+        shouldDecodeNow = pageState.gateDecision.shouldDecodeNow, hasFreshPausedFrame = hasFreshPausedFrame,
+        immediateCaptured = immediateCaptured, closingControllerFrame = zoomController?.activeDynamicFrameBitmap,
+        cachedHandoffFrame = cachedHandoffFrame, pausedCurrentFrame = pausedCurrentFrame, firstFramePoster = pageState.firstFramePoster,
+    )
 
     val hasRenderableDynamicFrame = pageState.isDecoderFirstFrameLive || activeFrozenFrame != null
     val publishedBlend = resolvePublishedDynamicArtworkBlend(
@@ -336,11 +360,12 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
 
     SideEffect {
         if (immediateCaptured != null) {
-            retainedFrozenFrame = immediateCaptured; hasFreshPausedFrame = true
+            pausedCurrentFrame = immediateCaptured; hasFreshPausedFrame = true
             if (albumKey != null) runtime.liveHandoff.cacheCapturedFrame(albumKey, immediateCaptured)
-        } else if (cachedHandoffFrame != null && retainedFrozenFrame == null) retainedFrozenFrame = cachedHandoffFrame
+        } else if (cachedHandoffFrame != null && pausedCurrentFrame == null) pausedCurrentFrame = cachedHandoffFrame
         if (pageState.isDecoderActivelyDecoding && !isDragging && !isClosing && !nowPlayingExpanded) hasFreshPausedFrame = false
-        prevDecoderLive[0] = pageState.isDecoderFirstFrameLive; prevNowPlayingExpanded[0] = nowPlayingExpanded; prevIsClosing[0] = isClosing
+        prevDecoderLive[0] = pageState.isDecoderFirstFrameLive; prevNowPlayingExpanded[0] = nowPlayingExpanded
+        prevIsDragging[0] = isDragging; prevIsClosing[0] = isClosing
         if (albumKey != null && hasRenderableDynamicFrame && !isClosing) {
             val liveDecoder = pageState.isDecoderFirstFrameLive; val fallbackFrame = activeFrozenFrame
             runtime.liveHandoff.register(
@@ -358,15 +383,17 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
                 zoomController.activeDynamicBackdropColor = if (publishedBlend > 0.002f) meltSpec?.stableBackdropColor else null
                 zoomController.activeDynamicEdgeMargins = if (publishedBlend > 0.002f) pageState.edgeMargins else VideoEdgeMargins()
                 if (publishedBlend > 0.02f && (isInFlightOrDragging || pageState.isCachedHit || immediateCaptured != null)) {
-                    val resolved = immediateCaptured ?: if (isOpening) pageState.firstFramePoster else (zoomController.activeDynamicFrameBitmap ?: activeFrozenFrame)
+                    val resolved = immediateCaptured ?: when {
+                        isOpening -> pageState.firstFramePoster
+                        hasFreshPausedFrame && pausedCurrentFrame != null -> pausedCurrentFrame
+                        else -> zoomController.activeDynamicFrameBitmap ?: activeFrozenFrame
+                    }
                     if (resolved != null && zoomController.activeDynamicFrameBitmap !== resolved) zoomController.activeDynamicFrameBitmap = resolved
                 }
             }
         }
     }
 
-    val shouldShowFrozenFrame = activeFrozenFrame != null && snapshot.shouldRenderDynamicLayer &&
-        (isClosing || isDragging || !pageState.isDecoderFirstFrameLive || !pageState.gateDecision.shouldDecodeNow)
     val frozenDissolveAnim = remember(requestKey) { Animatable(if (shouldShowFrozenFrame) 1f else 0f) }
     val isFrozenDissolveVisible by remember(frozenDissolveAnim) {
         derivedStateOf { frozenDissolveAnim.value > AnimatedArtworkPlaybackGate.FROZEN_DISSOLVE_VISIBLE_EPSILON }
@@ -395,26 +422,20 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
             translationY = -computeAlbumDetailStageScrollTranslationPx(scrollOffsetPxProvider(), heroStageHeightPx)
             scaleX = 1f; scaleY = 1f
         }
+        val frozenFrameToRender = activeFrozenFrame?.takeIf { snapshot.shouldRenderDynamicLayer && (shouldShowFrozenFrame || isFrozenDissolveVisible) }
         AnimatedArtworkTextureLayer(
             runtime = runtime, owner = AnimatedArtworkOwner.ALBUM, videoAspectRatio = pageState.videoAspectRatio,
             featherBottomFraction = AnimatedArtworkEdgeSampler.ALBUM_DETAIL_FEATHER_BOTTOM_FRACTION, edgeMargins = pageState.edgeMargins,
-            alphaProvider = { if (shouldShowFrozenFrame || isAlbumDetailStageClearedOffScreen(scrollOffsetPxProvider(), heroStageHeightPx)) 0f else snapshot.dynamicArtworkAlpha },
+            alphaProvider = { if (isAlbumDetailStageClearedOffScreen(scrollOffsetPxProvider(), heroStageHeightPx)) 0f else snapshot.dynamicArtworkAlpha },
+            frozenBitmap = frozenFrameToRender, liveVisibleProvider = { !shouldShowFrozenFrame },
+            frozenOverlayAlphaProvider = {
+                AnimatedArtworkPlaybackGate.computeFrozenToLiveOverlayAlpha(
+                    shouldShowFrozenFrame, frozenDissolveAnim.value, 1f,
+                    isHidden = isAlbumDetailStageClearedOffScreen(scrollOffsetPxProvider(), heroStageHeightPx),
+                )
+            },
             modifier = stageTransformModifier,
         )
-        val frozenFrameToRender = activeFrozenFrame?.takeIf { snapshot.shouldRenderDynamicLayer && (shouldShowFrozenFrame || isFrozenDissolveVisible) }
-        if (frozenFrameToRender != null) {
-            AnimatedArtworkFeatheredFrozenFrame(
-                bitmap = frozenFrameToRender, featherBottomFraction = AnimatedArtworkEdgeSampler.ALBUM_DETAIL_FEATHER_BOTTOM_FRACTION,
-                edgeMargins = pageState.edgeMargins, videoAspectRatio = pageState.videoAspectRatio,
-                alphaProvider = {
-                    AnimatedArtworkPlaybackGate.computeFrozenToLiveOverlayAlpha(
-                        shouldShowFrozenFrame, frozenDissolveAnim.value, snapshot.dynamicArtworkAlpha,
-                        isHidden = isAlbumDetailStageClearedOffScreen(scrollOffsetPxProvider(), heroStageHeightPx),
-                    )
-                },
-                modifier = stageTransformModifier,
-            )
-        }
         if (meltSpec != null && snapshot.shouldRenderDynamicLayer) {
             AnimatedArtworkMeltGradientCanvas(
                 centerStops = meltSpec.centerStops, leftStops = meltSpec.leftSideStops, rightStops = meltSpec.rightSideStops,

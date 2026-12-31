@@ -355,7 +355,7 @@ internal fun MorphVesselFrontContourLayer(
                 val f = frameProvider()
                 val rect = f.containerRect
                 val jelly = f.containerJelly
-                val applyJellyTranslationY = sheetState.morphDirection != MiniPlayerMorphDirection.COLLAPSING
+                val applyJellyTranslationY = sheetState.geometryDirection != MiniPlayerMorphDirection.COLLAPSING
                 transformOrigin = TransformOrigin(
                     pivotFractionX = (rect.center.x / size.width.coerceAtLeast(1f)).coerceIn(0f, 1f),
                     pivotFractionY = (rect.center.y / size.height.coerceAtLeast(1f)).coerceIn(0f, 1f),

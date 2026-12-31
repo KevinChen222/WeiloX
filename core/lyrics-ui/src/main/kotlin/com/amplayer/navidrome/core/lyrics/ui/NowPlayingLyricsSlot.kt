@@ -1,9 +1,83 @@
 package com.amplayer.navidrome.core.lyrics.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+
+/**
+ * Song-scoped layout shaping cache and [TextMeasurer] retained across portrait Lyrics open/close
+ * toggles so warm re-opens reuse shaped karaoke/plain layouts without main-thread re-measurement.
+ */
+@Stable
+internal class LyricsSessionLayoutResources(
+    val songKey: String?,
+    val layoutCache: LyricsLineLayoutCache,
+    val textMeasurer: TextMeasurer? = null,
+)
+
+internal val LocalLyricsSessionLayoutResources =
+    staticCompositionLocalOf<LyricsSessionLayoutResources?> { null }
+
+/**
+ * Signals [AppleMusicLyricsView] to defer background offscreen line pre-warming while a portrait
+ * sub-view opening spring is still running, avoiding extra text-shaping contention on the opening
+ * frames without adding composable parameters to [NowPlayingLyricsSlot] or [AppleMusicLyricsView].
+ */
+val LocalLyricsDeferBackgroundPrewarm = compositionLocalOf { false }
+
+internal fun canonicalLyricsSessionKey(serverId: String, songId: String): String = "$serverId:$songId"
+
+internal fun resolveReusableSessionLayoutCache(
+    sessionResources: LyricsSessionLayoutResources?,
+    serverId: String,
+    songId: String,
+): LyricsLineLayoutCache? = sessionResources
+    ?.takeIf { it.songKey == canonicalLyricsSessionKey(serverId, songId) }
+    ?.layoutCache
+
+internal fun shouldRunLyricsBackgroundPrewarm(
+    viewportWidthPx: Int,
+    lineCount: Int,
+    isLyricsVisiblyActive: Boolean,
+    deferBackgroundPrewarm: Boolean,
+): Boolean = viewportWidthPx > 0 && lineCount > 0 && isLyricsVisiblyActive && !deferBackgroundPrewarm
+
+/**
+ * Provides a song-scoped [LyricsLineLayoutCache] and [TextMeasurer] above portrait/landscape sub-
+ * views so closing and re-opening Lyrics on the same song reuses already-shaped layouts. Cleared
+ * automatically when [songKey] changes or the host leaves composition.
+ */
+@Composable
+fun ProvideNowPlayingLyricsSessionCache(
+    songKey: String?,
+    content: @Composable () -> Unit,
+) {
+    val textMeasurer = rememberTextMeasurer(cacheSize = 256)
+    val layoutCache = remember(songKey) { LyricsLineLayoutCache(maxEntries = 192) }
+    val resources = remember(songKey, layoutCache, textMeasurer) {
+        LyricsSessionLayoutResources(
+            songKey = songKey,
+            layoutCache = layoutCache,
+            textMeasurer = textMeasurer,
+        )
+    }
+    DisposableEffect(layoutCache) {
+        onDispose { layoutCache.clear() }
+    }
+    CompositionLocalProvider(
+        LocalLyricsSessionLayoutResources provides resources,
+        content = content,
+    )
+}
 
 /**
  * Page-level host slot binding [LyricsUiState] directly into [AppleMusicLyricsView] with zero

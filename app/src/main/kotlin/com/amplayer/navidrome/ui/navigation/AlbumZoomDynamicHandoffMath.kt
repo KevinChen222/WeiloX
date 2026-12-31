@@ -6,28 +6,54 @@ import androidx.compose.ui.geometry.Rect
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import com.amplayer.navidrome.core.jelly.JellyZoomFrame
 
-internal const val DYNAMIC_CLOSE_MELT_OUT_START_OPEN_PROGRESS: Float = 0.92f
-internal const val DYNAMIC_CLOSE_MELT_OUT_END_OPEN_PROGRESS: Float = 0.48f
-internal const val DYNAMIC_CLOSE_FRAME_OUT_START_OPEN_PROGRESS: Float = 0.76f
-internal const val DYNAMIC_CLOSE_FRAME_OUT_END_OPEN_PROGRESS: Float = 0.26f
+internal const val DYNAMIC_CLOSE_MELT_OUT_START_OPEN_PROGRESS: Float = 0.96f
+internal const val DYNAMIC_CLOSE_MELT_OUT_END_OPEN_PROGRESS: Float = 0.64f
+internal const val DYNAMIC_CLOSE_FRAME_OUT_START_OPEN_PROGRESS: Float = 0.82f
+internal const val DYNAMIC_CLOSE_FRAME_OUT_END_OPEN_PROGRESS: Float = 0.50f
 internal const val DYNAMIC_OPEN_FRAME_IN_START_OPEN_PROGRESS: Float = 0.08f
 internal const val DYNAMIC_OPEN_FRAME_IN_END_OPEN_PROGRESS: Float = 0.46f
 internal const val DYNAMIC_OPEN_MELT_IN_START_OPEN_PROGRESS: Float = 0.16f
 internal const val DYNAMIC_OPEN_MELT_IN_END_OPEN_PROGRESS: Float = 0.56f
-internal const val DYNAMIC_CLOSE_DETAIL_FADE_START_OPEN_PROGRESS: Float = 0.94f
-internal const val DYNAMIC_CLOSE_DETAIL_FADE_END_OPEN_PROGRESS: Float = 0.72f
+internal const val DYNAMIC_CLOSE_DETAIL_FADE_START_OPEN_PROGRESS: Float = 0.96f
+internal const val DYNAMIC_CLOSE_DETAIL_FADE_END_OPEN_PROGRESS: Float = 0.78f
 internal const val CLOSING_VIEWPORT_TOP_LOCK_END_PROGRESS: Float = 0.40f
 internal const val CLOSING_VIEWPORT_TOP_RAMP_START_PROGRESS: Float = 0.60f
+
+/**
+ * Resolves Layer C's `zIndex` for sub-layer C1 (`closingDetailLayer`):
+ * - Dynamic closing (`true`): `3f` strictly ABOVE C0 (`2f`) so translucent detail content clears
+ *   cleanly over the full-bleed dynamic artwork (`0.96 -> 0.78`).
+ * - Static closing (`false`): `0.5f` strictly BEHIND static shadow & C2 (`1f`) so C1's opaque
+ *   detail background (with blanked hero cover) never blackouts/obscures the flying static cover.
+ */
+internal fun resolveAlbumZoomClosingDetailZIndex(hasDynamicClosingCard: Boolean): Float =
+    if (hasDynamicClosingCard) 3f else 0.5f
+
+/**
+ * Symmetric bell-curve crossfade blur (dp, peaking at `5.5dp` at `dynamicFrameAlpha == 0.5f`)
+ * masking the fast `C0 -> C2` (`0.82 -> 0.50`) transition between 3:4 dynamic artwork and 1:1
+ * static cover during dynamic album close. Strictly `0f` outside `(0.04, 0.96)` and under
+ * [reduceMotion] so rest and landing frames stay razor-sharp with zero `RenderEffect` allocation.
+ */
+internal fun computeDynamicCloseCrossfadeBlurDp(
+    dynamicFrameAlpha: Float,
+    reduceMotion: Boolean = false,
+): Float {
+    if (reduceMotion || !dynamicFrameAlpha.isFinite()) return 0f
+    val a = dynamicFrameAlpha.coerceIn(0f, 1f)
+    if (a <= 0.04f || a >= 0.96f) return 0f
+    return (5.5f * 4f * a * (1f - a)).coerceIn(0f, 5.5f)
+}
 
 /**
  * Decoupled UI-02 opaque-base handoff channels for `AlbumZoomTransitionHost`:
  * - Bottom C2 (`sharedCoverAlpha`) stays `1.0f` throughout dynamic `CLOSING` and `OPENING`,
  *   mathematically guaranteeing `combinedCoverOpacity == 1.0f` (zero see-through cutouts).
- * - Top C0 dark melt tail (`meltOverlayAlpha`) clears early on `CLOSING` (`0.92 -> 0.48`) and
+ * - Top C0 dark melt tail (`meltOverlayAlpha`) clears early on `CLOSING` (`0.96 -> 0.64`) and
  *   enters cleanly on `OPENING` (`0.16 -> 0.56`).
- * - Top C0 frozen dynamic frame (`dynamicFrameAlpha`) dissolves over a wide smoothstep window on
- *   `CLOSING` (`0.76 -> 0.26`, leaving `p < 0.26` 100% pure 1:1 static) and enters smoothly on
- *   `OPENING` (`0.08 -> 0.46`).
+ * - Top C0 frozen dynamic frame (`dynamicFrameAlpha`) dissolves over the fast-motion window on
+ *   `CLOSING` (`0.82 -> 0.50`, leaving `p <= 0.50` 100% pure sharp 1:1 static) and enters smoothly
+ *   on `OPENING` (`0.08 -> 0.46`).
  */
 @Immutable
 internal data class AlbumZoomDynamicHandoffAlphas(
@@ -115,7 +141,7 @@ private fun smoothWindow(value: Float, lowZero: Float, highOne: Float): Float {
 }
 
 /**
- * Top C0 frozen dynamic frame alpha (`CLOSING`: smoothstep `1 -> 0` over `0.76 -> 0.26`;
+ * Top C0 frozen dynamic frame alpha (`CLOSING`: smoothstep `1 -> 0` over `0.82 -> 0.50`;
  * `OPENING`: smoothstep `0 -> 1` over `0.08 -> 0.46`).
  */
 internal fun computeAlbumZoomDynamicTallCardAlpha(
@@ -151,7 +177,7 @@ internal fun computeAlbumZoomDynamicSharedCoverAlpha(
 ).sharedCoverAlpha
 
 /**
- * Top C0 dark melt gradient overlay alpha (`CLOSING`: smoothstep `1 -> 0` early over `0.92 -> 0.48`;
+ * Top C0 dark melt gradient overlay alpha (`CLOSING`: smoothstep `1 -> 0` early over `0.96 -> 0.64`;
  * `OPENING`: smoothstep `0 -> 1` over `0.16 -> 0.56`).
  */
 internal fun computeAlbumZoomDynamicMeltOverlayAlpha(
@@ -169,7 +195,7 @@ internal fun computeAlbumZoomDynamicMeltOverlayAlpha(
 ).meltOverlayAlpha
 
 /**
- * Accelerates C1 (`closingDetailLayer`) convergence in dynamic closing mode (`0.94 -> 0.72`) so
+ * Accelerates C1 (`closingDetailLayer`) convergence in dynamic closing mode (`0.96 -> 0.78`) so
  * recorded detail content clears well before the C0 -> C2 cover handoff.
  */
 internal fun computeAlbumZoomDynamicClosingDetailAlpha(

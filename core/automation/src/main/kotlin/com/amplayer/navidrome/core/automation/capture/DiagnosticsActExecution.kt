@@ -24,7 +24,8 @@ internal object DiagnosticsActExecution {
     const val EXTRA_ACTION: String = "action"
 
     fun isActSession(extras: Map<String, String>): Boolean =
-        extras[EXTRA_METHOD]?.trim()?.equals(METHOD_ACT, ignoreCase = true) == true
+        extras[EXTRA_METHOD]?.trim()?.equals(METHOD_ACT, ignoreCase = true) == true ||
+            !extras[EXTRA_ACTION]?.trim().isNullOrEmpty()
 
     suspend fun runPreRoll(
         session: ActiveDiagnosticsSession,

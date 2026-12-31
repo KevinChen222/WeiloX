@@ -444,25 +444,37 @@ class NowPlayingPortraitStageModelsTest {
     }
 
     @Test
-    fun `D4_6 portrait morph helpers defer lyrics blur and slot activation until morph settles`() {
+    fun `D4_6 portrait morph helpers defer lyrics blur until threshold while activating slot immediately on sub-view morph`() {
         val blurredLyrics = LyricsUiState(inactiveLineBlurEnabled = true)
         val unblurredLyrics = LyricsUiState(inactiveLineBlurEnabled = false)
 
-        // Unsettled expand morph or active sub-view morph suppresses inactive-line blur; settled restores it cleanly.
+        // Sub-view blur deferral threshold (0.88f): deferred below 0.88f or non-finite, cleared at/above 0.88f.
+        assertEquals(0.88f, LYRICS_SUBVIEW_BLUR_DEFER_THRESHOLD, 1e-6f)
+        assertTrue(isPortraitSubViewBlurDeferred(0f))
+        assertTrue(isPortraitSubViewBlurDeferred(0.50f))
+        assertTrue(isPortraitSubViewBlurDeferred(0.879f))
+        assertTrue(isPortraitSubViewBlurDeferred(Float.NaN))
+        assertTrue(isPortraitSubViewBlurDeferred(Float.NEGATIVE_INFINITY))
+        assertTrue(isPortraitSubViewBlurDeferred(Float.POSITIVE_INFINITY))
+        assertFalse(isPortraitSubViewBlurDeferred(0.88f))
+        assertFalse(isPortraitSubViewBlurDeferred(0.95f))
+        assertFalse(isPortraitSubViewBlurDeferred(1f))
+
+        // Unsettled expand morph or active sub-view blur deferral suppresses inactive-line blur; settled restores it cleanly.
         assertFalse(resolvePortraitMorphLyricsState(blurredLyrics, isMorphSettled = false).inactiveLineBlurEnabled)
         assertTrue(resolvePortraitMorphLyricsState(blurredLyrics, isMorphSettled = true).inactiveLineBlurEnabled)
         assertFalse(
             resolvePortraitMorphLyricsState(
                 blurredLyrics,
                 isMorphSettled = true,
-                isSubViewMorphing = true,
+                isSubViewMorphing = isPortraitSubViewBlurDeferred(0.75f),
             ).inactiveLineBlurEnabled,
         )
         assertTrue(
             resolvePortraitMorphLyricsState(
                 blurredLyrics,
                 isMorphSettled = true,
-                isSubViewMorphing = false,
+                isSubViewMorphing = isPortraitSubViewBlurDeferred(0.88f),
             ).inactiveLineBlurEnabled,
         )
         assertEquals(unblurredLyrics, resolvePortraitMorphLyricsState(unblurredLyrics, isMorphSettled = false))
@@ -471,12 +483,12 @@ class NowPlayingPortraitStageModelsTest {
             resolvePortraitMorphLyricsState(unblurredLyrics, isMorphSettled = true, isSubViewMorphing = true),
         )
 
-        // Lyrics slot high-frequency sync requires expanded + settled + not sub-view morphing + LYRICS subView.
+        // BUG-06: Lyrics slot stays active even while sub-view morphing is in progress once expanded + morph settled on LYRICS.
         assertFalse(resolvePortraitLyricsSlotActive(isExpanded = true, isMorphSettled = false, subView = NowPlayingSubView.LYRICS))
         assertFalse(resolvePortraitLyricsSlotActive(isExpanded = false, isMorphSettled = true, subView = NowPlayingSubView.LYRICS))
         assertFalse(resolvePortraitLyricsSlotActive(isExpanded = true, isMorphSettled = true, subView = NowPlayingSubView.QUEUE))
         assertFalse(resolvePortraitLyricsSlotActive(isExpanded = true, isMorphSettled = true, subView = NowPlayingSubView.CONTROLS))
-        assertFalse(
+        assertTrue(
             resolvePortraitLyricsSlotActive(
                 isExpanded = true,
                 isMorphSettled = true,

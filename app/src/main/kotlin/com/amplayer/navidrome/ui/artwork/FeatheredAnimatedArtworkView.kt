@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.artwork
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Matrix
@@ -26,8 +27,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -38,14 +42,14 @@ import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkOwner
 import kotlin.math.abs
 
 /**
- * Hardware-composited `TextureView` container that:
- * 1. Preserves aspect ratio via center-crop [Matrix] so 1:1 square and 3:4 tall animated covers
- *    never stretch vertically inside viewport-tall stages.
- * 2. Masks the bottom [featherBottomFraction] (default `34%`) with a gentle multi-stop `DST_IN`
- *    alpha gradient inside an isolated hardware `saveLayer`, paired with a cached API 33+ AGSL
- *    progressive bottom blur (0 per-frame allocations) to dissolve the lower seam smoothly.
- * 3. Re-verifies surface validity on Compose updates so theme switches or overlay resumes never
- *    strand an already-available [SurfaceTexture] without a bound ExoPlayer [Surface].
+ * Hardware-composited single feathered stage holding both live `TextureView` and unfeathered
+ * [AnimatedArtworkFrozenOverlayView] inside an internal `stageContentFrame`:
+ * 1. Preserves aspect ratio via identical trimmed center-crop [Matrix] on both children.
+ * 2. Applies a cached API 33+ AGSL progressive bottom blur on `stageContentFrame` (covering both
+ *    live video and frozen overlay identically) followed by a SINGLE `DST_IN` bottom feather in
+ *    [dispatchDraw] so frozen -> live dissolves have zero bottom-band double-alpha flash.
+ * 3. Keeps `TextureView` mounted (`View.VISIBLE`, toggled via `alpha` only) and re-verifies
+ *    surface validity on Compose updates so `SurfaceTexture` stays warm without recreation.
  */
 internal class FeatheredAnimatedArtworkView(
     context: Context,
@@ -54,6 +58,14 @@ internal class FeatheredAnimatedArtworkView(
     private val textureView = TextureView(context).apply {
         isOpaque = false
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER)
+    }
+    private val frozenOverlayView = AnimatedArtworkFrozenOverlayView(context).apply {
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER)
+    }
+    private val stageContentFrame = FrameLayout(context).apply {
+        clipChildren = true
+        clipToPadding = true
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
     }
 
     private val dstInPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -78,7 +90,9 @@ internal class FeatheredAnimatedArtworkView(
         setWillNotDraw(false)
         clipChildren = true
         clipToPadding = true
-        addView(textureView)
+        stageContentFrame.addView(textureView)
+        stageContentFrame.addView(frozenOverlayView)
+        addView(stageContentFrame)
         textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
                 bindSurfaceTexture(st)
@@ -120,6 +134,7 @@ internal class FeatheredAnimatedArtworkView(
         this.detachCallback = onDetachSurface
         this.frameUpdatedCallback = onFrameUpdated
 
+        frozenOverlayView.configureTransform(videoAspectRatio = videoAspectRatio, edgeMargins = edgeMargins)
         if (ratioChanged && textureView.width > 0 && textureView.height > 0) {
             applyCenterCropTransform(textureView.width, textureView.height)
         }
@@ -130,6 +145,18 @@ internal class FeatheredAnimatedArtworkView(
             invalidate()
         }
         ensureSurfaceAttached()
+    }
+
+    fun setFrozenOverlayBitmap(bitmap: Bitmap?) {
+        frozenOverlayView.setFrozenBitmap(bitmap)
+    }
+
+    fun setStageVisibility(liveVisible: Boolean, frozenOverlayAlpha: Float) {
+        val targetTextureAlpha = if (liveVisible) 1f else 0f
+        if (textureView.alpha != targetTextureAlpha) {
+            textureView.alpha = targetTextureAlpha
+        }
+        frozenOverlayView.setOverlayAlpha(frozenOverlayAlpha)
     }
 
     /** Re-attaches an already-available [SurfaceTexture] if no valid [Surface] is currently bound. */
@@ -207,7 +234,8 @@ internal class FeatheredAnimatedArtworkView(
 
     /**
      * Applies a single-pass AGSL progressive blur over the bottom `(featherBottomFraction * 0.82f)`
-     * band (capped at `24%`) of [textureView] on API 33+, rebuilt only on size/fraction changes
+     * band (capped at `24%`) of [stageContentFrame] on API 33+ (covering both live video and frozen
+     * overlay identically before the single `DST_IN` feather), rebuilt only on size/fraction changes
      * (zero per-frame allocations at 120Hz).
      */
     private fun updateBottomProgressiveBlur(viewWidth: Int, viewHeight: Int) {
@@ -217,7 +245,7 @@ internal class FeatheredAnimatedArtworkView(
                 cachedBlurWidth = 0
                 cachedBlurHeight = 0
                 cachedBlurFraction = 0f
-                textureView.setRenderEffect(null)
+                stageContentFrame.setRenderEffect(null)
             }
             return
         }
@@ -239,7 +267,7 @@ internal class FeatheredAnimatedArtworkView(
             shader.setFloatUniform("maxRadius", maxRadiusPx)
             RenderEffect.createRuntimeShaderEffect(shader, "content")
         }.getOrNull()
-        textureView.setRenderEffect(effect)
+        stageContentFrame.setRenderEffect(effect)
     }
 
     private fun applyCenterCropTransform(viewWidth: Int, viewHeight: Int) {
@@ -315,10 +343,20 @@ internal fun AnimatedArtworkTextureLayer(
     alphaProvider: () -> Float,
     modifier: Modifier = Modifier,
     edgeMargins: VideoEdgeMargins = VideoEdgeMargins(),
+    frozenBitmap: ImageBitmap? = null,
+    liveVisibleProvider: () -> Boolean = { true },
+    frozenOverlayAlphaProvider: () -> Float = { 0f },
 ) {
     val hostRef = remember { arrayOfNulls<FeatheredAnimatedArtworkView>(1) }
+    val androidFrozenBitmap = remember(frozenBitmap) {
+        frozenBitmap?.let { bmp ->
+            runCatching { bmp.asAndroidBitmap() }.getOrNull()
+                ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+        }
+    }
     DisposableEffect(runtime, owner) {
         onDispose {
+            hostRef[0]?.setFrozenOverlayBitmap(null)
             hostRef[0]?.releaseBoundSurface()
             hostRef[0] = null
         }
@@ -335,6 +373,7 @@ internal fun AnimatedArtworkTextureLayer(
                     edgeMargins = edgeMargins,
                     onFrameUpdated = { runtime.videoPool.notifySurfaceTextureUpdated(owner) },
                 )
+                view.setFrozenOverlayBitmap(androidFrozenBitmap)
             }
         },
         update = { view ->
@@ -347,10 +386,19 @@ internal fun AnimatedArtworkTextureLayer(
                 edgeMargins = edgeMargins,
                 onFrameUpdated = { runtime.videoPool.notifySurfaceTextureUpdated(owner) },
             )
+            view.setFrozenOverlayBitmap(androidFrozenBitmap)
         },
-        modifier = modifier.graphicsLayer {
-            alpha = alphaProvider().coerceIn(0f, 1f)
-        },
+        modifier = modifier
+            .graphicsLayer {
+                alpha = alphaProvider().coerceIn(0f, 1f)
+            }
+            .drawWithContent {
+                hostRef[0]?.setStageVisibility(
+                    liveVisible = liveVisibleProvider(),
+                    frozenOverlayAlpha = frozenOverlayAlphaProvider(),
+                )
+                drawContent()
+            },
     )
 }
 

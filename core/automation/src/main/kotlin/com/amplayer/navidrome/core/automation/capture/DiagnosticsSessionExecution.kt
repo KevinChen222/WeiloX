@@ -94,7 +94,8 @@ internal object DiagnosticsSessionExecution {
             }
         }
 
-        DiagnosticsSessionSupport.checkScopesForMode(sessionManager, mode, cleanTarget != null, callerId)
+        val requiresAct = DiagnosticsActExecution.isActSession(extras)
+        DiagnosticsSessionSupport.checkScopesForMode(sessionManager, mode, cleanTarget != null, callerId, requiresAct)
             ?.let { return PrepareValidationResult.Blocked(it) }
         DiagnosticsSessionSupport.checkLifecycleReadiness(lifecycleGuard, mode, callerId)
             ?.let { return PrepareValidationResult.Blocked(it) }

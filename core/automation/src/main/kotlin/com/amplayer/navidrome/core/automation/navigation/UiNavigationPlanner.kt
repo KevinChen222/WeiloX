@@ -216,12 +216,7 @@ object UiNavigationPlanner {
             b.add(STEP_OPEN_SETTINGS_SUBPAGE, "settings", "settings", mapOf("subPage" to "root"))
         }
         if (desiredSubpage != null && (!s.isSettingsOpen || s.settingsSubPage != desiredSubpage)) {
-            b.add(
-                STEP_OPEN_SETTINGS_SUBPAGE,
-                desiredSubpage,
-                desiredSubpage,
-                mapOf("subPage" to desiredSubpage.removePrefix("settings.")),
-            )
+            b.add(STEP_OPEN_SETTINGS_SUBPAGE, desiredSubpage, desiredSubpage, mapOf("subPage" to desiredSubpage.removePrefix("settings.")))
         }
         if ((isPersonalizationChild || isBackupChild || extendedSubpage != null) && (s.currentPage != target || alignSubset(args).isNotEmpty())) {
             b.add(STEP_SCROLL_TO_TARGET, target, target, alignSubset(args))
@@ -319,6 +314,7 @@ object UiNavigationPlanner {
             target.startsWith("library.downloads.") -> { ensureLibrarySubpage(b, s, "library.downloads"); b.add(STEP_SCROLL_TO_TARGET, target, target, alignSubset(args)) }
             target == "library.starred.tab" -> { ensureLibrarySubpage(b, s, "library.starred"); b.add(STEP_SCROLL_TO_TARGET, target, target, alignSubset(args)) }
             target == "library.edit" || target.startsWith("library.row.") -> { ensureTabRoot(b, s, "library"); b.add(STEP_SCROLL_TO_TARGET, target, target, alignSubset(args)) }
+            target == "tab.home" || target == "tab.library" || target == "tab.search" -> ensureTabRoot(b, s, target.removePrefix("tab."))
             target.startsWith("tab.") || target.startsWith("mini_player.") -> Unit
             target.startsWith("library.playlist.") -> planPlaylistTarget(b, s, target, args, via, keepMenu)
             target == "library.album.detail" || target.startsWith("library.album.detail.") -> {
@@ -394,6 +390,7 @@ object UiNavigationPlanner {
             firstParam(args, idKey, "id")?.let { put(idKey, it) }
             firstParam(args, "title", "name", "playlistTitle")?.let { put("title", it) }
             args["index"]?.trim()?.takeIf { it.isNotEmpty() }?.let { put("index", it) }
+            args["noZoom"]?.trim()?.takeIf { it.isNotEmpty() }?.let { put("noZoom", it) }
         }
         when (via) {
             "search" -> {

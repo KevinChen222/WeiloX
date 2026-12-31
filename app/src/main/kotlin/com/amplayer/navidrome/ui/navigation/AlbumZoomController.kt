@@ -26,6 +26,7 @@ import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -244,17 +245,18 @@ class AlbumZoomController(
     internal var activeDynamicEdgeMargins: VideoEdgeMargins by mutableStateOf(VideoEdgeMargins())
 
     internal fun dynamicSharedCoverAlpha(): Float = computeAlbumZoomDynamicSharedCoverAlpha(
-        effectiveVisualProgress, activeDynamicArtworkProgress, phase == JellyZoomPhase.OPENING,
-        phase == JellyZoomPhase.DRAGGING || phase == JellyZoomPhase.CANCELING, phase == JellyZoomPhase.CLOSING,
+        if (phase == JellyZoomPhase.CLOSING) progress else effectiveVisualProgress, activeDynamicArtworkProgress,
+        phase == JellyZoomPhase.OPENING, phase == JellyZoomPhase.DRAGGING || phase == JellyZoomPhase.CANCELING, phase == JellyZoomPhase.CLOSING,
     )
 
     internal fun dynamicTallCardAlpha(): Float = computeAlbumZoomDynamicTallCardAlpha(
-        effectiveVisualProgress, activeDynamicArtworkProgress, phase == JellyZoomPhase.OPENING,
-        phase == JellyZoomPhase.DRAGGING || phase == JellyZoomPhase.CANCELING, phase == JellyZoomPhase.CLOSING,
+        if (phase == JellyZoomPhase.CLOSING) progress else effectiveVisualProgress, activeDynamicArtworkProgress,
+        phase == JellyZoomPhase.OPENING, phase == JellyZoomPhase.DRAGGING || phase == JellyZoomPhase.CANCELING, phase == JellyZoomPhase.CLOSING,
     )
 
-    internal fun dynamicClosingDetailAlpha(baseDetailAlpha: Float): Float =
-        computeAlbumZoomDynamicClosingDetailAlpha(effectiveVisualProgress, activeDynamicArtworkProgress, baseDetailAlpha)
+    internal fun dynamicClosingDetailAlpha(baseDetailAlpha: Float): Float = computeAlbumZoomDynamicClosingDetailAlpha(
+        if (phase == JellyZoomPhase.CLOSING) progress else effectiveVisualProgress, activeDynamicArtworkProgress, baseDetailAlpha,
+    )
 
     private var nextRetiringFlightId: Long = 1L
 
@@ -388,16 +390,14 @@ class AlbumZoomController(
         }
         if (liveAnchorBounds.isEmpty) return null
         val measuredHeroRect = heroArtworkBoundsInRoot?.takeIf { !it.isEmpty } ?: geometry.fallbackHeroRect
-        val effectiveSourceCornerDp = if (useOpeningOrigin) {
-            anchor.openingCornerRadiusDp ?: anchor.cornerRadiusDp
-        } else {
-            anchor.cornerRadiusDp
-        }
+        val effectiveSourceCornerDp = if (useOpeningOrigin) anchor.openingCornerRadiusDp ?: anchor.cornerRadiusDp else anchor.cornerRadiusDp
         val effectiveOpeningScrim = if (useOpeningOrigin) {
             anchor.openingScrimAlpha ?: openingScrimAlpha
         } else {
             0f
         }
+        val isDynamicFullBleed = activeDynamicArtworkProgress > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD &&
+            activeDynamicFrameBitmap != null
         val resolved = resolveAlbumZoomFrameFor(
             geometry = geometry, hostOriginInRoot = hostOriginInRoot, p = progress, offset = offsetPx,
             phase = phase, latched = settledHandoffLatched, handoff = isHandingOffToNavPush,
@@ -407,7 +407,7 @@ class AlbumZoomController(
             sourceCornerDp = effectiveSourceCornerDp, closingOriginRect = closingOriginRect,
             closingOriginCornerPx = closingOriginCornerPx, closingFromScrolledHero = closingFromScrolledHero,
             closingFromMidOpen = closingFromMidOpen, reversingFromTightClose = reversingFromTightClose,
-            memo = frameMemo,
+            memo = frameMemo, isDynamicFullBleed = isDynamicFullBleed,
         ) ?: return null
         return if (phase != JellyZoomPhase.CLOSING) resolved else applyClosingViewportTopClip(
             resolved, liveAnchorBounds, resolvedAnchorVisibleBoundsInRoot(anchor), hostOriginInRoot, geometry.fullRect, effectiveVisualProgress,

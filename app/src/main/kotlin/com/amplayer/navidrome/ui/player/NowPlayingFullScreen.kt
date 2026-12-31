@@ -71,6 +71,7 @@ import com.amplayer.navidrome.core.lyrics.ui.LyricsControlsSheet
 import com.amplayer.navidrome.core.lyrics.ui.LyricsUiState
 import com.amplayer.navidrome.core.lyrics.ui.NowPlayingLyricsSlot
 import com.amplayer.navidrome.core.lyrics.ui.PositionProvider
+import com.amplayer.navidrome.core.lyrics.ui.ProvideNowPlayingLyricsSessionCache
 import com.amplayer.navidrome.core.lyrics.ui.appleMusicLyricsControlsFadeSpring
 import com.amplayer.navidrome.core.lyrics.ui.rememberLyricsControlsAutoHideState
 import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerContentRevealProvider
@@ -312,9 +313,7 @@ fun NowPlayingFullScreen(
     }
 
     LaunchedEffect(uiController.subView, isExpanded) {
-        if (uiController.subView == NowPlayingSubView.LYRICS || !isExpanded) {
-            lyricsControlsState.onEnterLyrics()
-        }
+        if (uiController.subView == NowPlayingSubView.LYRICS || !isExpanded) lyricsControlsState.onEnterLyrics()
         if (!isExpanded) {
             uiController.dismissSubOverlays()
         }
@@ -534,11 +533,11 @@ fun NowPlayingFullScreen(
         remember(animatedArtwork.pageState.handoffProgressProvider) { { animatedArtwork.pageState.handoffProgressProvider() > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD } },
     )
     val stageMediaState = NowPlayingStageMediaState(currentSong, playbackState, playbackSettings, lyricsState, mediaInfo, ambient)
-    CompositionLocalProvider(
-        LocalLiquidGlassEnvironment provides nowPlayingGlassEnv,
-        LocalLiquidGlassPalette provides glassPalette,
-        LocalNowPlayingAnimatedHandoffProgress provides animatedArtwork.pageState.handoffProgressProvider,
-    ) {
+    ProvideNowPlayingLyricsSessionCache(currentSongKey) {
+        CompositionLocalProvider(
+            LocalLiquidGlassEnvironment provides nowPlayingGlassEnv, LocalLiquidGlassPalette provides glassPalette,
+            LocalNowPlayingAnimatedHandoffProgress provides animatedArtwork.pageState.handoffProgressProvider,
+        ) {
         ProvideWeiloMochiBackdrop(nowPlayingMenuBackdrop) {
             Box(modifier = modifier.fillMaxSize().onGloballyPositioned { fullScreenRootCoords = it }.testTag("now_playing_console")) {
                 Box(
@@ -879,6 +878,7 @@ fun NowPlayingFullScreen(
                     ),
                 )
             }
+        }
         }
     }
 }

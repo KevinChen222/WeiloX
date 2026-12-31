@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +47,7 @@ import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
+import com.amplayer.navidrome.core.lyrics.ui.LocalLyricsDeferBackgroundPrewarm
 import com.amplayer.navidrome.core.lyrics.ui.LyricsControlsAutoHideMath
 import com.amplayer.navidrome.core.lyrics.ui.LyricsControlsAutoHideState
 import com.amplayer.navidrome.core.lyrics.ui.NowPlayingLyricsSlot
@@ -110,7 +112,7 @@ internal fun NowPlayingPortraitStage(
     }
     val showControlsLayer by remember(detailProgress, chromeState.subView) { derivedStateOf { detailProgress.value < 0.99998f || chromeState.subView == NowPlayingSubView.CONTROLS } }
     val showDetailLayer by remember(detailProgress, chromeState.subView) { derivedStateOf { detailProgress.value > 0.00002f || chromeState.subView != NowPlayingSubView.CONTROLS } }
-    val isSubViewMorphing by remember(detailProgress) { derivedStateOf { detailProgress.isRunning || detailProgress.value < 0.99f } }
+    val isSubViewBlurDeferred by remember(detailProgress) { derivedStateOf { isPortraitSubViewBlurDeferred(detailProgress.value) } }
     val isClosingDetailToControls = chromeState.subView == NowPlayingSubView.CONTROLS
     val isDetailPanelMounted = rememberPortraitDetailPanelMounted(showDetailLayer, isClosingDetailToControls, detailProgress, hasDynamicArtworkProvider)
     val coverProgressProvider: () -> Float = remember(detailProgress) {
@@ -316,42 +318,40 @@ internal fun NowPlayingPortraitStage(
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 } else {
-                                    NowPlayingLyricsSlot(
-                                        lyricsState = resolvePortraitMorphLyricsState(mediaState.lyricsState, chromeState.isMorphSettled, isSubViewMorphing),
-                                        isPlaying = mediaState.playbackState.isPlaying,
-                                        positionProvider = positionProvider,
-                                        isExpandedLayout = false,
-                                        showInternalBottomControls = false,
-                                        isActive = resolvePortraitLyricsSlotActive(chromeState.isExpanded, chromeState.isMorphSettled, chromeState.subView, isSubViewMorphing),
-                                        lyricTopOffset = 102.dp,
-                                        topFadeHeight = 72.dp,
-                                        bottomFadeHeight = 48.dp,
-                                        controlsFadeRange = portraitControlsFadeRange,
-                                        onLowerHalfTap = { lyricsControlsState.onLowerHalfTap() },
-                                        onUserVerticalPreScroll = { deltaY -> lyricsControlsState.onUserVerticalPreScroll(deltaY) },
-                                        onActiveLineIndexChanged = stageActions.onActiveLyricsLineIndexChanged,
-                                        showFloatingActionButtons = true,
-                                        floatingActionBottomPadding = consoleMetrics.reservedHeight + 18.dp,
-                                        floatingActionHorizontalPadding = NOW_PLAYING_HORIZONTAL_PADDING,
-                                        emptyPlaceholderBottomPadding = consoleMetrics.reservedHeight,
-                                        floatingControlsAlphaProvider = {
-                                            LyricsControlsAutoHideMath.resolveFloatingControlsAlpha(controlsFadeShiftProvider())
-                                        },
-                                        onSeekTo = transportActions.onSeekTo,
-                                        onToggleTranslation = {
-                                            lyricsControlsState.show(); stageActions.onLyricsControlsInteraction(); lyricsActions.onToggleTranslation()
-                                        },
-                                        onToggleRomanization = {
-                                            lyricsControlsState.show(); stageActions.onLyricsControlsInteraction(); lyricsActions.onToggleRomanization()
-                                        },
-                                        onAdjustOffsetMs = lyricsActions.onAdjustOffsetMs,
-                                        onResetOffsetMs = lyricsActions.onResetOffsetMs,
-                                        onRetryFetch = lyricsActions.onRetryFetch,
-                                        onOpenShareSheet = stageActions.onOpenShareSheet,
-                                        preferredHighRefreshRateHz = chromeState.preferredHighRefreshRateHz,
-                                        onHighRefreshMotionChanged = stageActions.onLyricsHighRefreshMotionChanged,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
+                                    CompositionLocalProvider(LocalLyricsDeferBackgroundPrewarm provides isSubViewBlurDeferred) {
+                                        NowPlayingLyricsSlot(
+                                            lyricsState = resolvePortraitMorphLyricsState(mediaState.lyricsState, chromeState.isMorphSettled, isSubViewBlurDeferred),
+                                            isPlaying = mediaState.playbackState.isPlaying,
+                                            positionProvider = positionProvider,
+                                            isExpandedLayout = false,
+                                            showInternalBottomControls = false,
+                                            isActive = resolvePortraitLyricsSlotActive(chromeState.isExpanded, chromeState.isMorphSettled, chromeState.subView),
+                                            lyricTopOffset = 102.dp,
+                                            topFadeHeight = 72.dp,
+                                            bottomFadeHeight = 48.dp,
+                                            controlsFadeRange = portraitControlsFadeRange,
+                                            onLowerHalfTap = { lyricsControlsState.onLowerHalfTap() },
+                                            onUserVerticalPreScroll = { deltaY -> lyricsControlsState.onUserVerticalPreScroll(deltaY) },
+                                            onActiveLineIndexChanged = stageActions.onActiveLyricsLineIndexChanged,
+                                            showFloatingActionButtons = true,
+                                            floatingActionBottomPadding = consoleMetrics.reservedHeight + 18.dp,
+                                            floatingActionHorizontalPadding = NOW_PLAYING_HORIZONTAL_PADDING,
+                                            emptyPlaceholderBottomPadding = consoleMetrics.reservedHeight,
+                                            floatingControlsAlphaProvider = { LyricsControlsAutoHideMath.resolveFloatingControlsAlpha(controlsFadeShiftProvider()) },
+                                            onSeekTo = transportActions.onSeekTo,
+                                            onToggleTranslation = { lyricsControlsState.show(); stageActions.onLyricsControlsInteraction(); lyricsActions.onToggleTranslation() },
+                                            onToggleRomanization = {
+                                                lyricsControlsState.show(); stageActions.onLyricsControlsInteraction(); lyricsActions.onToggleRomanization()
+                                            },
+                                            onAdjustOffsetMs = lyricsActions.onAdjustOffsetMs,
+                                            onResetOffsetMs = lyricsActions.onResetOffsetMs,
+                                            onRetryFetch = lyricsActions.onRetryFetch,
+                                            onOpenShareSheet = stageActions.onOpenShareSheet,
+                                            preferredHighRefreshRateHz = chromeState.preferredHighRefreshRateHz,
+                                            onHighRefreshMotionChanged = stageActions.onLyricsHighRefreshMotionChanged,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    }
                                 }
                             }
                         },

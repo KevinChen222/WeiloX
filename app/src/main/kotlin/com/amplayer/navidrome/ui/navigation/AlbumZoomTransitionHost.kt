@@ -109,6 +109,7 @@ import com.amplayer.navidrome.ui.resolveAlbumBackdropFallback
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import ui.feice.mochi.anim.mochiReduceMotion
 
 /**
  * Hardware analytic rounded-rectangle clip (`Outline.Rounded`) for the zooming album card.
@@ -401,23 +402,11 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
             val retiringShadowPainter = remember { AmGaussianShadowPainter() }
             val retiringIsPodcast = flight.target is AlbumZoomTarget.PodcastTarget
             val retiringHeroRect = flight.heroArtworkBoundsInRoot ?: defaultHeroRect
-            val retiringBaseSizeDp = with(density) {
-                retiringHeroRect.width.coerceAtLeast(1f).toDp()
-            }
+            val retiringBaseSizeDp = with(density) { retiringHeroRect.width.coerceAtLeast(1f).toDp() }
             val retiringCoverPainter = flight.coverPainter
             val retiringCardBackingColor = flight.cardBackingColor
-            val retiringSourceBorderColor = if (flight.anchor.editorialOverlay != null) {
-                Color.Transparent
-            } else {
-                colors.artworkBorder
-            }
-            val retiringHeroBorderColor = if (retiringIsPodcast) {
-                colors.artworkBorder
-            } else if (flight.isLightBackdrop) {
-                Color.Black.copy(alpha = 0.05f)
-            } else {
-                Color.White.copy(alpha = 0.10f)
-            }
+            val retiringSourceBorderColor = if (flight.anchor.editorialOverlay != null) Color.Transparent else colors.artworkBorder
+            val retiringHeroBorderColor = if (retiringIsPodcast) colors.artworkBorder else if (flight.isLightBackdrop) Color.Black.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.10f)
 
             Box(
                 modifier = Modifier
@@ -448,21 +437,12 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                                 clip = false
                                 alpha = 0f
                             } else {
-                                shape = AnalyticZoomCardShape(
-                                    rect = frame.containerRect,
-                                    cornerRadiusPx = frame.containerCornerRadiusPx,
-                                )
+                                shape = AnalyticZoomCardShape(frame.containerRect, frame.containerCornerRadiusPx)
                                 clip = true
                                 alpha = backingAlpha
                             }
                         }
-                        .then(
-                            if (retiringCardBackingColor.alpha > 0.001f) {
-                                Modifier.background(retiringCardBackingColor)
-                            } else {
-                                Modifier
-                            },
-                        ),
+                        .then(if (retiringCardBackingColor.alpha > 0.001f) Modifier.background(retiringCardBackingColor) else Modifier),
                 )
 
                 Box(
@@ -787,8 +767,10 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         val effectiveDynamicBacking = controller.activeDynamicBackdropColor ?: if (isOpening) preloadedDynamicBackingColor else null
         val hasDynamicOpeningCard = isOpening && effectiveDynamicFrame != null && effectiveDynamicBlend > 0.002f
         val hasDynamicClosingCard = isClosing && effectiveDynamicFrame != null && effectiveDynamicBlend > 0.002f
+        val reduceMotion = mochiReduceMotion()
+        val dynamicCloseBlurPool = rememberQuantizedBlurEffectPool(maxEntries = 6, stepPx = 2f)
         fun currentDynamicHandoff(): AlbumZoomDynamicHandoffAlphas = evaluateAlbumZoomDynamicHandoff(
-            controller.effectiveVisualProgress, effectiveDynamicBlend, isOpening, isDraggingOrCanceling, isClosing,
+            if (isClosing) controller.progress else controller.effectiveVisualProgress, effectiveDynamicBlend, isOpening, isDraggingOrCanceling, isClosing,
         )
         SideEffect {
             if (!isClosing) {
@@ -1085,9 +1067,9 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
             }
         }
 
-        // Layer C (zIndex = 1.5f, 0 pointerInput): Visual-only top overlay implementing UI-02
-        // opaque-base stacking: z=0 solid closingBacking -> z=1 C2 opaque 1:1 static cover ->
-        // z=2 C0 dynamic frozen frame + early-clear melt -> z=3 C1 detail fade & C3 editorial overlay.
+        // Layer C (zIndex = 1.5f, 0 pointerInput): Visual-only top overlay with explicit sibling zIndex:
+        // z=0 closingBacking -> z=0.5 static C1 -> z=1 shadow & C2 opaque 1:1 cover ->
+        // z=2 C0 dynamic frame + early-clear melt -> z=3 dynamic C1 -> z=4 C3 editorial overlay.
         val sourceBorderColor = if (anchor.editorialOverlay != null) Color.Transparent else colors.artworkBorder
         val heroBorderColor = if (isPodcastTarget) colors.artworkBorder else if (effectiveCardIsLightBackdrop) Color.Black.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.10f)
         val heroShadowBaseAlpha = if (effectiveCardIsLightBackdrop) 0.34f else 0.42f
@@ -1115,7 +1097,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                 // z = 0: Solid closing backing filling the lower tall-card tail beneath C2 during dynamic CLOSING.
                 if (hasDynamicClosingCard) {
                     Box(
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize().zIndex(0f)
                             .graphicsLayer {
                                 alpha = if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) 0f
                                 else currentFrame().cardBackgroundAlpha * controller.dissolveAlpha
@@ -1127,7 +1109,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                 // z = 1 (shadow): Analytical Gaussian drop shadow for static albums (suppressed on dynamic full-bleed cards).
                 if (!isPodcastTarget && !hasDynamicOpeningCard && !hasDynamicClosingCard) {
                     Box(
-                        modifier = Modifier.fillMaxSize().drawBehind {
+                        modifier = Modifier.fillMaxSize().zIndex(1f).drawBehind {
                             if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) return@drawBehind
                             val frame = currentFrame()
                             val effectiveAlpha = if (frame.isSharedArtworkVisible) {
@@ -1151,7 +1133,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                 // dynamic OPENING renders C2 in Layer A beneath Layer B so text/buttons fade cleanly on top).
                 if (!hasDynamicOpeningCard) {
                     Box(
-                        modifier = Modifier.size(baseSizeDp)
+                        modifier = Modifier.size(baseSizeDp).zIndex(1f)
                             .graphicsLayer {
                                 if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) { alpha = 0f; return@graphicsLayer }
                                 val frame = currentFrame()
@@ -1213,7 +1195,20 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                                 modifier = Modifier.size(baseSizeDp * 0.42f),
                             )
                         } else {
-                            Image(painter = sharedCoverPainter, contentDescription = target.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            Image(
+                                painter = sharedCoverPainter, contentDescription = target.title, contentScale = ContentScale.Crop,
+                                modifier = if (hasDynamicClosingCard) {
+                                    Modifier.fillMaxSize().graphicsLayer {
+                                        val blurDp = if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) 0f
+                                        else computeDynamicCloseCrossfadeBlurDp(currentDynamicHandoff().dynamicFrameAlpha, reduceMotion)
+                                        renderEffect = if (blurDp > 0.25f) {
+                                            val a = resolveAlbumZoomSharedArtworkRect(currentFrame(), anchor.boundsInRoot, effectiveDynamicBlend, controller.phase)
+                                            val uScale = (maxOf(a.width, a.height) / size.width.coerceAtLeast(1f)).coerceIn(0.05f, 3f)
+                                            dynamicCloseBlurPool.getOrNullForRadiusPx(blurDp.dp.toPx() / uScale)
+                                        } else null
+                                    }
+                                } else Modifier.fillMaxSize(),
+                            )
                         }
                     }
                 }
@@ -1224,6 +1219,11 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                         frameBitmap = effectiveDynamicFrame, edgeMargins = effectiveDynamicMargins,
                         backingColor = closingBacking, fullHeight = this@AlbumZoomTransitionHost.maxHeight, viewportAspect = fullW / fullH,
                         frameProvider = ::currentFrame, includeBacking = false,
+                        modifier = Modifier.zIndex(2f).graphicsLayer {
+                            val blurDp = if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) 0f
+                            else computeDynamicCloseCrossfadeBlurDp(currentDynamicHandoff().dynamicFrameAlpha, reduceMotion)
+                            renderEffect = if (blurDp > 0.25f) dynamicCloseBlurPool.getOrNullForRadiusPx(blurDp.dp.toPx()) else null
+                        },
                         frameAlphaProvider = {
                             if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) 0f
                             else currentDynamicHandoff().dynamicFrameAlpha * controller.dissolveAlpha
@@ -1235,10 +1235,10 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                     )
                 }
 
-                // z = 3: Sub-layer C1 (closingDetailLayer) clearing early (0.94 -> 0.72) above C0.
+                // z = 0.5 (static, behind C2) or 3 (dynamic, above C0): Sub-layer C1 (closingDetailLayer).
                 if (isClosing && isClosingDetailFadeActive) {
                     Box(
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize().zIndex(resolveAlbumZoomClosingDetailZIndex(hasDynamicClosingCard))
                             .graphicsLayer {
                                 if (!controller.isSessionActive(sessionId)) { alpha = 0f; return@graphicsLayer }
                                 val frame = currentFrame()
@@ -1257,7 +1257,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                     )
                 }
 
-                // z = 3: Sub-layer C3 (Home magazine editorial overlay) fading out on OPENING and back in on CLOSING.
+                // z = 4: Sub-layer C3 (Home magazine editorial overlay) fading out on OPENING and back in on CLOSING.
                 val editorialOverlay = anchor.editorialOverlay
                 if (editorialOverlay != null) {
                     val overlayWidthDp = with(density) { anchor.boundsInRoot.width.coerceAtLeast(1f).toDp() }
@@ -1268,7 +1268,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                     }
                     val overlayBlurPainter = sharedCoverPainter
                     Box(
-                        modifier = Modifier.size(width = overlayWidthDp, height = overlayHeightDp).graphicsLayer {
+                        modifier = Modifier.size(width = overlayWidthDp, height = overlayHeightDp).zIndex(4f).graphicsLayer {
                             if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) { alpha = 0f; return@graphicsLayer }
                             val frame = currentFrame()
                             val overlayAlpha = if (frame.isSharedArtworkVisible) {

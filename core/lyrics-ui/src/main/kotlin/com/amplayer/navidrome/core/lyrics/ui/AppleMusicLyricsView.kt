@@ -224,7 +224,8 @@ fun AppleMusicLyricsView(
     val floatingButtonsVisibility = remember(track) {
         LyricsFloatingActionMath.resolveButtonsVisibility(track)
     }
-    val sharedTextMeasurer = rememberTextMeasurer(cacheSize = 256)
+    val sessionLayoutResources = LocalLyricsSessionLayoutResources.current
+    val sharedTextMeasurer = sessionLayoutResources?.textMeasurer ?: rememberTextMeasurer(cacheSize = 256)
     val sharedSweepShaderCache = remember { KaraokeSweepShaderCache() }
     val latestFloatingButtonsVisibility by rememberUpdatedState(floatingButtonsVisibility)
 
@@ -293,6 +294,7 @@ fun AppleMusicLyricsView(
         }
 
         val trackKey = "${track.serverId.value}_${track.songId}"
+        val sharedSessionCache = resolveReusableSessionLayoutCache(sessionLayoutResources, track.serverId.value, track.songId)
         val smoothClock = remember(trackKey) { LyricsSmoothPlaybackClock() }
         val optimisticSeek = remember(trackKey) { LyricsOptimisticSeekGuard() }
         val latestIsActivelyPlaying by rememberUpdatedState(isPlaying && isLyricsVisiblyActive)
@@ -332,7 +334,8 @@ fun AppleMusicLyricsView(
         RegisterAutomationScrollHook("player.lyrics.canvas", listState = listState)
         val manualScroll = remember(trackKey) { LyricManualScrollState() }
         val waveChain = remember(trackKey) { LyricsWaveSpringChain() }
-        val layoutCache = remember(trackKey) { LyricsLineLayoutCache(maxEntries = 192) }
+        val ownedLayoutCache = remember(trackKey, sharedSessionCache) { if (sharedSessionCache == null) LyricsLineLayoutCache(maxEntries = 192) else null }
+        val layoutCache = sharedSessionCache ?: ownedLayoutCache!!
         val lyricAlpha = remember(trackKey) { Animatable(1f) }
 
         var focusState by remember(trackKey) { mutableStateOf(initialFocus) }
@@ -342,9 +345,7 @@ fun AppleMusicLyricsView(
         val lastAutoScrolledAnchorRef = remember(trackKey) { intArrayOf(initialFocus.firstIndex) }
         val suppressWaveOnNextScrollRef = remember(trackKey) { booleanArrayOf(false) }
 
-        DisposableEffect(layoutCache) {
-            onDispose { layoutCache.clear() }
-        }
+        DisposableEffect(ownedLayoutCache) { onDispose { ownedLayoutCache?.clear() } }
 
         LaunchedEffect(trackKey, userOffsetMs) {
             smoothClock.reset()
@@ -592,17 +593,16 @@ fun AppleMusicLyricsView(
             // Pre-warm TextMeasurer + PreparedKaraokeLine layout cache in small idle batches (2 lines
             // per frame) while not scrolling so approaching rows incur zero shaping cost.
             val currentLyricsFontFamily = LocalAmCustomFontFamily.current ?: FontFamily.Default
+            val deferBackgroundPrewarm = LocalLyricsDeferBackgroundPrewarm.current
             LaunchedEffect(
-                trackKey,
-                track.lines,
+                trackKey, track.lines,
                 viewportWidthPx,
                 isExpandedLayout,
                 currentLyricsFontFamily,
-                isLyricsVisiblyActive,
-                sharedTextMeasurer,
-                layoutCache,
+                isLyricsVisiblyActive, deferBackgroundPrewarm,
+                sharedTextMeasurer, layoutCache,
             ) {
-                if (viewportWidthPx <= 0 || track.lines.isEmpty() || !isLyricsVisiblyActive) return@LaunchedEffect
+                if (!shouldRunLyricsBackgroundPrewarm(viewportWidthPx, track.lines.size, isLyricsVisiblyActive, deferBackgroundPrewarm)) return@LaunchedEffect
                 val mainFontSize = if (isExpandedLayout) 34.sp else 29.sp
                 val bgFontSize = (mainFontSize.value * LyricsPhysicsMath.BG_VOCAL_FONT_SCALE).sp
                 val mainStyleStart = createMainLyricsTextStyle(currentLyricsFontFamily, mainFontSize, TextAlign.Start)

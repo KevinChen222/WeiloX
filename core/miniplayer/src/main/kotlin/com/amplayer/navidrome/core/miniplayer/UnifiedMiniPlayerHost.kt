@@ -384,7 +384,7 @@ fun UnifiedMiniPlayerHost(
         val dynamicFrameMemo = remember { DynamicMorphFrameMemo() }
         fun currentFrame(): MiniPlayerMorphFrame = frameMemo.getOrCompute(
             rawProgress = sheetState.progress,
-            direction = sheetState.morphDirection,
+            direction = sheetState.geometryDirection,
             isDragging = sheetState.isDragging,
             latched = sheetState.expandedHandoffLatched,
             miniRect = resolvedMiniContainerRect,
@@ -398,7 +398,7 @@ fun UnifiedMiniPlayerHost(
             MiniPlayerMorphEngine.computeFrame(
                 rawProgress = sheetState.progress,
                 horizontalProgress = sheetState.horizontalProgress,
-                direction = sheetState.morphDirection,
+                direction = sheetState.geometryDirection,
                 miniContainerRect = resolvedMiniContainerRect,
                 miniArtworkRect = resolvedMiniArtRect,
                 fullContainerRect = fullRect,
@@ -415,7 +415,7 @@ fun UnifiedMiniPlayerHost(
         }
         fun currentDynamicFrame(): MiniPlayerDynamicMorphFrame = dynamicFrameMemo.getOrCompute(
             rawProgress = sheetState.progress,
-            direction = sheetState.morphDirection,
+            direction = sheetState.geometryDirection,
             isDragging = sheetState.isDragging,
             latched = sheetState.expandedHandoffLatched,
             miniArtRect = resolvedMiniArtRect,
@@ -519,7 +519,7 @@ fun UnifiedMiniPlayerHost(
             derivedStateOf {
                 val p = sheetState.progress
                 MiniPlayerDynamicMorphMath.shouldMountVesselBackdrop(
-                    progress = p, direction = sheetState.morphDirection,
+                    progress = p, direction = sheetState.geometryDirection,
                     isVesselVisibleOwner = isVesselVisibleOwner(p), isDynamicTallCardMode = isDynamicTallCardMode,
                     isDragging = sheetState.isDragging, reduceMotion = reduceMotion,
                 )
@@ -546,7 +546,7 @@ fun UnifiedMiniPlayerHost(
                     val f = currentFrame()
                     val rect = f.containerRect
                     val jelly = f.containerJelly
-                    val applyJellyTranslationY = sheetState.morphDirection != MiniPlayerMorphDirection.COLLAPSING
+                    val applyJellyTranslationY = sheetState.geometryDirection != MiniPlayerMorphDirection.COLLAPSING
                     transformOrigin = TransformOrigin(
                         pivotFractionX = (rect.center.x / size.width.coerceAtLeast(1f)).coerceIn(0f, 1f),
                         pivotFractionY = (rect.center.y / size.height.coerceAtLeast(1f)).coerceIn(0f, 1f),
@@ -588,7 +588,7 @@ fun UnifiedMiniPlayerHost(
                     val f = currentFrame()
                     val rect = f.containerRect
                     val jelly = f.containerJelly
-                    val applyJellyTranslationY = sheetState.morphDirection != MiniPlayerMorphDirection.COLLAPSING
+                    val applyJellyTranslationY = sheetState.geometryDirection != MiniPlayerMorphDirection.COLLAPSING
                     transformOrigin = TransformOrigin(
                         pivotFractionX = (rect.center.x / size.width.coerceAtLeast(1f)).coerceIn(0f, 1f),
                         pivotFractionY = (rect.center.y / size.height.coerceAtLeast(1f)).coerceIn(0f, 1f),
@@ -902,7 +902,7 @@ fun UnifiedMiniPlayerHost(
                 val baseHeightDp = with(density) { activeTarget.rect.height.coerceAtLeast(1f).toDp() }
                 fun currentDynamicArtworkAlpha(): Float = computeMiniPlayerDynamicArtworkAlpha(
                     progress = sheetState.progress,
-                    direction = sheetState.morphDirection,
+                    direction = sheetState.geometryDirection,
                     dynamicArtworkActive = isDynamicArtworkActive,
                     useCompactArtworkAnchor = useCompactArtworkAnchor,
                 )

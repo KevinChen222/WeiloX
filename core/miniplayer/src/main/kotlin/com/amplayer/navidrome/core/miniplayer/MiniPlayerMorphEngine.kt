@@ -325,12 +325,7 @@ object MiniPlayerMorphEngine {
             val cRight = (baseRight + sideJellySpreadPx).coerceAtMost(fullContainerRect.right)
             val cTop = baseTop + topDipPx
             val cBottom = (baseBottom + bottomJellyCradlePx).coerceAtMost(fullContainerRect.bottom)
-            containerRect = Rect(
-                cLeft,
-                cTop,
-                cRight.coerceAtLeast(cLeft + 1f),
-                cBottom.coerceAtLeast(cTop + 1f),
-            )
+            containerRect = Rect(cLeft, cTop, cRight.coerceAtLeast(cLeft + 1f), cBottom.coerceAtLeast(cTop + 1f))
             containerJelly = AmJellyPhysics.computeCollapseBoundaryJelly(smoothLowerBreach)
 
             val midCorner = maxOf(miniCornerRadiusPx, screenCornerRadiusPx)
@@ -340,7 +335,12 @@ object MiniPlayerMorphEngine {
                 lerp(midCorner, miniCornerRadiusPx, AmJellyPhysics.smoothstep((u - 0.5f) * 2f))
             }
             val maxLegalCorner = (containerRect.height * 0.5f).coerceAtLeast(0f)
-            containerCornerPx = rawCorner.coerceIn(0f, maxLegalCorner)
+            // Canceled collapse drags stay on COLLAPSING geometry back to p -> 1f; clear corner at settle.
+            containerCornerPx = if (expandedHandoffLatched || (p >= SETTLED_HANDOFF_PROGRESS && !isDragging && upperBreach <= 0.0005f)) {
+                0f
+            } else {
+                rawCorner.coerceIn(0f, maxLegalCorner)
+            }
 
             // Cover glides directly & cleanly into resting MiniPlayer thumbnail slot (zero sideways
             // J-hook detour), staying above the fading title row early (`c1 = 0.10`) before
@@ -360,8 +360,8 @@ object MiniPlayerMorphEngine {
             // Staggered after outer vessel returns ([0.54, 0.18]): MiniPlayer chrome starts
             // revealing at p = 0.38 and reaches full 1.0f at p = 0.12 before resting handoff.
             miniChromeAlpha = (1f - AmJellyPhysics.smootherstep(((p - 0.12f) / 0.26f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
-            fullBackgroundAlpha = computeFullBackgroundAlpha(p, expandedHandoffLatched = false, isDragging = isDragging, useCompactArtworkAnchor = useCompactArtworkAnchor)
-            fullContentAlpha = unifiedContentRevealAlpha(p, MiniPlayerMorphDirection.COLLAPSING)
+            fullBackgroundAlpha = computeFullBackgroundAlpha(p, expandedHandoffLatched, isDragging, useCompactArtworkAnchor)
+            fullContentAlpha = if (expandedHandoffLatched && !isDragging) 1f else unifiedContentRevealAlpha(p, MiniPlayerMorphDirection.COLLAPSING)
             morphSurfaceAlpha = 1f
         }
 

@@ -1,0 +1,290 @@
+package com.amplayer.navidrome.ui.artwork
+
+import androidx.compose.ui.geometry.Rect
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
+import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkTopBorderDetector
+import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
+import com.amplayer.navidrome.core.jelly.JellyZoomFrame
+import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AnimatedArtworkSingleFeatherStageTest {
+
+    @Test
+    fun `BUG-07 single feather stage eliminates bottom feather band double-alpha pulse flash across full dissolve`() {
+        val featherSamples = FeatheredAnimatedArtworkView.FEATHER_STOP_ALPHAS.toList() + listOf(0.5f, 0.25f, 0.75f)
+        val dissolveSamples = listOf(1f, 0.95f, 0.75f, 0.5f, 0.25f, 0.05f, 0f)
+        val stageAlphas = listOf(0f, 0.35f, 0.7f, 1f)
+
+        for (stageAlpha in stageAlphas) {
+            for (f in featherSamples) {
+                val expected = f * stageAlpha
+                // State 1: Fully frozen (live TextureView alpha = 0f, frozen overlay alpha = 1f)
+                assertEquals(
+                    "Frozen hold alpha must equal f*stageAlpha at f=$f, stage=$stageAlpha",
+                    expected,
+                    computeSingleFeatherStageEffectiveAlpha(
+                        featherAlpha = f,
+                        liveVisible = false,
+                        frozenOverlayAlpha = 1f,
+                        stageAlpha = stageAlpha,
+                    ),
+                    1e-6f,
+                )
+                // State 2: Dissolve (live TextureView alpha = 1f, frozen overlay alpha d: 1 -> 0)
+                for (d in dissolveSamples) {
+                    val actual = computeSingleFeatherStageEffectiveAlpha(
+                        featherAlpha = f,
+                        liveVisible = true,
+                        frozenOverlayAlpha = d,
+                        stageAlpha = stageAlpha,
+                    )
+                    assertEquals(
+                        "Single-feather dissolve must remain strictly invariant at f=$f, d=$d, stage=$stageAlpha",
+                        expected,
+                        actual,
+                        1e-6f,
+                    )
+                }
+            }
+        }
+
+        // Contrast with legacy dual-feather SrcOver: f=0.5, d=1.0 spiked to 0.75 (+0.25 flash), now 0.50 (0.0 delta).
+        val legacyDualFeatherMid = 0.5f + 1.0f * 0.5f * (1f - 0.5f)
+        assertEquals(0.75f, legacyDualFeatherMid, 1e-6f)
+        assertEquals(
+            0.5f,
+            computeSingleFeatherStageEffectiveAlpha(featherAlpha = 0.5f, liveVisible = true, frozenOverlayAlpha = 1f),
+            1e-6f,
+        )
+
+        // Non-finite inputs sanitize safely to 0f.
+        assertEquals(0f, computeSingleFeatherStageEffectiveAlpha(Float.NaN, true, 1f, 1f), 1e-6f)
+        assertEquals(0f, computeSingleFeatherStageEffectiveAlpha(0.5f, true, Float.NaN, Float.NaN), 1e-6f)
+    }
+
+    @Test
+    fun `BUG-07 computeFrozenOverlayDrawTransform matches TextureView trimmed center-crop matrix identically`() {
+        data class Case(
+            val viewW: Int,
+            val viewH: Int,
+            val bmpW: Int,
+            val bmpH: Int,
+            val videoAspectRatio: Float,
+            val margins: VideoEdgeMargins,
+        )
+
+        val cases = listOf(
+            Case(1080, 1498, 404, 540, 0.75f, VideoEdgeMargins(trimTopFraction = 0.04f, trimBottomFraction = 0.02f)),
+            Case(1080, 1498, 540, 540, 1.0f, VideoEdgeMargins(trimTopFraction = 0.0395f, trimBottomFraction = 0f)),
+            Case(1080, 1685, 304, 540, 0.5625f, VideoEdgeMargins()),
+            Case(1080, 1280, 384, 384, 1.0f, VideoEdgeMargins(trimTopFraction = 0.015f, trimBottomFraction = 0.015f)),
+        )
+        val probeUv = listOf(0f to 0f, 0.5f to 0.5f, 1f to 1f, 0.25f to 0.75f)
+
+        for (c in cases) {
+            val w = c.viewW.toFloat()
+            val h = c.viewH.toFloat()
+            val tvTrim = AnimatedArtworkTopBorderDetector.computeTrimmedCenterCropTransform(
+                viewWidth = c.viewW,
+                viewHeight = c.viewH,
+                videoAspectRatio = c.videoAspectRatio,
+                margins = c.margins,
+            )
+            val overlay = computeFrozenOverlayDrawTransform(
+                viewWidth = c.viewW,
+                viewHeight = c.viewH,
+                bitmapWidth = c.bmpW,
+                bitmapHeight = c.bmpH,
+                videoAspectRatio = c.videoAspectRatio,
+                edgeMargins = c.margins,
+            )
+            assertEquals(tvTrim, overlay.trim)
+
+            val points = probeUv + listOf(0f to c.margins.sanitizedTop, 1f to (1f - c.margins.sanitizedBottom))
+            for ((u, v) in points) {
+                val tvX = (u * w - w * 0.5f) * tvTrim.scaleX + w * 0.5f
+                val tvY = (v * h - h * 0.5f) * tvTrim.scaleY + h * 0.5f + tvTrim.translateYPx
+                val (ovX, ovY) = overlay.mapBitmapPoint(u * c.bmpW.toFloat(), v * c.bmpH.toFloat())
+                assertEquals("X mismatch for $c at ($u,$v)", tvX, ovX, 1e-3f)
+                assertEquals("Y mismatch for $c at ($u,$v)", tvY, ovY, 1e-3f)
+            }
+        }
+
+        // Null videoAspectRatio falls back to bitmap aspect ratio (preserves 1:1 square inside tall stage).
+        val nullRatioTransform = computeFrozenOverlayDrawTransform(
+            viewWidth = 1080,
+            viewHeight = 1440,
+            bitmapWidth = 540,
+            bitmapHeight = 540,
+            videoAspectRatio = null,
+        )
+        assertEquals(nullRatioTransform.scaleX, nullRatioTransform.scaleY, 1e-4f)
+
+        // Degenerate zero dimensions safely return identity.
+        val zero = computeFrozenOverlayDrawTransform(0, 1440, 540, 540, 1f)
+        assertEquals(1f, zero.scaleX, 1e-6f)
+        assertEquals(1f, zero.scaleY, 1e-6f)
+        assertEquals(0f, zero.translateX, 1e-6f)
+        assertEquals(0f, zero.translateY, 1e-6f)
+    }
+
+    @Test
+    fun `BUG-07 shouldInvalidateFrozenOverlayAlpha skips sub-threshold jitter and honors endpoints`() {
+        assertFalse(shouldInvalidateFrozenOverlayAlpha(0f, 0f))
+        assertFalse(shouldInvalidateFrozenOverlayAlpha(0.0005f, 0f))
+        assertFalse(shouldInvalidateFrozenOverlayAlpha(1f, 1f))
+        assertFalse(shouldInvalidateFrozenOverlayAlpha(0.500f, 0.5015f))
+        assertFalse(shouldInvalidateFrozenOverlayAlpha(0.500f, 0.4985f))
+
+        assertTrue(shouldInvalidateFrozenOverlayAlpha(0.500f, 0.5025f))
+        assertTrue(shouldInvalidateFrozenOverlayAlpha(0.500f, 0.4975f))
+        assertTrue(shouldInvalidateFrozenOverlayAlpha(0.0015f, 0f))
+        assertTrue(shouldInvalidateFrozenOverlayAlpha(0f, 0.0015f))
+        assertTrue(shouldInvalidateFrozenOverlayAlpha(0.999f, 1f))
+        assertFalse(shouldInvalidateFrozenOverlayAlpha(Float.NaN, 0f))
+    }
+
+    @Test
+    fun `BUG-05 resolveAlbumDetailFrozenFrameState isolates paused frame from Frame-0 poster during drag`() {
+        // 1. Entering drag while live video plays, Frame-0 sync capture succeeds -> immediately shows exact paused frame.
+        val dragSyncHit = resolveAlbumDetailFrozenFrameState(
+            displayFrameRole = AnimatedArtworkDisplayFrameRole.PAUSED_CURRENT_FRAME,
+            isClosing = false,
+            isDragging = true,
+            shouldRenderDynamicLayer = true,
+            isDecoderFirstFrameLive = true,
+            shouldDecodeNow = false,
+            hasFreshPausedFrame = false,
+            immediateCaptured = "paused@5s",
+            closingControllerFrame = "poster@0s",
+            cachedHandoffFrame = null,
+            pausedCurrentFrame = "stale@2s",
+            firstFramePoster = "poster@0s",
+        )
+        assertEquals("paused@5s", dragSyncHit.activeFrozenFrame)
+        assertTrue(dragSyncHit.shouldShowFrozenFrame)
+
+        // 2. Safety fallback: drag starts while live TextureView is active, sync readback returned null ->
+        //    MUST stay on paused live TextureView (shouldShowFrozenFrame == false), NEVER flash Frame-0 poster or stale capture!
+        val dragSafetyFallback = resolveAlbumDetailFrozenFrameState(
+            displayFrameRole = AnimatedArtworkDisplayFrameRole.PAUSED_CURRENT_FRAME,
+            isClosing = false,
+            isDragging = true,
+            shouldRenderDynamicLayer = true,
+            isDecoderFirstFrameLive = true,
+            shouldDecodeNow = false,
+            hasFreshPausedFrame = false,
+            immediateCaptured = null,
+            closingControllerFrame = "poster@0s",
+            cachedHandoffFrame = null,
+            pausedCurrentFrame = "stale@2s",
+            firstFramePoster = "poster@0s",
+        )
+        assertNull(dragSafetyFallback.activeFrozenFrame)
+        assertFalse(dragSafetyFallback.shouldShowFrozenFrame)
+
+        // 3. Subsequent drag frame once fresh paused capture has landed -> holds exact paused frame.
+        val dragFreshHeld = resolveAlbumDetailFrozenFrameState(
+            displayFrameRole = AnimatedArtworkDisplayFrameRole.PAUSED_CURRENT_FRAME,
+            isClosing = false,
+            isDragging = true,
+            shouldRenderDynamicLayer = true,
+            isDecoderFirstFrameLive = true,
+            shouldDecodeNow = false,
+            hasFreshPausedFrame = true,
+            immediateCaptured = null,
+            closingControllerFrame = "paused@5s",
+            cachedHandoffFrame = null,
+            pausedCurrentFrame = "paused@5s",
+            firstFramePoster = "poster@0s",
+        )
+        assertEquals("paused@5s", dragFreshHeld.activeFrozenFrame)
+        assertTrue(dragFreshHeld.shouldShowFrozenFrame)
+
+        // 4. Drag started before decoder ever rendered live -> falls back to firstFramePoster (no black flash).
+        val dragBeforeLive = resolveAlbumDetailFrozenFrameState(
+            displayFrameRole = AnimatedArtworkDisplayFrameRole.PAUSED_CURRENT_FRAME,
+            isClosing = false,
+            isDragging = true,
+            shouldRenderDynamicLayer = true,
+            isDecoderFirstFrameLive = false,
+            shouldDecodeNow = false,
+            hasFreshPausedFrame = false,
+            immediateCaptured = null,
+            closingControllerFrame = null,
+            cachedHandoffFrame = null,
+            pausedCurrentFrame = null,
+            firstFramePoster = "poster@0s",
+        )
+        assertEquals("poster@0s", dragBeforeLive.activeFrozenFrame)
+        assertTrue(dragBeforeLive.shouldShowFrozenFrame)
+
+        // 5. Fresh OPENING keeps FIRST_FRAME poster priority.
+        val freshOpening = resolveAlbumDetailFrozenFrameState(
+            displayFrameRole = AnimatedArtworkDisplayFrameRole.FIRST_FRAME,
+            isClosing = false,
+            isDragging = false,
+            shouldRenderDynamicLayer = true,
+            isDecoderFirstFrameLive = false,
+            shouldDecodeNow = false,
+            hasFreshPausedFrame = false,
+            immediateCaptured = null,
+            closingControllerFrame = null,
+            cachedHandoffFrame = null,
+            pausedCurrentFrame = "stale@2s",
+            firstFramePoster = "poster@0s",
+        )
+        assertEquals("poster@0s", freshOpening.activeFrozenFrame)
+        assertTrue(freshOpening.shouldShowFrozenFrame)
+    }
+
+    @Test
+    fun `BUG-02 resolveAlbumZoomSharedArtworkRect fills full containerRect on dynamic CLOSING while keeping OPENING unchanged`() {
+        val containerRect = Rect(left = 100f, top = 120f, right = 900f, bottom = 1420f) // 800 x 1300 tall card
+        val artworkRect = Rect(left = 200f, top = 260f, right = 800f, bottom = 860f) // 600 x 600 inner square
+        val sourceBounds = Rect(left = 60f, top = 820f, right = 480f, bottom = 1240f) // 1:1 grid tile
+        val frame = JellyZoomFrame(
+            containerRect = containerRect,
+            containerCornerRadiusPx = 48f,
+            contentScale = 0.74f,
+            artworkRect = artworkRect,
+            artworkCornerDp = 16f,
+            detailContentAlpha = 0.5f,
+            topChromeAlpha = 0.5f,
+            cardBackgroundAlpha = 1f,
+            backdropScrimAlpha = 0.5f,
+            isSharedArtworkVisible = true,
+            isHeroArtworkVisible = false,
+            clipContainer = true,
+        )
+
+        // Dynamic CLOSING at blend=1f must fill the FULL containerRect (zero bottom dark chin).
+        val closingFull = resolveAlbumZoomSharedArtworkRect(frame, sourceBounds, 1f, JellyZoomPhase.CLOSING)
+        assertEquals(containerRect, closingFull)
+
+        // Dynamic CLOSING at blend=0.5f lerps smoothly from artworkRect -> full containerRect by smoothstep(0.5f)=0.5f.
+        val closingHalf = resolveAlbumZoomSharedArtworkRect(frame, sourceBounds, 0.5f, JellyZoomPhase.CLOSING)
+        val expectedHalfT = AnimatedArtworkTransitionMath.smoothstep(0.5f)
+        assertEquals(artworkRect.left + (containerRect.left - artworkRect.left) * expectedHalfT, closingHalf.left, 1e-3f)
+        assertEquals(artworkRect.top + (containerRect.top - artworkRect.top) * expectedHalfT, closingHalf.top, 1e-3f)
+        assertEquals(artworkRect.right + (containerRect.right - artworkRect.right) * expectedHalfT, closingHalf.right, 1e-3f)
+        assertEquals(artworkRect.bottom + (containerRect.bottom - artworkRect.bottom) * expectedHalfT, closingHalf.bottom, 1e-3f)
+
+        // Dynamic OPENING stays unchanged: top-anchored square matching source aspect (800x800 at top of containerRect).
+        val openingFull = resolveAlbumZoomSharedArtworkRect(frame, sourceBounds, 1f, JellyZoomPhase.OPENING)
+        assertEquals(Rect(100f, 120f, 900f, 920f), openingFull)
+
+        // Static / non-finite / non-OPENING-or-CLOSING phases return frame.artworkRect untouched.
+        assertEquals(artworkRect, resolveAlbumZoomSharedArtworkRect(frame, sourceBounds, 0f, JellyZoomPhase.CLOSING))
+        assertEquals(artworkRect, resolveAlbumZoomSharedArtworkRect(frame, sourceBounds, 0f, JellyZoomPhase.OPENING))
+        assertEquals(artworkRect, resolveAlbumZoomSharedArtworkRect(frame, sourceBounds, Float.NaN, JellyZoomPhase.CLOSING))
+        assertEquals(artworkRect, resolveAlbumZoomSharedArtworkRect(frame, sourceBounds, 1f, JellyZoomPhase.DRAGGING))
+        assertEquals(artworkRect, resolveAlbumZoomSharedArtworkRect(frame, sourceBounds, 1f, JellyZoomPhase.CANCELING))
+        assertEquals(artworkRect, resolveAlbumZoomSharedArtworkRect(frame, sourceBounds, 1f, JellyZoomPhase.SETTLED))
+    }
+}

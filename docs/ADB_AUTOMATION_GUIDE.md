@@ -104,7 +104,7 @@ adb -s "$SERIAL" shell content call --uri content://com.amplayer.navidrome.debug
 # 1. 检查能力与会话状态；自动启动/续期/停止预授权会话（需解锁且 WeiloX 前台）
 adb -s "$SERIAL" shell content read --uri content://com.amplayer.navidrome.debug/v1/capabilities
 adb -s "$SERIAL" shell content call --uri content://com.amplayer.navidrome.debug --method session_status
-adb -s "$SERIAL" shell content call --uri content://com.amplayer.navidrome.debug --method start_session --extra durationMin:s:30 --extra scopes:s:ui_read_nav,diagnostics,screenshots
+adb -s "$SERIAL" shell content call --uri content://com.amplayer.navidrome.debug --method start_session --extra durationMin:s:30 --extra scopes:s:ui_read_nav,ui_act,diagnostics,screenshots
 adb -s "$SERIAL" shell content call --uri content://com.amplayer.navidrome.debug --method renew_session --extra durationMin:s:30
 adb -s "$SERIAL" shell content call --uri content://com.amplayer.navidrome.debug --method stop_session --extra reason:s:test_complete
 
@@ -176,9 +176,9 @@ adb -s "$SERIAL" shell content call --uri content://com.amplayer.navidrome.debug
 | 模式 | 所需权限范围 | 摘要说明 |
 | :--- | :--- | :--- |
 | `off` | 无 | 默认模式。普通导航，无任何诊断开销。 |
-| `trace` | `diagnostics`（若导航则需 `ui_read_nav`） | 时钟锚点、`steps.jsonl`、增量编码的 `frames.jsonl`、脱敏 `logs.jsonl` 与 `summary.json`。 |
-| `shots` | `screenshots`（若导航则需 `ui_read_nav`） | `trace` + 经由 `/v1/shots/<requestId>/<node>` 流式回传的检查点同步 PNG 截图。 |
-| `video` | `screenrecord`（若导航则需 `ui_read_nav`） | `trace` + 经由 `/v1/recording/<id>` 上传为 `screen.mp4`（`manifest.json.videoFile = "screen.mp4"`）并在 `video-index.jsonl` 中建立索引的 `screenrecord` MP4（支持 `--extra syncMarker:s:true` 120Hz 角落标记自动对齐）。进入敏感页面时自动中止并丢弃视频（`videoFile = null`）。 |
+| `trace` | `diagnostics`（导航需 `ui_read_nav`，`act` 需 `ui_act`） | 时钟锚点、`steps.jsonl`、增量编码的 `frames.jsonl`、脱敏 `logs.jsonl` 与 `summary.json`。 |
+| `shots` | `screenshots`（导航需 `ui_read_nav`，`act` 需 `ui_act`） | `trace` + 经由 `/v1/shots/<requestId>/<node>` 流式回传的检查点同步 PNG 截图。 |
+| `video` | `screenrecord`（导航需 `ui_read_nav`，`act` 需 `ui_act`） | `trace` + 经由 `/v1/recording/<id>` 上传为 `screen.mp4`（`manifest.json.videoFile = "screen.mp4"`）并在 `video-index.jsonl` 中建立索引的 `screenrecord` MP4（支持 `--extra syncMarker:s:true` 120Hz 角落标记自动对齐）。进入敏感页面时自动中止并丢弃视频（`videoFile = null`）。 |
 
 ### 按源选择性采集示例
 
@@ -227,6 +227,14 @@ adb -s "$SERIAL" exec-out "content read --uri content://com.amplayer.navidrome.d
 > **隐私警告（`screenrecord` 权限范围）**：`screenrecord` 会录制整个可见 Android 屏幕，务必保留 `trap` 发送 `SIGINT` 并清理临时目录。
 >
 > **Windows PowerShell 注意事项**：在 PowerShell 中向 `adb -s $SERIAL shell` 传入多行设备端 sh 脚本时，**务必使用单引号 here-string `@' ... '@`**（不要用双引号 `@" ... "@`），防止 PowerShell 提前展开设备端变量（如 `$d`、`$rec`、`$$`、`$sp`、`$DONE_LINE`），并通过 `$script.Replace('__REQ_ID__', $REQ_ID)` 注入请求 ID；同时将 `\r\n` 规范为 `\n` 后再传给 `adb shell`。ZIP 内主录屏路径统一为根目录 **`screen.mp4`**（同步记录于 `manifest.json.videoFile`）。
+>
+> **录制按钮点击 / 关闭转场（`act` 会话）**：通过 `prepare` + `start` 录制按钮点击或返回动效（如 `library.album.detail.back`、`player.collapse`）时，需传入 `--extra method:s:act --extra action:s:click`（或直接传 `--extra action:s:click`，要求会话具备 `ui_act` 与 `screenrecord` 权限）；未传 `method:s:act` 与 `action` 时 `prepare` 默认执行 `goto`：
+> ```bash
+> adb -s "$SERIAL" shell content call --uri content://com.amplayer.navidrome.debug \
+>   --method prepare --arg library.album.detail.back --extra capture:s:video \
+>   --extra method:s:act --extra action:s:click --extra preRollMs:s:300 --extra postRollMs:s:500 \
+>   --extra syncMarker:s:true --extra requestId:s:"video-album-back-001"
+> ```
 
 ```bash
 REQ_ID="video-lib-001"

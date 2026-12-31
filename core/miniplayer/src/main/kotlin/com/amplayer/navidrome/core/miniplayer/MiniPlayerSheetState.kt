@@ -73,6 +73,18 @@ class MiniPlayerSheetState(
         private set
 
     /**
+     * Curve/geometry direction for morph rendering: stays [MiniPlayerMorphDirection.COLLAPSING]
+     * while springing back from a canceled pull-down or predictive-back drag so asymmetric
+     * expand/collapse geometry curves stay C0-continuous across release.
+     */
+    val geometryDirection: MiniPlayerMorphDirection
+        get() = if (morphDirection == MiniPlayerMorphDirection.COLLAPSING || lastExpandOriginWasDragCancel) {
+            MiniPlayerMorphDirection.COLLAPSING
+        } else {
+            MiniPlayerMorphDirection.EXPANDING
+        }
+
+    /**
      * True while the unified morph container owns the MiniPlayer visual; switches back to `false`
      * atomically alongside [isMorphMounted] so two translucent glass pills never stack on the same
      * VSync frame.

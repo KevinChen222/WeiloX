@@ -556,4 +556,68 @@ class UiNavigationPlannerTest {
         assertTrue(headerInLyrics.reachable)
         assertTrue(headerInLyrics.steps.isEmpty())
     }
+
+    @Test
+    fun `plans tab roots to dismiss album detail or zoom overlays while staying no-op on clean tab root`() {
+        val cleanHome = UiNavigationPlanner.plan(
+            UiHostSnapshot(currentPage = "home", currentTab = "home"),
+            "tab.home",
+        )
+        assertTrue(cleanHome.reachable)
+        assertTrue("Clean home tab.home should return 0 steps (already_there)", cleanHome.steps.isEmpty())
+
+        val homeWithZoomOverlay = UiNavigationPlanner.plan(
+            UiHostSnapshot(
+                currentPage = "library.album.detail",
+                currentTab = "home",
+                currentEntityId = "alb-7",
+                activeOverlay = "library.album.detail",
+            ),
+            "tab.home",
+        )
+        assertTrue(homeWithZoomOverlay.reachable)
+        assertEquals(listOf(UiNavigationPlanner.STEP_SELECT_TAB), homeWithZoomOverlay.steps.map { it.action })
+        assertEquals("home", homeWithZoomOverlay.steps.single().params["tab"])
+
+        val homePageWithZoomOverlayOnly = UiNavigationPlanner.plan(
+            UiHostSnapshot(
+                currentPage = "home",
+                currentTab = "home",
+                activeOverlay = "library.album.detail",
+            ),
+            "tab.home",
+        )
+        assertTrue(homePageWithZoomOverlayOnly.reachable)
+        assertEquals(listOf(UiNavigationPlanner.STEP_SELECT_TAB), homePageWithZoomOverlayOnly.steps.map { it.action })
+        assertEquals("home", homePageWithZoomOverlayOnly.steps.single().params["tab"])
+
+        val libraryDetailToTabLibrary = UiNavigationPlanner.plan(
+            UiHostSnapshot(
+                currentPage = "library.album.detail",
+                currentTab = "library",
+                currentEntityId = "alb-7",
+            ),
+            "tab.library",
+        )
+        assertTrue(libraryDetailToTabLibrary.reachable)
+        assertEquals(listOf(UiNavigationPlanner.STEP_SELECT_TAB), libraryDetailToTabLibrary.steps.map { it.action })
+        assertEquals("library", libraryDetailToTabLibrary.steps.single().params["tab"])
+
+        val homeToTabSearch = UiNavigationPlanner.plan(
+            UiHostSnapshot(currentPage = "home", currentTab = "home"),
+            "tab.search",
+        )
+        assertTrue(homeToTabSearch.reachable)
+        assertEquals(listOf(UiNavigationPlanner.STEP_SELECT_TAB), homeToTabSearch.steps.map { it.action })
+        assertEquals("search", homeToTabSearch.steps.single().params["tab"])
+
+        val albumNoZoom = UiNavigationPlanner.plan(
+            UiHostSnapshot(currentPage = "library.albums", currentTab = "library"),
+            "library.album.detail",
+            args = mapOf("albumId" to "alb-7", "noZoom" to "true"),
+        )
+        assertTrue(albumNoZoom.reachable)
+        assertEquals(listOf(UiNavigationPlanner.STEP_OPEN_ITEM), albumNoZoom.steps.map { it.action })
+        assertEquals("true", albumNoZoom.steps.single().params["noZoom"])
+    }
 }
