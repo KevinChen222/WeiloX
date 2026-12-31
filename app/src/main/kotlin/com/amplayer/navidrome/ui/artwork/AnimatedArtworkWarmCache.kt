@@ -49,6 +49,7 @@ data class WarmCachedArtwork(
     val cacheKey: String, val spec: PluginAnimatedArtworkSpec, val edgeSample: AnimatedArtworkEdgeSample? = null,
     val edgeMargins: VideoEdgeMargins = VideoEdgeMargins(), val posterBitmap: ImageBitmap? = null,
     val pluginRevisionKey: String? = null, val videoAspectRatio: Float? = null,
+    val posterCapturedAtFrameZero: Boolean = false,
 )
 
 @Serializable private data class WarmIndexFileDto(val version: Int = 1, val entries: List<WarmIndexEntryDto> = emptyList())
@@ -56,6 +57,7 @@ data class WarmCachedArtwork(
     val key: String, val spec: PluginAnimatedArtworkSpec, val edgeSample: PersistedEdgeSampleDto? = null,
     val trimTop: Float = 0f, val trimBottom: Float = 0f, val posterHash: String? = null,
     val pluginRevisionKey: String? = null, val lastAccessMs: Long = 0L, val videoAspectRatio: Float? = null,
+    val posterCapturedAtFrameZero: Boolean = false,
 )
 @Serializable private data class PersistedEdgeSampleDto(
     val bL: Int, val bT: Int, val bR: Int, val bB: Int, val top: Int, val bot: Int, val botL: Int, val botR: Int,
@@ -84,7 +86,7 @@ class AnimatedArtworkWarmCache internal constructor(
         val key: String, val spec: PluginAnimatedArtworkSpec, val edgeSample: AnimatedArtworkEdgeSample?,
         val edgeMargins: VideoEdgeMargins, val posterHash: String?, val pluginRevisionKey: String?,
         val restoredFromDisk: Boolean, var localFileVerified: Boolean, var lastAccessMs: Long,
-        val videoAspectRatio: Float? = null,
+        val videoAspectRatio: Float? = null, val posterCapturedAtFrameZero: Boolean = false,
     )
 
     private val lock = Any()
@@ -134,6 +136,7 @@ class AnimatedArtworkWarmCache internal constructor(
         return WarmCachedArtwork(
             candidate.key, candidate.spec, candidate.edgeSample, candidate.edgeMargins,
             posterBitmap, candidate.pluginRevisionKey, candidate.videoAspectRatio,
+            candidate.posterCapturedAtFrameZero,
         )
     }
 
@@ -171,12 +174,15 @@ class AnimatedArtworkWarmCache internal constructor(
         }
     }
 
-    /** Records a live/extracted frame into RAM and (when allowed) disk, detecting baked video borders. */
+    /**
+     * Records a live/extracted frame into RAM and (when allowed) disk, detecting baked video borders.
+     * Poster pixels are written ONLY when [isTrueFirstFrame] is `true` OR no poster exists yet.
+     */
     fun recordWarmArtwork(
         album: Album, songs: List<Song>, prefs: AnimatedArtworkPrefsSnapshot, spec: PluginAnimatedArtworkSpec,
         capturedBitmap: Bitmap?, edgeSample: AnimatedArtworkEdgeSample? = null,
         explicitEdgeMargins: VideoEdgeMargins? = null, pluginRevisionKey: String? = null,
-        videoAspectRatio: Float? = null,
+        videoAspectRatio: Float? = null, isTrueFirstFrame: Boolean = false,
     ): VideoEdgeMargins {
         if (!spec.hasPlayableVideo) return VideoEdgeMargins()
         ensureLoaded()
@@ -185,37 +191,64 @@ class AnimatedArtworkWarmCache internal constructor(
             ?: (VideoEdgeMargins() to edgeSample)
         val margins = explicitEdgeMargins ?: detectedMargins
         val existing = synchronized(lock) { entries[key] }
-        val posterHash = if (capturedBitmap != null) sha256Hex16(key) else existing?.posterHash
-        val ramBitmap = capturedBitmap?.let { downscaleForPoster(it, MAX_POSTER_DIM_PX) }
+        val shouldWritePoster = shouldWriteWarmPoster(capturedBitmap != null, existing?.posterHash != null, isTrueFirstFrame)
+        val ramBitmap = if (shouldWritePoster) capturedBitmap?.let { downscaleForPoster(it, MAX_POSTER_DIM_PX) } else null
+        val ramImage = ramBitmap?.let { runCatching { it.asImageBitmap() }.getOrNull() }
+        val resolvedEdge = edgeSample ?: if (shouldWritePoster) (detectedEdge ?: existing?.edgeSample) else (existing?.edgeSample ?: detectedEdge)
+        commitWarmEntry(
+            key, album, spec, existing, resolvedEdge, margins, pluginRevisionKey, videoAspectRatio,
+            shouldWritePoster, isTrueFirstFrame, ramImage,
+            diskPosterWriter = ramBitmap?.let { bmp -> { tmp: File -> posterEncoder(bmp, tmp) } },
+            onFinished = { inRam -> if (!inRam && ramBitmap != null && ramBitmap !== capturedBitmap && !ramBitmap.isRecycled) ramBitmap.recycle() },
+        )
+        return margins
+    }
+
+    internal fun recordWarmPosterForTest(
+        album: Album, songs: List<Song>, prefs: AnimatedArtworkPrefsSnapshot, spec: PluginAnimatedArtworkSpec,
+        posterImage: ImageBitmap?, diskPosterBytes: ByteArray? = null,
+        isTrueFirstFrame: Boolean = false, pluginRevisionKey: String? = null, videoAspectRatio: Float? = null,
+    ) {
+        if (!spec.hasPlayableVideo) return
+        ensureLoaded()
+        val key = buildCacheKey(album, songs, prefs)
+        val existing = synchronized(lock) { entries[key] }
+        val shouldWritePoster = shouldWriteWarmPoster(posterImage != null || diskPosterBytes != null, existing?.posterHash != null, isTrueFirstFrame)
+        commitWarmEntry(
+            key, album, spec, existing, existing?.edgeSample, existing?.edgeMargins ?: VideoEdgeMargins(),
+            pluginRevisionKey, videoAspectRatio, shouldWritePoster, isTrueFirstFrame,
+            ramImage = if (shouldWritePoster) posterImage else null,
+            diskPosterWriter = if (shouldWritePoster && diskPosterBytes != null) { tmp: File -> tmp.writeBytes(diskPosterBytes); true } else null,
+        )
+    }
+
+    private fun commitWarmEntry(
+        key: String, album: Album, spec: PluginAnimatedArtworkSpec, existing: StoredEntry?,
+        edgeSample: AnimatedArtworkEdgeSample?, margins: VideoEdgeMargins, pluginRevisionKey: String?,
+        videoAspectRatio: Float?, shouldWritePoster: Boolean, isTrueFirstFrame: Boolean,
+        ramImage: ImageBitmap?, diskPosterWriter: ((File) -> Boolean)?, onFinished: (Boolean) -> Unit = {},
+    ) {
+        val posterHash = if (shouldWritePoster) sha256Hex16(key) else existing?.posterHash
+        val frameZeroVerified = if (shouldWritePoster) isTrueFirstFrame else (existing?.posterCapturedAtFrameZero ?: false)
         val effectiveRev = pluginRevisionKey ?: synchronized(lock) { activePluginRevisions[album.serverId] }
         val effectiveAspectRatio = sanitizeVideoAspectRatio(videoAspectRatio) ?: existing?.videoAspectRatio ?: spec.normalizedAspectRatio
         val entry = StoredEntry(
-            key, spec, edgeSample ?: detectedEdge ?: existing?.edgeSample, margins, posterHash,
-            effectiveRev, false, true, System.currentTimeMillis(), effectiveAspectRatio,
+            key, spec, edgeSample, margins, posterHash, effectiveRev,
+            false, true, System.currentTimeMillis(), effectiveAspectRatio, frameZeroVerified,
         )
         var storedInRam = false
         synchronized(lock) {
             entries[key] = entry; trimEntriesLocked()
-            if (posterHash != null && ramBitmap != null) {
-                runCatching { ramBitmap.asImageBitmap() }.getOrNull()?.let {
-                    ramPosters[posterHash] = it
-                    storedInRam = true
-                }
-            }
+            if (shouldWritePoster && posterHash != null && ramImage != null) { ramPosters[posterHash] = ramImage; storedInRam = true }
         }
-        val persist = shouldPersistToDisk(spec)
-        if (persist) {
+        if (shouldPersistToDisk(spec)) {
             dispatchIo {
-                if (posterHash != null && ramBitmap != null) {
-                    writePosterToDisk(posterHash, ramBitmap)
-                    if (!storedInRam && ramBitmap !== capturedBitmap && !ramBitmap.isRecycled) ramBitmap.recycle()
+                if (shouldWritePoster && posterHash != null && diskPosterWriter != null) {
+                    writePosterToDisk(posterHash, diskPosterWriter); onFinished(storedInRam)
                 }
                 persistIndexToDisk()
             }
-        } else if (!storedInRam && ramBitmap != null && ramBitmap !== capturedBitmap && !ramBitmap.isRecycled) {
-            ramBitmap.recycle()
-        }
-        return margins
+        } else onFinished(storedInRam)
     }
 
     /** Reconciles installed plugin revisions across restarts, evicting stale RAM + disk entries. */
@@ -286,6 +319,7 @@ class AnimatedArtworkWarmCache internal constructor(
                     item.key, item.spec.copy(headers = emptyMap()), item.edgeSample?.toModel(),
                     VideoEdgeMargins(item.trimTop, item.trimBottom), item.posterHash, item.pluginRevisionKey,
                     true, false, item.lastAccessMs, sanitizeVideoAspectRatio(item.videoAspectRatio),
+                    item.posterCapturedAtFrameZero,
                 )
             }
             trimEntriesLocked()
@@ -338,7 +372,7 @@ class AnimatedArtworkWarmCache internal constructor(
                 WarmIndexEntryDto(
                     e.key, e.spec.copy(headers = emptyMap()), e.edgeSample?.toDto(),
                     e.edgeMargins.sanitizedTop, e.edgeMargins.sanitizedBottom, e.posterHash,
-                    e.pluginRevisionKey, e.lastAccessMs, e.videoAspectRatio,
+                    e.pluginRevisionKey, e.lastAccessMs, e.videoAspectRatio, e.posterCapturedAtFrameZero,
                 )
             }.toMutableList()
         }
@@ -353,11 +387,11 @@ class AnimatedArtworkWarmCache internal constructor(
         } catch (_: Throwable) {}
     }
 
-    private fun writePosterToDisk(posterHash: String, bitmap: Bitmap) {
+    private fun writePosterToDisk(posterHash: String, posterWriter: (File) -> Boolean) {
         try {
             postersDir.mkdirs()
             val target = File(postersDir, "$posterHash.jpg"); val tmp = File(postersDir, "$posterHash.jpg.tmp")
-            if (posterEncoder(bitmap, tmp)) { if (!tmp.renameTo(target)) { tmp.copyTo(target, overwrite = true); tmp.delete() } } else tmp.delete()
+            if (posterWriter(tmp)) { if (!tmp.renameTo(target)) { tmp.copyTo(target, overwrite = true); tmp.delete() } } else tmp.delete()
             val files = postersDir.listFiles { f -> f.isFile && f.name.endsWith(".jpg") } ?: return
             if (files.size > MAX_POSTER_FILES) { files.sortBy { it.lastModified() }; for (i in 0 until (files.size - MAX_POSTER_FILES)) files[i].delete() }
         } catch (_: Throwable) {}
@@ -386,6 +420,9 @@ class AnimatedArtworkWarmCache internal constructor(
 
         fun shouldPersistToDisk(spec: PluginAnimatedArtworkSpec): Boolean = spec.hasPlayableVideo &&
             (spec.sourceKind == AnimatedArtworkSourceKind.LOCAL_SIDECAR || spec.cacheControl?.trim()?.lowercase(Locale.ROOT).let { it != "no-store" && it != "no_store" })
+
+        internal fun shouldWriteWarmPoster(hasCapturedPoster: Boolean, hasExistingPoster: Boolean, isTrueFirstFrame: Boolean): Boolean =
+            hasCapturedPoster && (isTrueFirstFrame || !hasExistingPoster)
 
         internal fun sanitizeVideoAspectRatio(ratio: Float?): Float? = ratio?.takeIf {
             it.isFinite() && it in PluginAnimatedArtworkSpec.MIN_ASPECT_RATIO..PluginAnimatedArtworkSpec.MAX_ASPECT_RATIO

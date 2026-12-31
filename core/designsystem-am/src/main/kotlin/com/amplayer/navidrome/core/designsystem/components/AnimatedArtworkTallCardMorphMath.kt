@@ -20,8 +20,10 @@ enum class TallCardMorphDirection {
  * Tunable curve profile for [AnimatedArtworkTallCardMorphMath.evaluate].
  * - [Default] preserves legacy MiniPlayer and AlbumZoom morph curves unchanged.
  * - [NowPlayingSubView] accelerates bottom contraction and fades the dark melt tail early on
- *   collapse (`Controls -> Lyrics/Queue`), and performs an early opaque-underneath one-way handoff
- *   on expand (`Lyrics/Queue -> Controls`) to eliminate dual-layer ghosting.
+ *   collapse (`Controls -> Lyrics/Queue`), and keeps the 1:1 square 100% opaque while the top
+ *   `firstFramePoster` tall card fades in (`[0.98, 0.84]`) with `meltTailAlpha` blooming smoothly
+ *   over `[0.90, 0.50]` on expand (`Lyrics/Queue -> Controls`) to eliminate frame-1 dark tails,
+ *   translucent cutouts, and dual-layer ghosting.
  */
 @Immutable
 data class TallCardMorphProfile(
@@ -39,6 +41,8 @@ data class TallCardMorphProfile(
     val expandSquareOutEnd: Float,
     val expandChromeInStart: Float,
     val expandChromeInEnd: Float,
+    val expandMeltTailInStart: Float = 1f,
+    val expandMeltTailInEnd: Float = 1f,
 ) {
     companion object {
         val Default = TallCardMorphProfile(
@@ -56,6 +60,8 @@ data class TallCardMorphProfile(
             expandSquareOutEnd = AnimatedArtworkTallCardMorphMath.EXPAND_SQUARE_OUT_END,
             expandChromeInStart = AnimatedArtworkTallCardMorphMath.EXPAND_CHROME_IN_START,
             expandChromeInEnd = AnimatedArtworkTallCardMorphMath.EXPAND_CHROME_IN_END,
+            expandMeltTailInStart = 1f,
+            expandMeltTailInEnd = 1f,
         )
 
         val NowPlayingSubView = TallCardMorphProfile(
@@ -73,6 +79,8 @@ data class TallCardMorphProfile(
             expandSquareOutEnd = AnimatedArtworkTallCardMorphMath.SUBVIEW_EXPAND_SQUARE_OUT_END,
             expandChromeInStart = AnimatedArtworkTallCardMorphMath.EXPAND_CHROME_IN_START,
             expandChromeInEnd = AnimatedArtworkTallCardMorphMath.EXPAND_CHROME_IN_END,
+            expandMeltTailInStart = AnimatedArtworkTallCardMorphMath.SUBVIEW_EXPAND_MELT_TAIL_IN_START,
+            expandMeltTailInEnd = AnimatedArtworkTallCardMorphMath.SUBVIEW_EXPAND_MELT_TAIL_IN_END,
         )
     }
 }
@@ -104,8 +112,9 @@ data class TallCardMorphFrame(
  *   tall card OUT `[0.74, 0.98]`; Expand (`1f -> 0f`) crossfades tall IN `[0.85, 0.45]`,
  *   square OUT `[0.80, 0.42]`.
  * - [TallCardMorphProfile.NowPlayingSubView]: Accelerates bottom contraction on collapse, fades
- *   melt tail over `[0.12, 0.54]`, shifts square/tall handoff to `[0.48, 0.78]` / `[0.56, 0.84]`,
- *   and completes one-way expand handoff early (`tall: [0.98, 0.84]`, `square: [0.92, 0.74]`).
+ *   melt tail over `[0.12, 0.54]`, shifts square/tall handoff to `[0.48, 0.78]` / `[0.56, 0.84]`;
+ *   on expand keeps the 1:1 square opaque until `tall` finishes fading in (`tall: [0.98, 0.84]`,
+ *   `square: [0.84, 0.74]`) and fades `meltTailAlpha` in smoothly across `[0.90, 0.50]`.
  */
 object AnimatedArtworkTallCardMorphMath {
     const val RESTING_FLUSH_EPSILON: Float = 0.001f
@@ -134,9 +143,11 @@ object AnimatedArtworkTallCardMorphMath {
     const val SUBVIEW_COLLAPSE_TALL_OUT_START: Float = 0.56f
     const val SUBVIEW_COLLAPSE_TALL_OUT_END: Float = 0.84f
 
+    const val SUBVIEW_EXPAND_MELT_TAIL_IN_START: Float = 0.90f
+    const val SUBVIEW_EXPAND_MELT_TAIL_IN_END: Float = 0.50f
     const val SUBVIEW_EXPAND_TALL_IN_START: Float = 0.98f
     const val SUBVIEW_EXPAND_TALL_IN_END: Float = 0.84f
-    const val SUBVIEW_EXPAND_SQUARE_OUT_START: Float = 0.92f
+    const val SUBVIEW_EXPAND_SQUARE_OUT_START: Float = 0.84f
     const val SUBVIEW_EXPAND_SQUARE_OUT_END: Float = 0.74f
 
     /** Evaluates [TallCardMorphFrame] in collapse-progress coords (`0f` = full screen, `1f` = square). */
@@ -193,7 +204,11 @@ object AnimatedArtworkTallCardMorphMath {
                 tallCardAlpha = smoothRangeDescending(p, profile.expandTallInStart, profile.expandTallInEnd)
                 squareArtworkAlpha = 1f - smoothRangeDescending(p, profile.expandSquareOutStart, profile.expandSquareOutEnd)
                 fullBleedChromeAlpha = smoothRangeDescending(p, profile.expandChromeInStart, profile.expandChromeInEnd)
-                meltTailAlpha = 1f
+                meltTailAlpha = if (profile.expandMeltTailInStart > profile.expandMeltTailInEnd) {
+                    smoothRangeDescending(p, profile.expandMeltTailInStart, profile.expandMeltTailInEnd)
+                } else {
+                    1f
+                }
             }
         }
         val safeStartW = startRect.width.coerceAtLeast(1f)

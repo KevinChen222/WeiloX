@@ -218,24 +218,22 @@ class NowPlayingSubViewStagingPolicyTest {
     }
 
     @Test
-    fun `shouldPauseDynamicArtworkForSubView defers Frame 0 pause until progress exceeds 0_04 or 1 frame passes and guarantees pause when settled`() {
-        // Frame 0 on dynamic sub-view entry: deferred while frozen morph frame covers screen
-        assertFalse(
+    fun `shouldPauseDynamicArtworkForSubView immediately pauses on Frame 0 when entering Lyrics or Queue and unblocks on return to Controls`() {
+        // Frame 0 on dynamic sub-view entry: pauses immediately so the current frame freezes synchronously
+        assertTrue(
             NowPlayingSubViewStagingPolicy.shouldPauseDynamicArtworkForSubView(
                 isPortraitSubViewActive = true,
                 detailProgress = 0f,
                 hasPassedDeferFrame = false,
             ),
         )
-        assertFalse(
+        assertTrue(
             NowPlayingSubViewStagingPolicy.shouldPauseDynamicArtworkForSubView(
                 isPortraitSubViewActive = true,
                 detailProgress = 0.04f,
                 hasPassedDeferFrame = false,
             ),
         )
-
-        // Crossed 0.04f OR 1 frame elapsed -> immediately pauses decoder
         assertTrue(
             NowPlayingSubViewStagingPolicy.shouldPauseDynamicArtworkForSubView(
                 isPortraitSubViewActive = true,
@@ -260,12 +258,19 @@ class NowPlayingSubViewStagingPolicyTest {
             ),
         )
 
-        // Returning to Controls immediately unblocks
+        // Returning to Controls immediately unblocks sub-view flag (PlaybackGate holds scaling zero-decoder until settled)
         assertFalse(
             NowPlayingSubViewStagingPolicy.shouldPauseDynamicArtworkForSubView(
                 isPortraitSubViewActive = false,
                 detailProgress = 1f,
                 hasPassedDeferFrame = true,
+            ),
+        )
+        assertFalse(
+            NowPlayingSubViewStagingPolicy.shouldPauseDynamicArtworkForSubView(
+                isPortraitSubViewActive = false,
+                detailProgress = 0f,
+                hasPassedDeferFrame = false,
             ),
         )
     }

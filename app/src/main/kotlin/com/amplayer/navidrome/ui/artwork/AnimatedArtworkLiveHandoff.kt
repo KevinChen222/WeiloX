@@ -1,11 +1,7 @@
 package com.amplayer.navidrome.ui.artwork
 
 import android.graphics.Bitmap
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSample
@@ -13,6 +9,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkTopBorderDetector
 import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerDynamicArtworkSnapshot
+import com.amplayer.navidrome.core.miniplayer.MiniPlayerDynamicMorphIntent
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -188,10 +185,16 @@ class NowPlayingAnimatedArtworkHandoffSlot {
         return entryMatches(entry, albumKey, mediaUrl)
     }
 
-    internal fun peekFor(albumKey: String?, mediaUrl: String? = null): LiveAnimatedArtworkHandoffPayload? {
+    internal fun peekFor(
+        albumKey: String?, mediaUrl: String? = null, captureFrame: Boolean = true,
+    ): LiveAnimatedArtworkHandoffPayload? {
         val entry = synchronized(lock) { activeEntry } ?: return null
         if (!entryMatches(entry, albumKey, mediaUrl)) return null
-        val frame = try { entry.frameProvider?.invoke() } catch (_: Throwable) { null } ?: entry.frameBitmap
+        val frame = if (captureFrame) {
+            try { entry.frameProvider?.invoke() } catch (_: Throwable) { null } ?: entry.frameBitmap
+        } else {
+            entry.frameBitmap
+        }
         return LiveAnimatedArtworkHandoffPayload(
             albumKey = entry.albumKey, mediaUrl = entry.mediaUrl, frameBitmap = frame,
             edgeSample = entry.edgeSample, edgeMargins = entry.edgeMargins, videoAspectRatio = entry.videoAspectRatio,
@@ -234,8 +237,12 @@ internal fun resolveDecoderVideoAspectRatioForAlbum(
 }
 
 /**
- * Pure snapshot combiner prioritizing Now Playing [playerHit] -> Album Detail [liveHit] ->
- * [warmHit] (with persisted `videoAspectRatio`), enriched by active [decoderVideoAspectRatio].
+ * Pure snapshot combiner routing poster priority strictly by [intent]:
+ * - [MiniPlayerDynamicMorphIntent.EXPAND_FROM_MINI]: prefers `warmHit.posterBitmap` (frame 0) so
+ *   fresh expands never steal mid-playback Album Detail frames, falling back to `liveHit`/`playerHit`
+ *   only when no cached frame-0 poster exists yet.
+ * - [MiniPlayerDynamicMorphIntent.COLLAPSE_OR_DRAG_FROM_EXPANDED]: prioritizes Now Playing
+ *   `playerHit` (`pausedCurrentFrame`) -> Album Detail `liveHit` -> `warmHit`.
  */
 internal fun buildDynamicArtworkSnapshotFromSources(
     liveHit: LiveAnimatedArtworkHandoffPayload?,
@@ -245,37 +252,41 @@ internal fun buildDynamicArtworkSnapshotFromSources(
     expectedAlbumKey: String? = null,
     playerHit: LiveAnimatedArtworkHandoffPayload? = null,
     decoderVideoAspectRatio: Float? = null,
+    intent: MiniPlayerDynamicMorphIntent = MiniPlayerDynamicMorphIntent.COLLAPSE_OR_DRAG_FROM_EXPANDED,
 ): MiniPlayerDynamicArtworkSnapshot? {
     val verifiedPlayerHit = playerHit?.takeIf { expectedAlbumKey.isNullOrBlank() || it.albumKey == expectedAlbumKey }
     val verifiedLiveHit = liveHit?.takeIf { expectedAlbumKey.isNullOrBlank() || it.albumKey == expectedAlbumKey }
     if (verifiedPlayerHit == null && verifiedLiveHit == null && warmHit == null) return null
-    val posterBitmap = verifiedPlayerHit?.frameBitmap ?: verifiedLiveHit?.frameBitmap ?: warmHit?.posterBitmap
-    val edgeMargins = when {
-        verifiedPlayerHit != null && verifiedPlayerHit.edgeMargins.hasTrim -> verifiedPlayerHit.edgeMargins
-        verifiedLiveHit != null && verifiedLiveHit.edgeMargins.hasTrim -> verifiedLiveHit.edgeMargins
-        warmHit != null && warmHit.edgeMargins.hasTrim -> warmHit.edgeMargins
-        verifiedPlayerHit != null -> verifiedPlayerHit.edgeMargins
-        verifiedLiveHit != null -> verifiedLiveHit.edgeMargins
-        else -> warmHit?.edgeMargins ?: VideoEdgeMargins()
+    val isExpandFromMini = intent == MiniPlayerDynamicMorphIntent.EXPAND_FROM_MINI
+    val posterBitmap = if (isExpandFromMini) {
+        warmHit?.posterBitmap ?: verifiedLiveHit?.frameBitmap ?: verifiedPlayerHit?.frameBitmap
+    } else {
+        verifiedPlayerHit?.frameBitmap ?: verifiedLiveHit?.frameBitmap ?: warmHit?.posterBitmap
     }
-    val videoAspectRatio = AnimatedArtworkWarmCache.sanitizeVideoAspectRatio(verifiedPlayerHit?.videoAspectRatio)
+    val firstMargins = if (isExpandFromMini) warmHit?.edgeMargins else verifiedPlayerHit?.edgeMargins
+    val secondMargins = verifiedLiveHit?.edgeMargins
+    val thirdMargins = if (isExpandFromMini) verifiedPlayerHit?.edgeMargins else warmHit?.edgeMargins
+    val edgeMargins = firstMargins?.takeIf { it.hasTrim }
+        ?: secondMargins?.takeIf { it.hasTrim }
+        ?: thirdMargins?.takeIf { it.hasTrim }
+        ?: firstMargins ?: secondMargins ?: thirdMargins ?: VideoEdgeMargins()
+    val primaryRatio = AnimatedArtworkWarmCache.sanitizeVideoAspectRatio(if (isExpandFromMini) warmHit?.videoAspectRatio else verifiedPlayerHit?.videoAspectRatio)
+    val secondaryRatio = AnimatedArtworkWarmCache.sanitizeVideoAspectRatio(if (isExpandFromMini) verifiedPlayerHit?.videoAspectRatio else warmHit?.videoAspectRatio)
+    val videoAspectRatio = primaryRatio
         ?: AnimatedArtworkWarmCache.sanitizeVideoAspectRatio(decoderVideoAspectRatio)
         ?: AnimatedArtworkWarmCache.sanitizeVideoAspectRatio(verifiedLiveHit?.videoAspectRatio)
-        ?: AnimatedArtworkWarmCache.sanitizeVideoAspectRatio(warmHit?.videoAspectRatio)
+        ?: secondaryRatio
         ?: warmHit?.spec?.normalizedAspectRatio
         ?: posterBitmap?.takeIf { it.height > 0 }?.let { it.width.toFloat() / it.height.toFloat() }
-    val resolvedEdgeSample = verifiedPlayerHit?.edgeSample
-        ?: verifiedLiveHit?.edgeSample
-        ?: warmHit?.edgeSample
-        ?: fallbackEdgeSample
-    val stageFraction = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(
-        videoAspectRatio = videoAspectRatio,
-        viewportAspectRatio = viewportAspectRatio,
-        isNowPlaying = true,
-    )
-    val meltSpec = resolvedEdgeSample?.let {
-        AnimatedArtworkEdgeSampler.buildNowPlayingMeltSpec(it, stageFraction = stageFraction)
+    val resolvedEdgeSample = if (isExpandFromMini) {
+        warmHit?.edgeSample ?: verifiedLiveHit?.edgeSample ?: verifiedPlayerHit?.edgeSample ?: fallbackEdgeSample
+    } else {
+        verifiedPlayerHit?.edgeSample ?: verifiedLiveHit?.edgeSample ?: warmHit?.edgeSample ?: fallbackEdgeSample
     }
+    val stageFraction = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(
+        videoAspectRatio = videoAspectRatio, viewportAspectRatio = viewportAspectRatio, isNowPlaying = true,
+    )
+    val meltSpec = resolvedEdgeSample?.let { AnimatedArtworkEdgeSampler.buildNowPlayingMeltSpec(it, stageFraction = stageFraction) }
     return MiniPlayerDynamicArtworkSnapshot(
         posterBitmap = posterBitmap, meltSpec = meltSpec, edgeMargins = edgeMargins,
         videoAspectRatio = videoAspectRatio, isActive = true,
@@ -294,7 +305,7 @@ internal fun AnimatedArtworkRuntime.hasActiveDynamicArtworkForSongSync(
     return hasCachedForSongSync(song, prefs)
 }
 
-/** Pure-JVM orchestration backing [peekActiveDynamicSnapshotForSongSync] with zero-readback short-circuit. */
+/** Pure-JVM intent-aware orchestration backing [peekActiveDynamicSnapshotForSongSync]. */
 internal fun peekActiveDynamicSnapshotFromSlots(
     song: Song?,
     prefs: AnimatedArtworkPrefsSnapshot,
@@ -304,17 +315,34 @@ internal fun peekActiveDynamicSnapshotFromSlots(
     warmLookup: (includePoster: Boolean) -> WarmCachedArtwork?,
     fallbackStaticEdgeProvider: () -> AnimatedArtworkEdgeSample? = { null },
     viewportAspectRatio: Float = 0.45f,
+    intent: MiniPlayerDynamicMorphIntent = MiniPlayerDynamicMorphIntent.COLLAPSE_OR_DRAG_FROM_EXPANDED,
+    onCollapseOrDragPausePlayer: (() -> Unit)? = null,
 ): MiniPlayerDynamicArtworkSnapshot? {
     if (song == null || !prefs.enabled) return null
     val albumKey = buildAnimatedArtworkAlbumKey(song)
     val resolvedAlbumId = song.albumId?.takeIf { it.isNotBlank() } ?: song.id
     val expectedWarmKeyPrefix = "${song.serverId.value}|$resolvedAlbumId|"
-    val playerHit = playerHandoff.peekFor(albumKey = albumKey)?.takeIf { it.albumKey == albumKey }
-    val needsFallbackFrame = playerHit?.frameBitmap == null
-    val warmHit = warmLookup(needsFallbackFrame)?.takeIf { it.cacheKey.startsWith(expectedWarmKeyPrefix) }
-    val warmUrl = warmHit?.spec?.preferredVideoUrl(preferTall = true)
-    val liveHit = liveHandoff.peekFor(albumKey = albumKey, mediaUrl = warmUrl, captureFrame = needsFallbackFrame)
-        ?.takeIf { it.albumKey == albumKey }
+    val playerHit: LiveAnimatedArtworkHandoffPayload?
+    val warmHit: WarmCachedArtwork?
+    val liveHit: LiveAnimatedArtworkHandoffPayload?
+    if (intent == MiniPlayerDynamicMorphIntent.EXPAND_FROM_MINI) {
+        warmHit = warmLookup(true)?.takeIf { it.cacheKey.startsWith(expectedWarmKeyPrefix) }
+        val warmUrl = warmHit?.spec?.preferredVideoUrl(preferTall = true)
+        val needsFallbackFrame = warmHit?.posterBitmap == null
+        liveHit = liveHandoff.peekFor(albumKey = albumKey, mediaUrl = warmUrl, captureFrame = needsFallbackFrame)
+            ?.takeIf { it.albumKey == albumKey }
+        playerHit = if (needsFallbackFrame && liveHit?.frameBitmap == null) {
+            playerHandoff.peekFor(albumKey = albumKey, mediaUrl = warmUrl, captureFrame = false)?.takeIf { it.albumKey == albumKey }
+        } else null
+    } else {
+        onCollapseOrDragPausePlayer?.invoke()
+        playerHit = playerHandoff.peekFor(albumKey = albumKey, captureFrame = true)?.takeIf { it.albumKey == albumKey }
+        val needsFallbackFrame = playerHit?.frameBitmap == null
+        warmHit = warmLookup(needsFallbackFrame)?.takeIf { it.cacheKey.startsWith(expectedWarmKeyPrefix) }
+        val warmUrl = warmHit?.spec?.preferredVideoUrl(preferTall = true)
+        liveHit = liveHandoff.peekFor(albumKey = albumKey, mediaUrl = warmUrl, captureFrame = needsFallbackFrame)
+            ?.takeIf { it.albumKey == albumKey }
+    }
     if (playerHit == null && liveHit == null && warmHit == null) return null
     val decoderRatio = resolveDecoderVideoAspectRatioForAlbum(decoderState, albumKey)
     val fallbackSample = if (playerHit?.edgeSample == null && liveHit?.edgeSample == null && warmHit?.edgeSample == null) {
@@ -323,20 +351,23 @@ internal fun peekActiveDynamicSnapshotFromSlots(
     return buildDynamicArtworkSnapshotFromSources(
         liveHit = liveHit, warmHit = warmHit, fallbackEdgeSample = fallbackSample,
         viewportAspectRatio = viewportAspectRatio, expectedAlbumKey = albumKey,
-        playerHit = playerHit, decoderVideoAspectRatio = decoderRatio,
+        playerHit = playerHit, decoderVideoAspectRatio = decoderRatio, intent = intent,
     )
 }
 
 /**
- * Synchronous Frame-0 snapshot lookup for MiniPlayer <-> Now Playing dynamic tall-card morphs.
- * Priority: `playerHandoff` (0ms swipe-down) -> `AlbumDetail liveHandoff` -> `warmHit`
- * (with persisted `videoAspectRatio`), enriched by live `videoPool.state.value` aspect ratio.
+ * Synchronous Frame-0 intent-aware snapshot lookup for MiniPlayer <-> Now Playing tall-card morphs:
+ * - [MiniPlayerDynamicMorphIntent.EXPAND_FROM_MINI]: prefers `WarmCache.firstFramePoster` (frame 0).
+ * - [MiniPlayerDynamicMorphIntent.COLLAPSE_OR_DRAG_FROM_EXPANDED]: immediately pauses `PLAYER` and
+ *   captures/reuses exact `384px` `pausedCurrentFrame` via `playerHandoff`.
  */
 internal fun AnimatedArtworkRuntime.peekActiveDynamicSnapshotForSongSync(
     song: Song?,
     fallbackStaticBitmap: Bitmap? = null,
     viewportAspectRatio: Float = 0.45f,
     prefs: AnimatedArtworkPrefsSnapshot = preferencesRepository.latestSnapshot,
+    intent: MiniPlayerDynamicMorphIntent = MiniPlayerDynamicMorphIntent.COLLAPSE_OR_DRAG_FROM_EXPANDED,
+    pauseReason: String = AnimatedArtworkPlaybackGate.REASON_TRANSITION_SCALING,
 ): MiniPlayerDynamicArtworkSnapshot? = peekActiveDynamicSnapshotFromSlots(
     song = song,
     prefs = prefs,
@@ -346,22 +377,20 @@ internal fun AnimatedArtworkRuntime.peekActiveDynamicSnapshotForSongSync(
     warmLookup = { includePoster -> lookupCachedForSongSync(song, prefs, includePoster = includePoster, loadPosterFromRamOnly = true) },
     fallbackStaticEdgeProvider = { fallbackStaticBitmap?.let(::extractEdgeSampleFromBitmap) },
     viewportAspectRatio = viewportAspectRatio,
+    intent = intent,
+    onCollapseOrDragPausePlayer = {
+        if (videoPool.state.value.owner == AnimatedArtworkOwner.PLAYER) {
+            videoPool.pauseOwner(AnimatedArtworkOwner.PLAYER, pauseReason)
+        }
+    },
 )
-
-/** Returns true when Now Playing should persist warm artwork (including legacy aspectRatio backfill). */
-internal fun shouldRecordNowPlayingWarmArtwork(
-    warmRecordedForKey: Boolean, isCachedHit: Boolean, hasCachedPoster: Boolean,
-    hasEdgeSample: Boolean, warmVideoAspectRatio: Float?, liveVideoAspectRatio: Float?,
-): Boolean = !warmRecordedForKey && (
-    !isCachedHit || !hasCachedPoster || !hasEdgeSample ||
-        (warmVideoAspectRatio == null && AnimatedArtworkWarmCache.sanitizeVideoAspectRatio(liveVideoAspectRatio) != null)
-    )
 
 /** Persists a captured live frame + detected border margins + edge sample + decoded [videoAspectRatio]. */
 internal suspend fun AnimatedArtworkRuntime.recordWarmArtwork(
     album: Album, songs: List<Song>, spec: PluginAnimatedArtworkSpec, capturedImageBitmap: ImageBitmap?,
     videoAspectRatio: Float?, edgeSample: AnimatedArtworkEdgeSample? = null,
     explicitEdgeMargins: VideoEdgeMargins? = null, prefs: AnimatedArtworkPrefsSnapshot = preferencesRepository.latestSnapshot,
+    isTrueFirstFrame: Boolean = false,
 ): WarmArtworkAnalysisResult = withContext(Dispatchers.Default) {
     val capturedBitmap = capturedImageBitmap?.toAndroidBitmapSafe()
     val analyzed = if (capturedBitmap != null && (edgeSample == null || explicitEdgeMargins == null)) {
@@ -372,35 +401,9 @@ internal suspend fun AnimatedArtworkRuntime.recordWarmArtwork(
     val revKey = if (!album.serverId.isLocalFolderId) resolver.currentPluginRevisionKey(album.serverId) else null
     val persistedMargins = warmCache.recordWarmArtwork(
         album, songs, prefs, spec, capturedBitmap, effectiveSample, effectiveMargins, revKey, videoAspectRatio,
+        isTrueFirstFrame = isTrueFirstFrame,
     )
     WarmArtworkAnalysisResult(edgeMargins = persistedMargins, videoEdgeSample = effectiveSample)
-}
-
-/** Binds Now Playing's non-blocking [frameHolder] & live metadata into `runtime.playerHandoff`. */
-@Composable
-internal fun BindNowPlayingPlayerHandoff(
-    runtime: AnimatedArtworkRuntime, albumKey: String?, requestKey: String?,
-    binding: NowPlayingAnimatedArtworkBinding, activeFrozenFrame: ImageBitmap?,
-    videoAspectRatio: Float?, isActive: Boolean,
-) {
-    val token = remember { Any() }
-    DisposableEffect(runtime, albumKey) {
-        onDispose { runtime.playerHandoff.unregister(token) }
-    }
-    SideEffect {
-        val pageState = binding.pageState
-        val frameHolder = binding.frameHolder
-        if (isActive && albumKey != null && requestKey != null) {
-            runtime.playerHandoff.register(
-                token = token, albumKey = albumKey, frameBitmap = activeFrozenFrame,
-                edgeSample = pageState.edgeSample, edgeMargins = pageState.edgeMargins,
-                videoAspectRatio = videoAspectRatio, mediaUrl = pageState.spec?.preferredVideoUrl(preferTall = true),
-                frameProvider = { frameHolder.frameFor(requestKey) ?: activeFrozenFrame },
-            )
-        } else {
-            runtime.playerHandoff.unregister(token)
-        }
-    }
 }
 
 private fun ImageBitmap.toAndroidBitmapSafe(): Bitmap? = try { asAndroidBitmap() } catch (_: Throwable) { null }

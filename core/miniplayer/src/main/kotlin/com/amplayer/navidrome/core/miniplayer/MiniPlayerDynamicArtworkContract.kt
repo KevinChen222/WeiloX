@@ -32,12 +32,38 @@ data class MiniPlayerDynamicArtworkSnapshot(
 )
 
 /**
+ * Session-level intent distinguishing fresh MiniPlayer -> Now Playing expands (which scale a
+ * cached frame-0 poster and seek to `0ms` on settle) from collapses or drags starting from
+ * fullscreen expanded (which freeze and carry the exact paused current frame).
+ */
+enum class MiniPlayerDynamicMorphIntent {
+    /** Fresh expand from resting MiniPlayer -> request cached `firstFramePoster` (frame 0). */
+    EXPAND_FROM_MINI,
+
+    /** Collapse or drag started from fullscreen Now Playing -> pause & capture `pausedCurrentFrame`. */
+    COLLAPSE_OR_DRAG_FROM_EXPANDED,
+}
+
+/**
  * Zero-recomposition provider supplying the active track's [MiniPlayerDynamicArtworkSnapshot] to
  * [UnifiedMiniPlayerHost]. Defaults to `{ null }` so static-only tracks and standalone hosts stay
  * on the standard static cover flight path.
  */
 val LocalMiniPlayerDynamicArtworkSnapshotProvider: ProvidableCompositionLocal<() -> MiniPlayerDynamicArtworkSnapshot?> =
     staticCompositionLocalOf { { null } }
+
+/**
+ * Intent-aware zero-recomposition snapshot provider supplied to [UnifiedMiniPlayerHost]. When
+ * non-null, takes precedence over [LocalMiniPlayerDynamicArtworkSnapshotProvider] so fresh expands
+ * fetch `firstFramePoster` ([MiniPlayerDynamicMorphIntent.EXPAND_FROM_MINI]) while collapses and
+ * drags from fullscreen freeze/fetch `pausedCurrentFrame`
+ * ([MiniPlayerDynamicMorphIntent.COLLAPSE_OR_DRAG_FROM_EXPANDED]).
+ *
+ * Defaults to `null`, falling back transparently to [LocalMiniPlayerDynamicArtworkSnapshotProvider].
+ */
+val LocalMiniPlayerDynamicArtworkIntentSnapshotProvider:
+    ProvidableCompositionLocal<((MiniPlayerDynamicMorphIntent) -> MiniPlayerDynamicArtworkSnapshot?)?> =
+    staticCompositionLocalOf { null }
 
 /**
  * Zero-recomposition opacity provider (`0f..1f`) consumed by Now Playing's settled backdrop layer
@@ -48,6 +74,25 @@ val LocalMiniPlayerDynamicArtworkSnapshotProvider: ProvidableCompositionLocal<()
  */
 val LocalMiniPlayerDynamicMorphBackdropAlphaProvider: ProvidableCompositionLocal<() -> Float> =
     staticCompositionLocalOf { { 1f } }
+
+/**
+ * Resolves the [MiniPlayerDynamicMorphIntent] for a MiniPlayer <-> Now Playing morph session from
+ * the current sheet [direction], [isDragging], and [lastExpandOriginWasDragCancel] state.
+ */
+fun resolveMiniPlayerDynamicMorphIntent(
+    direction: MiniPlayerMorphDirection,
+    isDragging: Boolean = false,
+    lastExpandOriginWasDragCancel: Boolean = false,
+): MiniPlayerDynamicMorphIntent = when {
+    direction == MiniPlayerMorphDirection.COLLAPSING ->
+        MiniPlayerDynamicMorphIntent.COLLAPSE_OR_DRAG_FROM_EXPANDED
+    lastExpandOriginWasDragCancel ->
+        MiniPlayerDynamicMorphIntent.COLLAPSE_OR_DRAG_FROM_EXPANDED
+    isDragging ->
+        MiniPlayerDynamicMorphIntent.EXPAND_FROM_MINI
+    else ->
+        MiniPlayerDynamicMorphIntent.EXPAND_FROM_MINI
+}
 
 /**
  * Computes `[0f, 1f]` opacity for the MiniPlayer square cover artwork during MiniPlayer <-> Now
@@ -87,24 +132,28 @@ fun shouldSuppressMiniPlayerHeroShadow(
 ): Boolean = dynamicArtworkActive && !useCompactArtworkAnchor
 
 /**
- * Per-morph-session memo cache for [MiniPlayerDynamicArtworkSnapshot] and active dynamic artwork
- * status in [UnifiedMiniPlayerHost].
+ * Per-morph-session memo cache for [MiniPlayerDynamicArtworkSnapshot], [latchedIntent], and active
+ * dynamic artwork status in [UnifiedMiniPlayerHost].
  *
- * Refreshes once when a morph session begins (`isMorphActive` transitions `false -> true`), when
- * the track identity changes, or when the CompositionLocal provider reference changes — avoiding
- * repeated synchronous snapshot lookups across 120Hz frames when `isDragging`, `morphDirection`,
- * or playback transport flags update mid-flight.
+ * Refreshes once when an active morph session begins (`isMorphActive` transitions `false -> true`),
+ * or while active when track identity or provider references change — latching both `intent` and
+ * `snapshot` across the entire drag + spring-back session so drag cancels never jump from
+ * `pausedCurrentFrame` to `firstFramePoster`, and never firing collapse-freeze lookups while
+ * settled (`isMorphActive == false`).
  */
 internal class DynamicArtworkSessionCache {
     private var initialized: Boolean = false
     private var wasMorphActive: Boolean = false
     private var lastTrackKey: String? = null
     private var lastSnapshotProvider: (() -> MiniPlayerDynamicArtworkSnapshot?)? = null
+    private var lastIntentSnapshotProvider: ((MiniPlayerDynamicMorphIntent) -> MiniPlayerDynamicArtworkSnapshot?)? = null
     private var lastActiveProvider: (() -> Boolean)? = null
 
     var snapshot: MiniPlayerDynamicArtworkSnapshot? = null
         private set
     var isDynamicActive: Boolean = false
+        private set
+    var latchedIntent: MiniPlayerDynamicMorphIntent = MiniPlayerDynamicMorphIntent.EXPAND_FROM_MINI
         private set
 
     fun resolve(
@@ -112,19 +161,30 @@ internal class DynamicArtworkSessionCache {
         trackKey: String?,
         snapshotProvider: () -> MiniPlayerDynamicArtworkSnapshot?,
         activeProvider: () -> Boolean,
+        intent: MiniPlayerDynamicMorphIntent = MiniPlayerDynamicMorphIntent.EXPAND_FROM_MINI,
+        intentSnapshotProvider: ((MiniPlayerDynamicMorphIntent) -> MiniPlayerDynamicArtworkSnapshot?)? = null,
     ): MiniPlayerDynamicArtworkSnapshot? {
         val sessionStarted = isMorphActive && !wasMorphActive
-        val needsRefresh = !initialized ||
-            sessionStarted ||
-            lastTrackKey != trackKey ||
-            lastSnapshotProvider !== snapshotProvider ||
-            lastActiveProvider !== activeProvider
+        val needsRefresh = isMorphActive && (
+            !initialized ||
+                sessionStarted ||
+                lastTrackKey != trackKey ||
+                lastSnapshotProvider !== snapshotProvider ||
+                lastIntentSnapshotProvider !== intentSnapshotProvider ||
+                lastActiveProvider !== activeProvider
+            )
         if (needsRefresh) {
             initialized = true
             lastTrackKey = trackKey
             lastSnapshotProvider = snapshotProvider
+            lastIntentSnapshotProvider = intentSnapshotProvider
             lastActiveProvider = activeProvider
-            val nextSnapshot = snapshotProvider()
+            latchedIntent = intent
+            val nextSnapshot = if (intentSnapshotProvider != null) {
+                intentSnapshotProvider(latchedIntent)
+            } else {
+                snapshotProvider()
+            }
             snapshot = nextSnapshot
             isDynamicActive = nextSnapshot?.isActive == true || activeProvider()
         }

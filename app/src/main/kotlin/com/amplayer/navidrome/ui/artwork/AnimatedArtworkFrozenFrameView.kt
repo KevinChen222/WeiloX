@@ -9,11 +9,12 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 
 internal const val DEFAULT_FROZEN_FRAME_MAX_DIM_PX: Int = 540
+internal const val MORPH_FROZEN_FRAME_MAX_DIM_PX: Int = 384
 
 /**
  * Bounded synchronous `TextureView` frame-capture helpers used by Album Detail and Now Playing
- * animated artwork layers for warm poster persistence, pause/sub-view hold frames, and live
- * handoff snapshots.
+ * animated artwork layers for warm poster persistence (`540px`), pause/sub-view morph hold frames
+ * (`384px`), and live handoff snapshots.
  */
 internal fun computeFrozenFrameCaptureSize(
     viewWidth: Int, viewHeight: Int, videoAspectRatio: Float?, maxDim: Int = DEFAULT_FROZEN_FRAME_MAX_DIM_PX,
@@ -29,15 +30,21 @@ internal fun computeFrozenFrameCaptureSize(
 }
 
 internal fun captureVisibleTextureFrame(
-    rootView: View, targetWindowBounds: Rect?, videoAspectRatio: Float?,
-): ImageBitmap? = findMatchingTextureView(rootView, targetWindowBounds)?.let { captureTextureBitmap(it, videoAspectRatio) }
+    rootView: View,
+    targetWindowBounds: Rect?,
+    videoAspectRatio: Float?,
+    maxDim: Int = DEFAULT_FROZEN_FRAME_MAX_DIM_PX,
+): ImageBitmap? = findMatchingTextureView(rootView, targetWindowBounds)?.let { captureTextureBitmap(it, videoAspectRatio, maxDim) }
 
 /** Captures the topmost visible [TextureView] overlapping [targetWindowBounds] in reverse Z-order. */
 internal fun captureTopmostVisibleTextureFrame(
-    rootView: View, targetWindowBounds: Rect?, videoAspectRatio: Float?,
+    rootView: View,
+    targetWindowBounds: Rect?,
+    videoAspectRatio: Float?,
+    maxDim: Int = DEFAULT_FROZEN_FRAME_MAX_DIM_PX,
 ): ImageBitmap? = (findTopmostMatchingTextureView(rootView, targetWindowBounds)
     ?: findMatchingTextureView(rootView, targetWindowBounds))
-    ?.let { captureTextureBitmap(it, videoAspectRatio) }
+    ?.let { captureTextureBitmap(it, videoAspectRatio, maxDim) }
 
 internal fun findMatchingTextureView(view: View, targetWindowBounds: Rect?): TextureView? {
     if (isMatchingTextureView(view, targetWindowBounds)) return view as TextureView
@@ -71,9 +78,13 @@ internal fun downscaleFrozenBitmapIfNeeded(src: Bitmap, targetW: Int, targetH: I
     return scaled
 }
 
-private fun captureTextureBitmap(texture: TextureView, videoAspectRatio: Float?): ImageBitmap? {
+private fun captureTextureBitmap(
+    texture: TextureView,
+    videoAspectRatio: Float?,
+    maxDim: Int = DEFAULT_FROZEN_FRAME_MAX_DIM_PX,
+): ImageBitmap? {
     if (!texture.isAvailable || texture.width <= 0 || texture.height <= 0) return null
-    val (targetW, targetH) = computeFrozenFrameCaptureSize(texture.width, texture.height, videoAspectRatio)
+    val (targetW, targetH) = computeFrozenFrameCaptureSize(texture.width, texture.height, videoAspectRatio, maxDim)
     val raw = try { texture.getBitmap(targetW, targetH) } catch (_: Throwable) { null } ?: return null
     val bounded = try {
         downscaleFrozenBitmapIfNeeded(raw, targetW, targetH)

@@ -57,7 +57,11 @@ flowchart LR
 
 ### 1.5 分体底栏 4 态搜索、容器转场与统一 Liquid Glass
 - **分体底栏 4 态与全底栏大标题 SSOT**：常规 `[主页 | 最多 +2 自定义分类 | 资料库][🔍]`（主页恒居最左、资料库恒居最右）↔ 浏览 `[回原Tab][搜索框]`（MiniPlayer 原位、不强弹键盘）↔ 输入 `[搜索框][✕]`（隐藏左钮与 MiniPlayer，零重组 `offset` 跟键盘）↔ 收键盘 `[回原Tab][搜索框][✕]`（恢复 MiniPlayer）。主页、资料库、搜索及全部自定义固定底栏根页统一复用 `RootTabLargeTitleMetrics`（与主页完全一致的 `top = 14.dp` / `rowMinHeight = 44.dp` / `34sp ExtraBold`、中心线 `36.dp`），保证跨底栏切换大标题 0 dp 跳动，同时保留二级推入子页返回按钮的 `10.dp` 清晰间距与资料库吸顶折叠。
-- **Apple Music 风格动态专辑封面与单解码器功耗门禁**：经 `AnimatedArtworkResolver`（本地目录/SAF `content://` sidecar → 插件 `getAnimatedArtwork` → 默认关闭的可选外部端点）解析后，由 `:core:playback` 单解码器零音频焦点池（`AnimatedArtworkVideoPool`，`maxActiveDecoders <= 1`、禁用音轨/字幕、禁音频焦点、`NowPlaying` 抢占被遮挡的 `AlbumDetail`）播放；转场全程保持静态封面，仅在 `pageTransitionSettled && firstFrameRendered && edgeGradientReady` 后执行单次连续淡入交接；`FeatheredAnimatedArtworkView` 以等比中心裁切 + 硬件 `DST_IN` 底部 26% 渐融消除矩形硬切线，并配顶部状态栏护目蒙版；音乐暂停、切至歌词/队列、打开遮挡弹层、退后台或开启减少动态效果时立即停止解码（`activeDecoders = 0`）并回滚静态封面，保证 `state == "playing"` 严格等价于 `activeDecoders == 1`。
+- **Apple Music 风格动态专辑封面与单解码器功耗门禁**：
+  - **单解码器池与零解码器形变铁律**：经 `AnimatedArtworkResolver`（本地目录/SAF `content://` sidecar → 插件 `getAnimatedArtwork` → 默认关闭的可选外部端点）解析后，由 `:core:playback` 单解码器零音频焦点池（`AnimatedArtworkVideoPool`，`maxActiveDecoders <= 1`、禁用音轨/字幕、禁音频焦点、`NowPlaying` 抢占被遮挡的 `AlbumDetail`）播放；**缩放转场、手势拖拽与子视图形变全程严格保持零活跃解码器（`activeDecoders = 0`，纯 GPU 静态帧变换）**；音乐暂停、切至歌词/队列、打开遮挡弹层、退后台或开启减少动态效果时立即停止解码（`activeDecoders = 0`），保证 `state == "playing"` 严格等价于 `activeDecoders == 1`。
+  - **进场首帧海报与 `seekTo(0L)` 门控交接**：进入或返回全屏（专辑页打开、MiniPlayer 展开、歌词/队列切回控制页）全程从 `firstFramePoster`（第 0 帧，持久化于 `WarmCache` 且**严禁被播放中暂停帧覆写**）执行缩放；仅在全屏落位（`pageTransitionSettled && edgeGradientReady`）后调用 `seekTo(0L)`，并等待第 0 帧真实提交到 `TextureView`（`awaitingPostSeekFrame` 门控放行且 `firstFrameRendered`）后，再以约 `100ms`（`FastOutSlowInEasing`）将 `firstFramePoster` 平滑溶入视频帧。
+  - **离场/暂停定格与原地续播**：离开全屏、手势拖拽或暂停音频时即时定格当前精确帧 `pausedCurrentFrame`（`384px` 瞬态捕获，不污染 `WarmCache` 首帧）；拖拽取消弹回、音频恢复播放或 `NowPlaying` 收起露出 `AlbumDetail` 时执行原地续播（`restartFromBeginning = false`）。
+  - **动态→静态卡片交接与羽化渲染**：`FeatheredAnimatedArtworkView` 以等比中心裁切 + 硬件 `DST_IN` 底部 26% 渐融消除矩形硬切线并配顶部状态栏护目蒙版；动态封面收起回落至静态卡面时，严格采用**不透明 1:1 静态底图（`alphaTotal == 1.0f`，零挖空）+ 早期暗部渐融尾淡出 + 宽窗定格帧淡出**，杜绝闪黑与边界跳变。
 - **页面与播放页容器转场**：
   - MiniPlayer ↔ 播放页经 `MiniPlayerSheetState` 与 `MiniPlayerMorphEngine` 做等比封面形变，并在同帧完成 `finalizeCollapseHandoff` 交接；
   - 歌单走 `AnchorCardTransition`（可打断追踪与预测性返回）；

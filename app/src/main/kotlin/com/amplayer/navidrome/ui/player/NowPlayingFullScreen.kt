@@ -86,6 +86,7 @@ import com.amplayer.navidrome.ui.AmbientArtworkState
 import com.amplayer.navidrome.ui.PlayerSheetMotionMath
 import com.amplayer.navidrome.ui.PrewarmQueueArtwork
 import com.amplayer.navidrome.ui.artwork.LocalNowPlayingAnimatedHandoffProgress
+import com.amplayer.navidrome.ui.artwork.LocalNowPlayingSheetMotionState
 import com.amplayer.navidrome.ui.artwork.NowPlayingAnimatedArtworkBackdropLayer
 import com.amplayer.navidrome.ui.artwork.NowPlayingAnimatedSubViewMorphOverlay
 import com.amplayer.navidrome.ui.artwork.rememberNowPlayingAnimatedArtworkState
@@ -147,14 +148,10 @@ fun NowPlayingFullScreen(
     morphCallbacks: NowPlayingMorphCallbacks = NowPlayingMorphCallbacks(),
     sleepTimerState: SleepTimerState = SleepTimerState(),
     hasActiveSleepTimer: Boolean = sleepTimerState.isActive,
-    sleepTimerSource: SleepTimerSource? = null,
-    eqState: EqualizerState = EqualizerState(),
-    downloadedSongIds: ImmutableSet<String> = persistentSetOf(),
-    positionSource: PlaybackPositionSource? = null,
-    openQueueRequestEpoch: Int = 0,
-    nowPlayingBadgeMode: NowPlayingBadgeMode = NowPlayingBadgeMode.Default,
-    canSyncRemotePlayQueue: Boolean = false,
-    isSyncingRemotePlayQueue: Boolean = false,
+    sleepTimerSource: SleepTimerSource? = null, eqState: EqualizerState = EqualizerState(),
+    downloadedSongIds: ImmutableSet<String> = persistentSetOf(), positionSource: PlaybackPositionSource? = null,
+    openQueueRequestEpoch: Int = 0, nowPlayingBadgeMode: NowPlayingBadgeMode = NowPlayingBadgeMode.Default,
+    canSyncRemotePlayQueue: Boolean = false, isSyncingRemotePlayQueue: Boolean = false,
     remotePlayQueuePrompt: RemotePlayQueuePrompt? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -523,11 +520,13 @@ fun NowPlayingFullScreen(
     )
     val baseGlassEnv = LocalLiquidGlassEnvironment.current
     val nowPlayingGlassEnv = remember(baseGlassEnv) { resolveNowPlayingLiquidGlassEnvironment(baseGlassEnv) }
+    val sheetMotion = LocalNowPlayingSheetMotionState.current
     val isDynamicSubViewBlocking = rememberDynamicSubViewPauseBlocking(isPortraitSubViewActive, detailProgress)
     val animatedArtwork = rememberNowPlayingAnimatedArtworkState(
         currentSong = currentSong, staticBitmap = ambient.bitmap?.bitmap, isExpanded = isExpanded,
-        isMorphSettled = isMorphSettled, isAudioPlaying = playbackState.isPlaying,
-        isSubViewBlocking = isDynamicSubViewBlocking, isWideLayout = isWideLayout, detailProgress = detailProgress,
+        isMorphSettled = isMorphSettled, isAudioPlaying = playbackState.isPlaying, isSubViewBlocking = isDynamicSubViewBlocking,
+        isWideLayout = isWideLayout, detailProgress = detailProgress, isSheetDragging = sheetMotion.isDragging,
+        lastExpandOriginWasDragCancel = sheetMotion.lastExpandOriginWasDragCancel, isSheetCollapsing = sheetMotion.isCollapsing,
     )
     val isInternalBackdropNeeded = rememberInternalBackdropEnabled(
         isMorphSettled, isWideLayout, playbackState.errorMessage != null,
@@ -571,7 +570,8 @@ fun NowPlayingFullScreen(
                         )
                         NowPlayingAnimatedArtworkBackdropLayer(
                             animatedArtwork, isWideLayout, playbackState.isPlaying, isDynamicSubViewBlocking,
-                            { detailProgress.value }, { compactHeaderArtRect != null }, Modifier.fillMaxSize(), isMorphSettled,
+                            { detailProgress.value }, { compactHeaderArtRect != null }, Modifier.fillMaxSize(),
+                            isMorphSettled, sheetMotion.isDragging, sheetMotion.isCollapsing,
                         )
                     }
                     // Z3 behind Column(.statusBarsPadding()) so drag handle, controls, compact

@@ -223,6 +223,7 @@ fun UnifiedMiniPlayerHost(
     val highlightTuning = glassTuning.pressHighlight
     val dynamicArtworkActiveProvider = LocalMiniPlayerDynamicArtworkActiveProvider.current
     val dynamicArtworkSnapshotProvider = LocalMiniPlayerDynamicArtworkSnapshotProvider.current
+    val dynamicArtworkIntentSnapshotProvider = LocalMiniPlayerDynamicArtworkIntentSnapshotProvider.current
     val settleVelocityPx = with(density) {
         MiniPlayerMorphEngine.SETTLE_VELOCITY_THRESHOLD_DP.dp.toPx()
     }
@@ -259,7 +260,7 @@ fun UnifiedMiniPlayerHost(
             }
             sheetState.collapse()
         } catch (_: CancellationException) {
-            sheetState.expand()
+            sheetState.cancelCollapseToExpanded()
         }
     }
 
@@ -281,11 +282,18 @@ fun UnifiedMiniPlayerHost(
     val mountFlyingArtwork = !sheetState.expandedHandoffLatched || sheetState.isDragging
     val dynamicSessionCache = remember { DynamicArtworkSessionCache() }
     val trackSessionKey = effectiveCoverRequest?.artworkIdentityKey ?: resolvedMiniData.title
+    val dynamicMorphIntent = resolveMiniPlayerDynamicMorphIntent(
+        direction = sheetState.morphDirection,
+        isDragging = sheetState.isDragging,
+        lastExpandOriginWasDragCancel = sheetState.lastExpandOriginWasDragCancel,
+    )
     val dynamicSnapshot = dynamicSessionCache.resolve(
         isMorphActive = mountFlyingArtwork,
         trackKey = trackSessionKey,
         snapshotProvider = dynamicArtworkSnapshotProvider,
         activeProvider = dynamicArtworkActiveProvider,
+        intent = dynamicMorphIntent,
+        intentSnapshotProvider = dynamicArtworkIntentSnapshotProvider,
     )
     val isDynamicTallCardMode = dynamicSnapshot?.isActive == true && !useCompactArtworkAnchor
     val isDynamicArtworkActive = isDynamicTallCardMode || dynamicSessionCache.isDynamicActive
@@ -327,30 +335,18 @@ fun UnifiedMiniPlayerHost(
             right = (fullWidthPx - defaultMiniHorizMarginPx).coerceAtLeast(defaultMiniHorizMarginPx + 1f),
             bottom = (fullHeightPx - defaultMiniBottomMarginPx).coerceAtLeast(defaultMiniHeightPx),
         )
-        val resolvedMiniContainerRect = miniContainerBounds?.let { b ->
-            Rect(
-                left = b.left - overlayOriginInRoot.x,
-                top = b.top - overlayOriginInRoot.y,
-                right = b.right - overlayOriginInRoot.x,
-                bottom = b.bottom - overlayOriginInRoot.y,
-            )
-        } ?: defaultMiniContainerRect
+        val resolvedMiniContainerRect = miniContainerBounds?.translate(-overlayOriginInRoot.x, -overlayOriginInRoot.y)
+            ?: defaultMiniContainerRect
 
         val defaultMiniArtSizePx = with(density) { MiniPlayerChromeSpec.ARTWORK_SIZE_DP.dp.toPx() }
         val defaultMiniStartPadPx = with(density) { MiniPlayerChromeSpec.HORIZONTAL_START_PADDING_DP.dp.toPx() }
-        val resolvedMiniArtRect = miniPlayerArtworkBounds?.let { b ->
-            Rect(
-                left = b.left - overlayOriginInRoot.x,
-                top = b.top - overlayOriginInRoot.y,
-                right = b.right - overlayOriginInRoot.x,
-                bottom = b.bottom - overlayOriginInRoot.y,
+        val resolvedMiniArtRect = miniPlayerArtworkBounds?.translate(-overlayOriginInRoot.x, -overlayOriginInRoot.y)
+            ?: Rect(
+                left = resolvedMiniContainerRect.left + defaultMiniStartPadPx,
+                top = resolvedMiniContainerRect.center.y - defaultMiniArtSizePx * 0.5f,
+                right = resolvedMiniContainerRect.left + defaultMiniStartPadPx + defaultMiniArtSizePx,
+                bottom = resolvedMiniContainerRect.center.y + defaultMiniArtSizePx * 0.5f,
             )
-        } ?: Rect(
-            left = resolvedMiniContainerRect.left + defaultMiniStartPadPx,
-            top = resolvedMiniContainerRect.center.y - defaultMiniArtSizePx * 0.5f,
-            right = resolvedMiniContainerRect.left + defaultMiniStartPadPx + defaultMiniArtSizePx,
-            bottom = resolvedMiniContainerRect.center.y + defaultMiniArtSizePx * 0.5f,
-        )
 
         val defaultHeroSizePx = with(density) {
             (maxWidth - 64.dp).coerceIn(220.dp, 356.dp).toPx()
@@ -359,31 +355,18 @@ fun UnifiedMiniPlayerHost(
         val cachedHeroAspectRatio = flyingPreview?.let { img ->
             if (img.width > 0 && img.height > 0) (img.width.toFloat() / img.height).coerceIn(0.25f, 4f) else null
         } ?: liveCoverHolder.aspectRatioFor(effectiveCoverRequest?.artworkIdentityKey) ?: 1f
-        val resolvedHeroRect = heroArtworkBounds?.let { b ->
-            Rect(
-                left = b.left - overlayOriginInRoot.x,
-                top = b.top - overlayOriginInRoot.y,
-                right = b.right - overlayOriginInRoot.x,
-                bottom = b.bottom - overlayOriginInRoot.y,
+        val resolvedHeroRect = heroArtworkBounds?.translate(-overlayOriginInRoot.x, -overlayOriginInRoot.y)
+            ?: MiniPlayerMorphEngine.fitRectToAspectRatio(
+                bounds = Rect(
+                    left = (fullWidthPx - defaultHeroSizePx) * 0.5f,
+                    top = defaultHeroTopPx,
+                    right = (fullWidthPx + defaultHeroSizePx) * 0.5f,
+                    bottom = defaultHeroTopPx + defaultHeroSizePx,
+                ),
+                aspectRatio = cachedHeroAspectRatio,
             )
-        } ?: MiniPlayerMorphEngine.fitRectToAspectRatio(
-            bounds = Rect(
-                left = (fullWidthPx - defaultHeroSizePx) * 0.5f,
-                top = defaultHeroTopPx,
-                right = (fullWidthPx + defaultHeroSizePx) * 0.5f,
-                bottom = defaultHeroTopPx + defaultHeroSizePx,
-            ),
-            aspectRatio = cachedHeroAspectRatio,
-        )
 
-        val resolvedCompactRect = compactArtworkBounds?.let { b ->
-            Rect(
-                left = b.left - overlayOriginInRoot.x,
-                top = b.top - overlayOriginInRoot.y,
-                right = b.right - overlayOriginInRoot.x,
-                bottom = b.bottom - overlayOriginInRoot.y,
-            )
-        }
+        val resolvedCompactRect = compactArtworkBounds?.translate(-overlayOriginInRoot.x, -overlayOriginInRoot.y)
 
         val activeTarget = MiniPlayerMorphEngine.resolveSharedArtworkTarget(
             useCompactArtworkAnchor = useCompactArtworkAnchor,

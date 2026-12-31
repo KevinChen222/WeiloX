@@ -65,6 +65,14 @@ class MiniPlayerSheetState(
         private set
 
     /**
+     * True when the most recent return to fullscreen expanded originated from canceling a collapse
+     * or predictive-back drag started while expanded (keeps `pausedCurrentFrame` and resumes in
+     * place instead of seeking back to frame 0). False on fresh expands from the MiniPlayer bar.
+     */
+    var lastExpandOriginWasDragCancel: Boolean by mutableStateOf(false)
+        private set
+
+    /**
      * True while the unified morph container owns the MiniPlayer visual; switches back to `false`
      * atomically alongside [isMorphMounted] so two translucent glass pills never stack on the same
      * VSync frame.
@@ -120,6 +128,7 @@ class MiniPlayerSheetState(
         val wasVisible = isVisible
         isDragging = false
         expandedHandoffLatched = false
+        lastExpandOriginWasDragCancel = false
         morphDirection = MiniPlayerMorphDirection.EXPANDING
         isMorphMounted = true
         hideRestingMiniPlayer = true
@@ -144,6 +153,7 @@ class MiniPlayerSheetState(
         activeTransitionJob?.cancel()
         isDragging = false
         expandedHandoffLatched = false
+        lastExpandOriginWasDragCancel = false
         morphDirection = MiniPlayerMorphDirection.COLLAPSING
         marqueeResetEpoch += 1
         isMorphMounted = true
@@ -160,12 +170,38 @@ class MiniPlayerSheetState(
         }
     }
 
+    /**
+     * Cancels an active collapse or predictive-back gesture started from fullscreen expanded and
+     * springs back to `1f` with [lastExpandOriginWasDragCancel] = `true` so dynamic artwork keeps
+     * `pausedCurrentFrame` and resumes from its paused timestamp instead of seeking to `0ms`.
+     */
+    fun cancelCollapseToExpanded() {
+        onDebugLog?.invoke("Collapse canceled -> returning to expanded")
+        val myEpoch = ++transitionEpoch
+        activeTransitionJob?.cancel()
+        isDragging = false
+        expandedHandoffLatched = false
+        lastExpandOriginWasDragCancel = true
+        morphDirection = MiniPlayerMorphDirection.EXPANDING
+        isMorphMounted = true
+        hideRestingMiniPlayer = true
+        activeTransitionJob = scope.launch {
+            val liveVel = AmJellyPhysics.clampVelocity(animatable.velocity)
+            runExpandSpringAndLatch(
+                myEpoch = myEpoch,
+                initialVelocity = liveVel,
+                isProgrammatic = false,
+            )
+        }
+    }
+
     fun beginInteractiveDrag(fromExpanded: Boolean) {
         transitionEpoch += 1
         activeTransitionJob?.cancel()
         activeTransitionJob = null
         dragStartedExpanded = fromExpanded
         expandedHandoffLatched = false
+        lastExpandOriginWasDragCancel = false
         morphDirection = if (fromExpanded) {
             MiniPlayerMorphDirection.COLLAPSING
         } else {
@@ -207,6 +243,7 @@ class MiniPlayerSheetState(
         } else {
             0f
         }
+        lastExpandOriginWasDragCancel = shouldExpand && dragStartedExpanded
         morphDirection = if (shouldExpand) {
             MiniPlayerMorphDirection.EXPANDING
         } else {
@@ -334,6 +371,7 @@ class MiniPlayerSheetState(
         if (myEpoch == transitionEpoch && !isDragging) {
             animatable.snapTo(0f)
             marqueeResetEpoch += 1
+            lastExpandOriginWasDragCancel = false
             // Atomic single-commit handoff: reveal resting MiniPlayerBar and unmount morph overlay
             // in the same Snapshot state commit so two translucent glass pills never stack on the
             // same VSync frame (zero double-glass darkening flash, zero blank gap).
@@ -348,11 +386,13 @@ class MiniPlayerSheetState(
 }
 
 /**
- * Stiffness multiplier for programmatic tap-to-open (`expand()`). Keeping `1.0f` preserves the
- * unified ~360–400ms iOS smooth damped expand cadence across static and dynamic tracks without
- * altering interactive drag-release physics.
+ * Speed multiplier for programmatic tap-to-open (`expand()`). Harmonic oscillator scaling
+ * (`k' = k * 1.25^2 = 1.5625 * k`, giving `k' = 181.25f` at `v = 0` with `dampingRatio = 0.88f`)
+ * brings 95% expand settle to ~292ms and 99.6% latch to ~400ms with delicate ~0.2% breathing room.
  */
-internal const val PROGRAMMATIC_EXPAND_STIFFNESS_MULTIPLIER: Float = 1.0f
+internal const val PROGRAMMATIC_EXPAND_SPEED_MULTIPLIER: Float = 1.25f
+internal const val PROGRAMMATIC_EXPAND_STIFFNESS_MULTIPLIER: Float =
+    PROGRAMMATIC_EXPAND_SPEED_MULTIPLIER * PROGRAMMATIC_EXPAND_SPEED_MULTIPLIER
 
 /**
  * Speed multiplier for programmatic back/button close (`collapse()`). Harmonic oscillator scaling
@@ -364,8 +404,8 @@ internal const val PROGRAMMATIC_COLLAPSE_STIFFNESS_MULTIPLIER: Float =
     PROGRAMMATIC_COLLAPSE_SPEED_MULTIPLIER * PROGRAMMATIC_COLLAPSE_SPEED_MULTIPLIER
 
 /**
- * Computes the programmatic expand spring profile (`1.0x` stiffness, same damping) for the
- * unified ~360–400ms iOS smooth damped expand cadence.
+ * Computes the `1.25x` faster programmatic expand spring profile (`k' = 1.5625 * k`, same damping)
+ * for a crisp ~290ms 95% Apple Music expand cadence across static and dynamic tracks.
  */
 internal fun resolveProgrammaticSheetExpandProfile(initialVelocity: Float): AmJellySpringProfile {
     val base = resolveAdaptiveSheetExpandProfile(initialVelocity)
@@ -392,16 +432,16 @@ internal fun resolveProgrammaticSheetCollapseProfile(
 }
 
 /**
- * Computes a velocity-adaptive expand spring profile for interactive drag releases: calm stiffness
- * (`92f`, damping `0.88f`) on slow release, scaling smoothly up to `148f` (damping `0.78f`) on
- * brisk upward flings so the sheet tracks release momentum naturally.
+ * Computes a velocity-adaptive expand spring profile for interactive drag releases: crisp base
+ * stiffness (`116f`, damping `0.88f`) on slow release so gentle upward swipes never feel sluggish,
+ * scaling smoothly up to `172f` (damping `0.78f`) on brisk upward flings.
  */
 internal fun resolveAdaptiveSheetExpandProfile(initialVelocity: Float): AmJellySpringProfile {
     val speed = if (initialVelocity.isFinite()) abs(initialVelocity) else 0f
     val t = ((speed - 0.15f) / 3.85f).coerceIn(0f, 1f)
     return AmJellySpringProfile(
         dampingRatio = lerp(0.88f, 0.78f, t),
-        stiffness = lerp(92f, 148f, t),
+        stiffness = lerp(116f, 172f, t),
         visibilityThreshold = MiniPlayerMorphEngine.ExpandVerticalProfile.visibilityThreshold,
     )
 }

@@ -92,6 +92,8 @@ object AnimatedArtworkVideoPoolPolicy {
     const val REASON_OCCLUDED_BY_NOW_PLAYING: String = "occluded_by_now_playing"
     const val REASON_OCCLUDED_BY_MODAL: String = "occluded_by_modal"
     const val REASON_SURFACE_DETACHED: String = "surface_detached"
+    const val REASON_TRANSITION_SCALING: String = "transition_scaling"
+    const val REASON_TRANSITION_DRAGGING: String = "transition_dragging"
 
     /** Backgrounding / screen-off must tear down MediaCodec immediately rather than holding a paused ExoPlayer. */
     fun shouldReleaseDecoderOnPause(reason: String?): Boolean =

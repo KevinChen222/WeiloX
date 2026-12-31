@@ -7,7 +7,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -19,8 +18,8 @@ import androidx.compose.runtime.withFrameNanos
  * Breaks Frame-0 work into separate 120Hz VSync windows while detail panel content alpha is still `0f`
  * (delayed until `detailProgress >= 0.62f`):
  * - Static morph cover/shadow layers are skipped entirely while dynamic artwork owns the morph.
- * - `ExoPlayer.pause()` (`lyrics_or_queue_active`) is deferred off Frame 0 (`detailProgress > 0.04f` or
- *   after 1 frame while the frozen frame covers the screen), guaranteeing `activeDecoders == 0` when settled.
+ * - Dynamic artwork decoding pauses immediately on Frame 0 (`lyrics_or_queue_active`) so the
+ *   current playback frame freezes synchronously at the exact tap moment (`activeDecoders == 0`).
  * - Heavy `NowPlayingDetailPanelStack` mount (Lyrics / Queue) is deferred 1–2 frames while
  *   `detailProgress < 0.20f` so Frame 0 only mounts the lightweight compact header and starts the spring.
  * - `activeNowPlayingBackdrop` FBO recording is deferred until `detailProgress >= 0.30f`.
@@ -30,7 +29,6 @@ internal object NowPlayingSubViewStagingPolicy {
     const val DETAIL_PANEL_DEFER_PROGRESS_THRESHOLD: Float = 0.20f
     const val DETAIL_PANEL_DEFER_FRAME_COUNT: Int = 2
     const val INTERNAL_BACKDROP_DEFER_PROGRESS_THRESHOLD: Float = 0.30f
-    const val SUBVIEW_PAUSE_DEFER_PROGRESS_THRESHOLD: Float = 0.04f
 
     fun shouldMountStaticMorphLayers(
         canMorphArtwork: Boolean,
@@ -76,14 +74,18 @@ internal object NowPlayingSubViewStagingPolicy {
         return p >= INTERNAL_BACKDROP_DEFER_PROGRESS_THRESHOLD
     }
 
+    /**
+     * Immediately pauses dynamic artwork decoding on Frame 0 when entering portrait Lyrics/Queue
+     * so the active frame freezes synchronously at the exact tap instant (`activeDecoders == 0`).
+     */
     fun shouldPauseDynamicArtworkForSubView(
         isPortraitSubViewActive: Boolean,
-        detailProgress: Float,
+        detailProgress: Float = 0f,
         hasPassedDeferFrame: Boolean = false,
     ): Boolean {
         if (!isPortraitSubViewActive) return false
         val p = if (detailProgress.isFinite()) detailProgress.coerceIn(0f, 1f) else 0f
-        return p > SUBVIEW_PAUSE_DEFER_PROGRESS_THRESHOLD || hasPassedDeferFrame
+        return p >= 0f || hasPassedDeferFrame
     }
 }
 
@@ -171,36 +173,15 @@ internal fun rememberInternalBackdropEnabled(
 }
 
 /**
- * Defers `pauseOwner(PLAYER, "lyrics_or_queue_active")` off Frame 0 while the frozen morph frame covers
- * the screen, pausing as soon as `detailProgress > 0.04f` or after 1 VSync frame (`activeDecoders == 0` when settled).
+ * Immediately blocks dynamic artwork decoding on Frame 0 when entering portrait Lyrics/Queue
+ * without subscribing composition to 120Hz `detailProgress` ticks.
  */
 @Composable
 internal fun rememberDynamicSubViewPauseBlocking(
     isPortraitSubViewActive: Boolean,
     detailProgress: Animatable<Float, AnimationVector1D>,
-): Boolean {
-    var hasPassedDeferFrame by remember { mutableStateOf(false) }
-    LaunchedEffect(isPortraitSubViewActive) {
-        if (!isPortraitSubViewActive) {
-            hasPassedDeferFrame = false
-            return@LaunchedEffect
-        }
-        if (detailProgress.value > NowPlayingSubViewStagingPolicy.SUBVIEW_PAUSE_DEFER_PROGRESS_THRESHOLD) {
-            hasPassedDeferFrame = true
-            return@LaunchedEffect
-        }
-        hasPassedDeferFrame = false
-        withFrameNanos { }
-        hasPassedDeferFrame = true
-    }
-    val shouldPause by remember(isPortraitSubViewActive, detailProgress) {
-        derivedStateOf {
-            NowPlayingSubViewStagingPolicy.shouldPauseDynamicArtworkForSubView(
-                isPortraitSubViewActive = isPortraitSubViewActive,
-                detailProgress = detailProgress.value,
-                hasPassedDeferFrame = hasPassedDeferFrame,
-            )
-        }
-    }
-    return shouldPause
+): Boolean = remember(isPortraitSubViewActive, detailProgress) {
+    NowPlayingSubViewStagingPolicy.shouldPauseDynamicArtworkForSubView(
+        isPortraitSubViewActive = isPortraitSubViewActive,
+    )
 }

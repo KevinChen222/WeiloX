@@ -64,6 +64,7 @@ internal class FeatheredAnimatedArtworkView(
     private var activeSurface: Surface? = null
     private var attachCallback: ((Surface) -> Unit)? = null
     private var detachCallback: ((Surface?) -> Unit)? = null
+    private var frameUpdatedCallback: (() -> Unit)? = null
     private var videoAspectRatio: Float? = null
     private var edgeMargins: VideoEdgeMargins = VideoEdgeMargins()
     private var featherBottomFraction: Float = DEFAULT_FEATHER_BOTTOM_FRACTION
@@ -94,7 +95,9 @@ internal class FeatheredAnimatedArtworkView(
                 return true
             }
 
-            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                frameUpdatedCallback?.invoke()
+            }
         }
     }
 
@@ -104,6 +107,7 @@ internal class FeatheredAnimatedArtworkView(
         onAttachSurface: (Surface) -> Unit,
         onDetachSurface: (Surface?) -> Unit,
         edgeMargins: VideoEdgeMargins = VideoEdgeMargins(),
+        onFrameUpdated: (() -> Unit)? = null,
     ) {
         val ratioChanged = this.videoAspectRatio != videoAspectRatio || this.edgeMargins != edgeMargins
         val clampedFeather = featherBottomFraction.coerceIn(0f, 0.45f)
@@ -114,6 +118,7 @@ internal class FeatheredAnimatedArtworkView(
         this.featherBottomFraction = clampedFeather
         this.attachCallback = onAttachSurface
         this.detachCallback = onDetachSurface
+        this.frameUpdatedCallback = onFrameUpdated
 
         if (ratioChanged && textureView.width > 0 && textureView.height > 0) {
             applyCenterCropTransform(textureView.width, textureView.height)
@@ -328,6 +333,7 @@ internal fun AnimatedArtworkTextureLayer(
                     onAttachSurface = { surface -> runtime.videoPool.attachSurface(owner, surface) },
                     onDetachSurface = { surface -> runtime.videoPool.detachSurface(owner, surface) },
                     edgeMargins = edgeMargins,
+                    onFrameUpdated = { runtime.videoPool.notifySurfaceTextureUpdated(owner) },
                 )
             }
         },
@@ -339,6 +345,7 @@ internal fun AnimatedArtworkTextureLayer(
                 onAttachSurface = { surface -> runtime.videoPool.attachSurface(owner, surface) },
                 onDetachSurface = { surface -> runtime.videoPool.detachSurface(owner, surface) },
                 edgeMargins = edgeMargins,
+                onFrameUpdated = { runtime.videoPool.notifySurfaceTextureUpdated(owner) },
             )
         },
         modifier = modifier.graphicsLayer {

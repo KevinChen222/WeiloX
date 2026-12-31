@@ -24,16 +24,22 @@ import com.amplayer.navidrome.core.designsystem.cover.resolveMemoryCacheHit
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.lyrics.ui.PositionProvider
 import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerDynamicArtworkActiveProvider
+import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerDynamicArtworkIntentSnapshotProvider
 import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerDynamicArtworkSnapshotProvider
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerDynamicArtworkSnapshot
+import com.amplayer.navidrome.core.miniplayer.MiniPlayerDynamicMorphIntent
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerLongPressMenuCallbacks
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerMorphDirection
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerMorphEngine
+import com.amplayer.navidrome.core.miniplayer.resolveMiniPlayerDynamicMorphIntent
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.sync.RemotePlayQueuePrompt
 import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.ui.artwork.AnimatedArtworkPlaybackGate
+import com.amplayer.navidrome.ui.artwork.LocalNowPlayingSheetMotionState
+import com.amplayer.navidrome.ui.artwork.NowPlayingSheetMotionState
 import com.amplayer.navidrome.ui.artwork.hasActiveDynamicArtworkForSongSync
 import com.amplayer.navidrome.ui.artwork.peekActiveDynamicSnapshotForSongSync
 import com.amplayer.navidrome.ui.artwork.rememberAnimatedArtworkRuntime
@@ -210,28 +216,43 @@ internal fun AppShellPlayerOverlayHost(
             )
         }
     }
-    val dynamicArtworkSnapshotProvider: () -> MiniPlayerDynamicArtworkSnapshot? = remember(animatedArtworkRuntime, libraryBrowseViewModel, reduceMotion) {
-        {
-            if (reduceMotion || animatedArtworkRuntime == null) null
-            else {
-                val root = latestView.rootView
-                val dm = latestContext.resources.displayMetrics
-                val viewportAspect = resolveFullWindowViewportAspect(
-                    rootViewWidthPx = root.width, rootViewHeightPx = root.height,
-                    displayWidthPx = dm.widthPixels, displayHeightPx = dm.heightPixels,
-                    fallbackScreenWidthDp = latestConfig.screenWidthDp, fallbackScreenHeightDp = latestConfig.screenHeightDp,
-                )
-                animatedArtworkRuntime.peekActiveDynamicSnapshotForSongSync(
-                    song = resolveVerifiedDynamicArtworkSong(libraryBrowseViewModel.currentPlaybackSongSync(), latestMiniSnapshot),
-                    fallbackStaticBitmap = latestAmbientBitmap, viewportAspectRatio = viewportAspect,
+    val dynamicArtworkIntentSnapshotProvider: (MiniPlayerDynamicMorphIntent) -> MiniPlayerDynamicArtworkSnapshot? =
+        remember(animatedArtworkRuntime, libraryBrowseViewModel, playerSheetState, reduceMotion) {
+            { intent ->
+                if (reduceMotion || animatedArtworkRuntime == null) null
+                else {
+                    val root = latestView.rootView
+                    val dm = latestContext.resources.displayMetrics
+                    val viewportAspect = resolveFullWindowViewportAspect(
+                        rootViewWidthPx = root.width, rootViewHeightPx = root.height,
+                        displayWidthPx = dm.widthPixels, displayHeightPx = dm.heightPixels,
+                        fallbackScreenWidthDp = latestConfig.screenWidthDp, fallbackScreenHeightDp = latestConfig.screenHeightDp,
+                    )
+                    val pauseReason = if (playerSheetState.isDragging) AnimatedArtworkPlaybackGate.REASON_TRANSITION_DRAGGING
+                    else AnimatedArtworkPlaybackGate.REASON_TRANSITION_SCALING
+                    animatedArtworkRuntime.peekActiveDynamicSnapshotForSongSync(
+                        song = resolveVerifiedDynamicArtworkSong(libraryBrowseViewModel.currentPlaybackSongSync(), latestMiniSnapshot),
+                        fallbackStaticBitmap = latestAmbientBitmap, viewportAspectRatio = viewportAspect,
+                        intent = intent, pauseReason = pauseReason,
+                    )
+                }
+            }
+        }
+    val dynamicArtworkSnapshotProvider: () -> MiniPlayerDynamicArtworkSnapshot? =
+        remember(dynamicArtworkIntentSnapshotProvider, playerSheetState) {
+            {
+                dynamicArtworkIntentSnapshotProvider(
+                    resolveMiniPlayerDynamicMorphIntent(
+                        playerSheetState.morphDirection, playerSheetState.isDragging, playerSheetState.lastExpandOriginWasDragCancel,
+                    ),
                 )
             }
         }
-    }
 
     CompositionLocalProvider(
         LocalMiniPlayerDynamicArtworkActiveProvider provides dynamicArtworkActiveProvider,
         LocalMiniPlayerDynamicArtworkSnapshotProvider provides dynamicArtworkSnapshotProvider,
+        LocalMiniPlayerDynamicArtworkIntentSnapshotProvider provides dynamicArtworkIntentSnapshotProvider,
     ) {
         PlayerSheetOverlay(
             sheetState = playerSheetState,
@@ -446,36 +467,26 @@ private fun NowPlayingFullScreenHost(
         )
     }
 
-    NowPlayingFullScreen(
-        playbackState = playbackState,
-        playbackSettings = playbackSettings,
-        lyricsState = lyricsState,
-        positionProvider = positionProvider,
-        positionSource = positionSource,
-        recentHistory = recentHistory,
-        ambient = nowPlayingAmbient,
-        downloadedSongIds = downloadedSongIds,
-        expandProgress = expandProgress,
-        isExpanded = isExpanded,
-        isMorphSettled = playerSheetState.isSettledExpanded,
-        isWideLayout = isWideLayout,
-        onCollapse = {
-            contextMenu?.dismissImmediately()
-            playerSheetState.collapse()
-        },
-        transportActions = transportActions,
-        queueActions = queueActions,
-        lyricsActions = lyricsActions,
-        audioActions = audioActions,
-        navigationActions = navigationActions,
-        morphCallbacks = morphCallbacks,
-        openQueueRequestEpoch = morphAnchors.openQueueRequestEpoch,
-        hasActiveSleepTimer = hasActiveSleepTimer,
-        sleepTimerSource = sleepTimerSource,
-        eqState = eqState,
-        nowPlayingBadgeMode = nowPlayingBadgeMode,
-        canSyncRemotePlayQueue = canSyncRemotePlayQueue,
-        isSyncingRemotePlayQueue = isSyncingRemotePlayQueue,
-        remotePlayQueuePrompt = remotePlayQueuePrompt,
-    )
+    CompositionLocalProvider(
+        LocalNowPlayingSheetMotionState provides NowPlayingSheetMotionState(
+            isDragging = playerSheetState.isDragging,
+            isCollapsing = playerSheetState.morphDirection == MiniPlayerMorphDirection.COLLAPSING && !playerSheetState.isSettledExpanded,
+            lastExpandOriginWasDragCancel = playerSheetState.lastExpandOriginWasDragCancel,
+        ),
+    ) {
+        NowPlayingFullScreen(
+            playbackState = playbackState, playbackSettings = playbackSettings, lyricsState = lyricsState,
+            positionProvider = positionProvider, positionSource = positionSource, recentHistory = recentHistory,
+            ambient = nowPlayingAmbient, downloadedSongIds = downloadedSongIds,
+            expandProgress = expandProgress, isExpanded = isExpanded,
+            isMorphSettled = playerSheetState.isSettledExpanded, isWideLayout = isWideLayout,
+            onCollapse = { contextMenu?.dismissImmediately(); playerSheetState.collapse() },
+            transportActions = transportActions, queueActions = queueActions, lyricsActions = lyricsActions,
+            audioActions = audioActions, navigationActions = navigationActions, morphCallbacks = morphCallbacks,
+            openQueueRequestEpoch = morphAnchors.openQueueRequestEpoch, hasActiveSleepTimer = hasActiveSleepTimer,
+            sleepTimerSource = sleepTimerSource, eqState = eqState, nowPlayingBadgeMode = nowPlayingBadgeMode,
+            canSyncRemotePlayQueue = canSyncRemotePlayQueue, isSyncingRemotePlayQueue = isSyncingRemotePlayQueue,
+            remotePlayQueuePrompt = remotePlayQueuePrompt,
+        )
+    }
 }

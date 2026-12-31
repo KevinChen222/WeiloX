@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkFeatheredFrozenFrame
@@ -160,19 +161,25 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
     } else {
         null
     }
-    val morphFrameBitmap = frameHolder.frameFor(pageState.transition.requestKey) ?: pageState.cachedPosterBitmap
-    val warmVideoAspectRatio = remember(runtime, pageState.transition.requestKey, binding.album, binding.songs) {
-        binding.album?.let {
-            runtime.lookupCachedSync(it, binding.songs, includePoster = false)?.videoAspectRatio
-        }
-    }
-    val effectiveVideoAspectRatio = pageState.videoAspectRatio ?: warmVideoAspectRatio
+    val requestKey = pageState.transition.requestKey
     val morphDirection = if (isTargetControls) {
         TallCardMorphDirection.EXPAND_TO_FULL_BLEED
     } else {
         TallCardMorphDirection.COLLAPSE_TO_SQUARE
     }
+    val morphFrameBitmap = resolveSubViewMorphFrameBitmap(
+        direction = morphDirection,
+        pausedCurrentFrame = frameHolder.pausedCurrentFrameFor(requestKey),
+        firstFramePoster = pageState.firstFramePoster ?: frameHolder.firstFramePosterFor(requestKey),
+    )
+    val warmVideoAspectRatio = remember(runtime, requestKey, binding.album, binding.songs) {
+        binding.album?.let {
+            runtime.lookupCachedSync(it, binding.songs, includePoster = false)?.videoAspectRatio
+        }
+    }
+    val effectiveVideoAspectRatio = pageState.videoAspectRatio ?: warmVideoAspectRatio
     val frameMemo = remember { TallCardFrameMemo() }
+    val isExpandingToControls = morphDirection == TallCardMorphDirection.EXPAND_TO_FULL_BLEED
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val rootW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
@@ -212,9 +219,12 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
         }
 
         // 1. Unified G2 rounded tall card containing top trimmed artwork stage + full melt tail.
+        //    During EXPAND_TO_FULL_BLEED, sits ABOVE the 100% opaque 1:1 static square base so
+        //    firstFramePoster fades in cleanly without cutouts and meltTailAlpha blooms smoothly.
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .zIndex(if (isExpandingToControls) 1f else 0f)
                 .graphicsLayer {
                     val dp = detailProgress.value.coerceIn(0f, 1f)
                     val blend = pageState.handoffProgressProvider()
@@ -296,10 +306,12 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
             }
         }
 
-        // 2. Anchored 1:1 compact square crossfading at exact (cardRect.left, cardRect.top, cardRect.width).
+        // 2. Anchored 1:1 compact square at exact (cardRect.left, cardRect.top, cardRect.width):
+        //    opaque base underneath on EXPAND_TO_FULL_BLEED; fading in cleanly on top on COLLAPSE.
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .zIndex(if (isExpandingToControls) 0f else 1f)
                 .graphicsLayer {
                     val dp = detailProgress.value.coerceIn(0f, 1f)
                     val blend = pageState.handoffProgressProvider()

@@ -983,7 +983,7 @@ class MiniPlayerDynamicArtworkMorphTest {
     }
 
     @Test
-    fun `120Hz programmatic tap expand reaches 95 percent settle time in 330 to 420ms`() {
+    fun `120Hz programmatic tap expand reaches 95 percent settle time in 275 to 315ms`() {
         val profile = resolveProgrammaticSheetExpandProfile(initialVelocity = 0f)
         val traj = AmJellyPhysics.simulateSpringTrajectory(
             start = 0f,
@@ -993,11 +993,157 @@ class MiniPlayerDynamicArtworkMorphTest {
             fps = 120,
         )
         val frame95 = traj.indexOfFirst { it >= 0.95f }
+        val frameLatch = traj.indexOfFirst { it >= MiniPlayerMorphEngine.SETTLED_HANDOFF_PROGRESS }
         assertTrue("Programmatic expand must reach 95% within 1.0s", frame95 > 0)
+        assertTrue("Programmatic expand must reach 99.6% latch within 1.0s", frameLatch > frame95)
         val settle95Ms = frame95 * (1000f / 120f)
+        val latchMs = frameLatch * (1000f / 120f)
         assertTrue(
-            "120Hz programmatic expand 95% settle time must be in 330..420ms (actual=${settle95Ms}ms)",
-            settle95Ms in 330f..420f,
+            "120Hz programmatic expand 95% settle time must be in 275..315ms (actual=${settle95Ms}ms)",
+            settle95Ms in 275f..315f,
         )
+        assertTrue(
+            "120Hz programmatic expand 99.6% latch time must be in 365..420ms (actual=${latchMs}ms)",
+            latchMs in 365f..420f,
+        )
+    }
+
+    @Test
+    fun `resolveMiniPlayerDynamicMorphIntent and DynamicArtworkSessionCache latch intent and snapshot across drag cancel`() {
+        assertEquals(
+            MiniPlayerDynamicMorphIntent.EXPAND_FROM_MINI,
+            resolveMiniPlayerDynamicMorphIntent(MiniPlayerMorphDirection.EXPANDING, isDragging = false, lastExpandOriginWasDragCancel = false),
+        )
+        assertEquals(
+            MiniPlayerDynamicMorphIntent.EXPAND_FROM_MINI,
+            resolveMiniPlayerDynamicMorphIntent(MiniPlayerMorphDirection.EXPANDING, isDragging = true, lastExpandOriginWasDragCancel = false),
+        )
+        assertEquals(
+            MiniPlayerDynamicMorphIntent.COLLAPSE_OR_DRAG_FROM_EXPANDED,
+            resolveMiniPlayerDynamicMorphIntent(MiniPlayerMorphDirection.COLLAPSING, isDragging = false, lastExpandOriginWasDragCancel = false),
+        )
+        assertEquals(
+            MiniPlayerDynamicMorphIntent.COLLAPSE_OR_DRAG_FROM_EXPANDED,
+            resolveMiniPlayerDynamicMorphIntent(MiniPlayerMorphDirection.COLLAPSING, isDragging = true, lastExpandOriginWasDragCancel = false),
+        )
+        assertEquals(
+            MiniPlayerDynamicMorphIntent.COLLAPSE_OR_DRAG_FROM_EXPANDED,
+            resolveMiniPlayerDynamicMorphIntent(MiniPlayerMorphDirection.EXPANDING, isDragging = false, lastExpandOriginWasDragCancel = true),
+        )
+
+        val cache = DynamicArtworkSessionCache()
+        val firstFrameSnap = MiniPlayerDynamicArtworkSnapshot(posterBitmap = null, meltSpec = null, videoAspectRatio = 0.75f, isActive = true)
+        val pausedFrameSnap = MiniPlayerDynamicArtworkSnapshot(posterBitmap = null, meltSpec = null, videoAspectRatio = 0.80f, isActive = true)
+        val recordedIntents = mutableListOf<MiniPlayerDynamicMorphIntent>()
+        val legacyCalls = intArrayOf(0)
+        val legacyProvider: () -> MiniPlayerDynamicArtworkSnapshot? = {
+            legacyCalls[0]++
+            firstFrameSnap
+        }
+        val intentProvider: (MiniPlayerDynamicMorphIntent) -> MiniPlayerDynamicArtworkSnapshot? = { intent ->
+            recordedIntents += intent
+            when (intent) {
+                MiniPlayerDynamicMorphIntent.EXPAND_FROM_MINI -> firstFrameSnap
+                MiniPlayerDynamicMorphIntent.COLLAPSE_OR_DRAG_FROM_EXPANDED -> pausedFrameSnap
+            }
+        }
+        val activeProvider: () -> Boolean = { true }
+
+        // 1. Fresh expand from MiniPlayer fetches EXPAND_FROM_MINI -> firstFramePoster
+        assertEquals(
+            firstFrameSnap,
+            cache.resolve(
+                isMorphActive = true, trackKey = "track-1", snapshotProvider = legacyProvider,
+                activeProvider = activeProvider, intent = MiniPlayerDynamicMorphIntent.EXPAND_FROM_MINI,
+                intentSnapshotProvider = intentProvider,
+            ),
+        )
+        assertEquals(MiniPlayerDynamicMorphIntent.EXPAND_FROM_MINI, cache.latchedIntent)
+        assertEquals(listOf(MiniPlayerDynamicMorphIntent.EXPAND_FROM_MINI), recordedIntents)
+        assertEquals("Legacy provider must not be called when intentProvider is present", 0, legacyCalls[0])
+
+        // 2. Settled fullscreen (isMorphActive = false): even a track change must NOT trigger collapse-freeze lookup
+        assertEquals(
+            firstFrameSnap,
+            cache.resolve(
+                isMorphActive = false, trackKey = "track-2", snapshotProvider = legacyProvider,
+                activeProvider = activeProvider, intent = MiniPlayerDynamicMorphIntent.COLLAPSE_OR_DRAG_FROM_EXPANDED,
+                intentSnapshotProvider = intentProvider,
+            ),
+        )
+        assertEquals(1, recordedIntents.size)
+
+        // 3. Downward drag starts from fullscreen -> refreshes once with COLLAPSE_OR_DRAG_FROM_EXPANDED (pausedCurrentFrame)
+        assertEquals(
+            pausedFrameSnap,
+            cache.resolve(
+                isMorphActive = true, trackKey = "track-2", snapshotProvider = legacyProvider,
+                activeProvider = activeProvider, intent = MiniPlayerDynamicMorphIntent.COLLAPSE_OR_DRAG_FROM_EXPANDED,
+                intentSnapshotProvider = intentProvider,
+            ),
+        )
+        assertEquals(MiniPlayerDynamicMorphIntent.COLLAPSE_OR_DRAG_FROM_EXPANDED, cache.latchedIntent)
+        assertEquals(2, recordedIntents.size)
+
+        // 4. Drag cancel springs back to expanded (continuous active session): keeps latched pausedCurrentFrame
+        // even if caller's direction flips to EXPANDING; zero re-query and zero jump to firstFramePoster!
+        assertEquals(
+            pausedFrameSnap,
+            cache.resolve(
+                isMorphActive = true, trackKey = "track-2", snapshotProvider = legacyProvider,
+                activeProvider = activeProvider, intent = MiniPlayerDynamicMorphIntent.EXPAND_FROM_MINI,
+                intentSnapshotProvider = intentProvider,
+            ),
+        )
+        assertEquals(MiniPlayerDynamicMorphIntent.COLLAPSE_OR_DRAG_FROM_EXPANDED, cache.latchedIntent)
+        assertEquals(2, recordedIntents.size)
+    }
+
+    @Test
+    fun `meltTailAlpha clears early on collapse and blooms smoothly on expand so 30dp thumbnail has no dark block`() {
+        // Expand: 0f across [0.00, 0.16], midpoint 0.5f at 0.35, full 1f across [0.54, 1.00]
+        assertEquals(0f, MiniPlayerDynamicMorphMath.computeMeltTailAlpha(0.00f, MiniPlayerMorphDirection.EXPANDING), 1e-6f)
+        assertEquals(0f, MiniPlayerDynamicMorphMath.computeMeltTailAlpha(0.16f, MiniPlayerMorphDirection.EXPANDING), 1e-6f)
+        assertEquals(0.5f, MiniPlayerDynamicMorphMath.computeMeltTailAlpha(0.35f, MiniPlayerMorphDirection.EXPANDING), 1e-4f)
+        assertEquals(1f, MiniPlayerDynamicMorphMath.computeMeltTailAlpha(0.54f, MiniPlayerMorphDirection.EXPANDING), 1e-6f)
+        assertEquals(1f, MiniPlayerDynamicMorphMath.computeMeltTailAlpha(1.00f, MiniPlayerMorphDirection.EXPANDING), 1e-6f)
+
+        // Collapse: full 1f across [0.86, 1.00] (parity at handoff), midpoint 0.5f at 0.64, 0f across [0.00, 0.42]
+        assertEquals(1f, MiniPlayerDynamicMorphMath.computeMeltTailAlpha(1.00f, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
+        assertEquals(1f, MiniPlayerDynamicMorphMath.computeMeltTailAlpha(0.86f, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
+        assertEquals(0.5f, MiniPlayerDynamicMorphMath.computeMeltTailAlpha(0.64f, MiniPlayerMorphDirection.COLLAPSING), 1e-4f)
+        assertEquals(0f, MiniPlayerDynamicMorphMath.computeMeltTailAlpha(0.42f, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
+        assertEquals(0f, MiniPlayerDynamicMorphMath.computeMeltTailAlpha(0.00f, MiniPlayerMorphDirection.COLLAPSING), 1e-6f)
+
+        // Monotonic C1 sweep & computeFrame parity across p in [0, 1]
+        var prevExp = 0f
+        var prevCol = 1f
+        for (step in 0..100) {
+            val pExp = step / 100f
+            val expFrame = MiniPlayerDynamicMorphMath.computeFrame(
+                rawProgress = pExp, direction = MiniPlayerMorphDirection.EXPANDING,
+                miniArtworkRect = miniArtwork, fullContainerRect = fullRect,
+                screenCornerRadiusPx = screenCornerPx, densityPxPerDp = density,
+            )
+            assertTrue("Expand meltTailAlpha must increase monotonically at p=$pExp", expFrame.meltTailAlpha >= prevExp - 1e-6f)
+            assertTrue(expFrame.meltTailAlpha in 0f..1f)
+            prevExp = expFrame.meltTailAlpha
+
+            val pCol = (100 - step) / 100f
+            val colFrame = MiniPlayerDynamicMorphMath.computeFrame(
+                rawProgress = pCol, direction = MiniPlayerMorphDirection.COLLAPSING,
+                miniArtworkRect = miniArtwork, fullContainerRect = fullRect,
+                screenCornerRadiusPx = screenCornerPx, densityPxPerDp = density,
+            )
+            assertTrue("Collapse meltTailAlpha must decrease monotonically as p -> 0 at p=$pCol", colFrame.meltTailAlpha <= prevCol + 1e-6f)
+            assertTrue(colFrame.meltTailAlpha in 0f..1f)
+            prevCol = colFrame.meltTailAlpha
+        }
+
+        // NaN safety
+        for (dir in MiniPlayerMorphDirection.entries) {
+            val safe = MiniPlayerDynamicMorphMath.computeMeltTailAlpha(Float.NaN, dir)
+            assertEquals(0f, safe, 1e-6f)
+        }
     }
 }

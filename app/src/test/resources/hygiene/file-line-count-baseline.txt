@@ -45,7 +45,7 @@ app/src/main/kotlin/com/amplayer/navidrome/ui/library/LibraryPlaylistsScreen.kt=
 app/src/main/kotlin/com/amplayer/navidrome/ui/local/LocalFolderManagerSection.kt=525
 app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AlbumZoomController.kt=1758
 app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AlbumZoomMath.kt=862
-app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AlbumZoomTransitionHost.kt=1715
+app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AlbumZoomTransitionHost.kt=1589
 app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AnchorCardTransition.kt=1833
 app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/AppShellNavigationState.kt=682
 app/src/main/kotlin/com/amplayer/navidrome/ui/navigation/DockScrollMinimization.kt=742
@@ -156,7 +156,7 @@ core/media-container/src/main/kotlin/com/amplayer/navidrome/core/mediacontainer/
 core/miniplayer/src/main/kotlin/com/amplayer/navidrome/core/miniplayer/MiniPlayerBar.kt=1322
 core/miniplayer/src/main/kotlin/com/amplayer/navidrome/core/miniplayer/MiniPlayerModels.kt=545
 core/miniplayer/src/main/kotlin/com/amplayer/navidrome/core/miniplayer/MiniPlayerMorphEngine.kt=789
-core/miniplayer/src/main/kotlin/com/amplayer/navidrome/core/miniplayer/UnifiedMiniPlayerHost.kt=1081
+core/miniplayer/src/main/kotlin/com/amplayer/navidrome/core/miniplayer/UnifiedMiniPlayerHost.kt=1064
 core/model/src/main/kotlin/com/amplayer/navidrome/core/model/AudioQuality.kt=563
 core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/AudioOutputFallbackCoordinator.kt=1245
 core/playback/src/main/kotlin/com/amplayer/navidrome/core/playback/DataStorePlaybackSettingsRepository.kt=504

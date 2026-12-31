@@ -1484,10 +1484,10 @@ class MiniPlayerMorphEngineTest {
         val tapExpand = resolveAdaptiveSheetExpandProfile(0f)
         val mediumExpand = resolveAdaptiveSheetExpandProfile(2.0f)
         val fastExpand = resolveAdaptiveSheetExpandProfile(4.5f)
-        assertEquals(92f, tapExpand.stiffness, 1e-4f)
+        assertEquals(116f, tapExpand.stiffness, 1e-4f)
         assertEquals(0.88f, tapExpand.dampingRatio, 1e-4f)
         assertTrue("Expand stiffness must scale monotonically", tapExpand.stiffness < mediumExpand.stiffness && mediumExpand.stiffness < fastExpand.stiffness)
-        assertEquals(148f, fastExpand.stiffness, 1e-4f)
+        assertEquals(172f, fastExpand.stiffness, 1e-4f)
 
         val tapCollapse = resolveAdaptiveSheetCollapseProfile(0f)
         val fastCollapse = resolveAdaptiveSheetCollapseProfile(-4.5f, MiniPlayerMorphEngine.selectCollapseProfiles(0.85f, -4.5f).vertical)
@@ -1497,18 +1497,19 @@ class MiniPlayerMorphEngineTest {
     }
 
     @Test
-    fun `programmatic expand keeps 1_0x smooth damped cadence while programmatic collapse accelerates 1_15x`() {
-        assertEquals(1.0f, PROGRAMMATIC_EXPAND_STIFFNESS_MULTIPLIER, 1e-6f)
+    fun `programmatic expand accelerates 1_25x over raised base while programmatic collapse accelerates 1_15x`() {
+        assertEquals(1.25f, PROGRAMMATIC_EXPAND_SPEED_MULTIPLIER, 1e-6f)
+        assertEquals(1.5625f, PROGRAMMATIC_EXPAND_STIFFNESS_MULTIPLIER, 1e-6f)
         assertEquals(1.15f, PROGRAMMATIC_COLLAPSE_SPEED_MULTIPLIER, 1e-6f)
         assertEquals(1.3225f, PROGRAMMATIC_COLLAPSE_STIFFNESS_MULTIPLIER, 1e-6f)
 
-        // 1. Programmatic expand preserves 1.0x stiffness, damping & threshold (unified ~360-400ms iOS cadence)
+        // 1. Programmatic expand scales stiffness by exact 1.25^2 (1.5625x), preserving damping & threshold
         for (vel in listOf(0f, 1.5f, 4.5f)) {
             val dragExpand = resolveAdaptiveSheetExpandProfile(vel)
             val progExpand = resolveProgrammaticSheetExpandProfile(vel)
             assertEquals(dragExpand.dampingRatio, progExpand.dampingRatio, 1e-6f)
             assertEquals(dragExpand.visibilityThreshold, progExpand.visibilityThreshold, 1e-6f)
-            assertEquals(dragExpand.stiffness * 1.0f, progExpand.stiffness, 1e-3f)
+            assertEquals(dragExpand.stiffness * PROGRAMMATIC_EXPAND_STIFFNESS_MULTIPLIER, progExpand.stiffness, 1e-3f)
         }
 
         // 2. Programmatic collapse scales stiffness by exact 1.15^2 (1.3225x) for both cushion & quick-settle
@@ -1533,16 +1534,27 @@ class MiniPlayerMorphEngineTest {
         assertEquals(quickBase.dampingRatio, progQuick.dampingRatio, 1e-6f)
         assertEquals(quickBase.stiffness * PROGRAMMATIC_COLLAPSE_STIFFNESS_MULTIPLIER, progQuick.stiffness, 1e-3f)
 
-        // 3. Simulated 120Hz tap expand reaches 95% within 330..420ms; collapse completes ~1.15x faster
+        // 3. Simulated 120Hz tap expand reaches 95% within 275..315ms and latches (99.6%) in 365..420ms
         val progTapExpand = resolveProgrammaticSheetExpandProfile(0f)
+        assertEquals(181.25f, progTapExpand.stiffness, 1e-3f)
+        assertEquals(0.88f, progTapExpand.dampingRatio, 1e-6f)
         val progExpandTraj = AmJellyPhysics.simulateSpringTrajectory(0f, 1f, progTapExpand, durationSeconds = 1.0f, fps = 120)
         val progExpand95 = progExpandTraj.indexOfFirst { it >= 0.95f }
+        val progExpandLatch = progExpandTraj.indexOfFirst { it >= MiniPlayerMorphEngine.SETTLED_HANDOFF_PROGRESS }
         assertTrue("Programmatic tap expand must reach 95%", progExpand95 > 0)
+        assertTrue("Programmatic tap expand must latch 99.6%", progExpandLatch > progExpand95)
         val progExpand95Ms = progExpand95 * (1000f / 120f)
+        val progExpandLatchMs = progExpandLatch * (1000f / 120f)
         assertTrue(
-            "Programmatic tap expand 95% settle time must be in 330..420ms (actual=${progExpand95Ms}ms)",
-            progExpand95Ms in 330f..420f,
+            "Programmatic tap expand 95% settle time must be in 275..315ms (actual=${progExpand95Ms}ms)",
+            progExpand95Ms in 275f..315f,
         )
+        assertTrue(
+            "Programmatic tap expand 99.6% latch time must be in 365..420ms (actual=${progExpandLatchMs}ms)",
+            progExpandLatchMs in 365f..420f,
+        )
+        val peak = progExpandTraj.maxOrNull() ?: 0f
+        assertTrue("Programmatic tap expand retains gentle breathing without harsh bounce (peak=$peak)", peak in 1.0005f..1.005f)
 
         val baseTapCollapse = resolveAdaptiveSheetCollapseProfile(0f, cushionBase)
         val progTapCollapse = resolveProgrammaticSheetCollapseProfile(0f, cushionBase, usesCushionRebound = true)
@@ -1553,6 +1565,64 @@ class MiniPlayerMorphEngineTest {
         assertTrue(baseCollapse05 > 0 && progCollapse05 > 0)
         val collapseSpeedup = baseCollapse05.toFloat() / progCollapse05.toFloat()
         assertTrue("Programmatic collapse must be ~1.15x faster (actual=${collapseSpeedup}x)", collapseSpeedup in 1.10f..1.20f)
+    }
+
+    @Test
+    fun `MiniPlayerSheetState tracks lastExpandOriginWasDragCancel across fresh expand drag cancel collapse and predictive back cancel`() {
+        // Non-executing dispatcher allows testing synchronous MiniPlayerSheetState transitions in pure JVM without a Compose frame clock
+        val manualDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) = Unit
+        }
+        val state = MiniPlayerSheetState(scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + manualDispatcher))
+
+        assertFalse("Initial state is not a drag cancel", state.lastExpandOriginWasDragCancel)
+
+        // 1. Fresh tap expand -> false
+        state.expand()
+        assertFalse(state.lastExpandOriginWasDragCancel)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.morphDirection)
+
+        // 2. Interactive drag up from MiniPlayer settled to expand -> false
+        state.beginInteractiveDrag(fromExpanded = false)
+        assertFalse(state.lastExpandOriginWasDragCancel)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.morphDirection)
+        kotlinx.coroutines.runBlocking { state.snapProgress(0.45f) }
+        state.settleInteractiveDrag(velocityYPxPerSec = -100f, velocityThresholdPxPerSec = 700f)
+        assertFalse("Upward drag from miniplayer must not set lastExpandOriginWasDragCancel", state.lastExpandOriginWasDragCancel)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.morphDirection)
+
+        // 3. Interactive drag down from expanded, released above threshold (drag cancel!) -> true
+        state.beginInteractiveDrag(fromExpanded = true)
+        assertEquals(MiniPlayerMorphDirection.COLLAPSING, state.morphDirection)
+        assertTrue(state.isDragging)
+        kotlinx.coroutines.runBlocking { state.snapProgress(0.94f) }
+        state.settleInteractiveDrag(velocityYPxPerSec = 0f, velocityThresholdPxPerSec = 700f)
+        assertFalse(state.isDragging)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.morphDirection)
+        assertTrue("Drag cancel from expanded must set lastExpandOriginWasDragCancel=true", state.lastExpandOriginWasDragCancel)
+
+        // 4. Interactive drag down from expanded, released past threshold (confirmed collapse) -> false
+        state.beginInteractiveDrag(fromExpanded = true)
+        kotlinx.coroutines.runBlocking { state.snapProgress(0.55f) }
+        state.settleInteractiveDrag(velocityYPxPerSec = 100f, velocityThresholdPxPerSec = 700f)
+        assertEquals(MiniPlayerMorphDirection.COLLAPSING, state.morphDirection)
+        assertFalse("Confirmed collapse must clear lastExpandOriginWasDragCancel", state.lastExpandOriginWasDragCancel)
+
+        // 5. Predictive back cancel from expanded via cancelCollapseToExpanded() -> true
+        state.beginInteractiveDrag(fromExpanded = true)
+        kotlinx.coroutines.runBlocking { state.snapProgress(0.76f) }
+        state.cancelCollapseToExpanded()
+        assertFalse(state.isDragging)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.morphDirection)
+        assertTrue("Predictive back cancel must set lastExpandOriginWasDragCancel=true", state.lastExpandOriginWasDragCancel)
+
+        // 6. Programmatic collapse and fresh expand clear lastExpandOriginWasDragCancel
+        state.collapse()
+        assertFalse(state.lastExpandOriginWasDragCancel)
+        assertEquals(MiniPlayerMorphDirection.COLLAPSING, state.morphDirection)
+        state.expand()
+        assertFalse(state.lastExpandOriginWasDragCancel)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.morphDirection)
     }
 
     @Test

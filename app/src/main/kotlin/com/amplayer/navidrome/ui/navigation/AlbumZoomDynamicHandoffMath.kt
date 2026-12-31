@@ -1,23 +1,122 @@
 package com.amplayer.navidrome.ui.navigation
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTallCardMorphMath
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import com.amplayer.navidrome.core.jelly.JellyZoomFrame
 
-internal const val DYNAMIC_CLOSE_TALL_OUT_START_OPEN_PROGRESS: Float = 0.26f
-internal const val DYNAMIC_CLOSE_TALL_OUT_END_OPEN_PROGRESS: Float = 0.14f
-internal const val DYNAMIC_CLOSE_COVER_IN_START_OPEN_PROGRESS: Float = 0.22f
-internal const val DYNAMIC_CLOSE_COVER_IN_END_OPEN_PROGRESS: Float = 0.12f
+internal const val DYNAMIC_CLOSE_MELT_OUT_START_OPEN_PROGRESS: Float = 0.92f
+internal const val DYNAMIC_CLOSE_MELT_OUT_END_OPEN_PROGRESS: Float = 0.48f
+internal const val DYNAMIC_CLOSE_FRAME_OUT_START_OPEN_PROGRESS: Float = 0.76f
+internal const val DYNAMIC_CLOSE_FRAME_OUT_END_OPEN_PROGRESS: Float = 0.26f
+internal const val DYNAMIC_OPEN_FRAME_IN_START_OPEN_PROGRESS: Float = 0.08f
+internal const val DYNAMIC_OPEN_FRAME_IN_END_OPEN_PROGRESS: Float = 0.46f
+internal const val DYNAMIC_OPEN_MELT_IN_START_OPEN_PROGRESS: Float = 0.16f
+internal const val DYNAMIC_OPEN_MELT_IN_END_OPEN_PROGRESS: Float = 0.56f
 internal const val DYNAMIC_CLOSE_DETAIL_FADE_START_OPEN_PROGRESS: Float = 0.94f
 internal const val DYNAMIC_CLOSE_DETAIL_FADE_END_OPEN_PROGRESS: Float = 0.72f
 internal const val CLOSING_VIEWPORT_TOP_LOCK_END_PROGRESS: Float = 0.40f
 internal const val CLOSING_VIEWPORT_TOP_RAMP_START_PROGRESS: Float = 0.60f
 
 /**
- * Tightened C0 tall-card exit alpha during dynamic `CLOSING` (`0.26 -> 0.14`) so the overlap
- * with C2 (`0.22 -> 0.12`) stays within 2–3 frames without any transparency dip.
+ * Decoupled UI-02 opaque-base handoff channels for `AlbumZoomTransitionHost`:
+ * - Bottom C2 (`sharedCoverAlpha`) stays `1.0f` throughout dynamic `CLOSING` and `OPENING`,
+ *   mathematically guaranteeing `combinedCoverOpacity == 1.0f` (zero see-through cutouts).
+ * - Top C0 dark melt tail (`meltOverlayAlpha`) clears early on `CLOSING` (`0.92 -> 0.48`) and
+ *   enters cleanly on `OPENING` (`0.16 -> 0.56`).
+ * - Top C0 frozen dynamic frame (`dynamicFrameAlpha`) dissolves over a wide smoothstep window on
+ *   `CLOSING` (`0.76 -> 0.26`, leaving `p < 0.26` 100% pure 1:1 static) and enters smoothly on
+ *   `OPENING` (`0.08 -> 0.46`).
+ */
+@Immutable
+internal data class AlbumZoomDynamicHandoffAlphas(
+    val sharedCoverAlpha: Float,
+    val dynamicFrameAlpha: Float,
+    val meltOverlayAlpha: Float,
+) {
+    /** Combined SrcOver opacity of top C0 frozen dynamic frame over bottom C2 1:1 static cover. */
+    val combinedCoverOpacity: Float
+        get() = (dynamicFrameAlpha + sharedCoverAlpha * (1f - dynamicFrameAlpha)).coerceIn(0f, 1f)
+}
+
+/**
+ * Evaluates all three decoupled dynamic handoff channels (`sharedCoverAlpha`, `dynamicFrameAlpha`,
+ * `meltOverlayAlpha`) in open-progress coordinates (`0f` = 1:1 grid card, `1f` = full screen).
+ */
+internal fun evaluateAlbumZoomDynamicHandoff(
+    openProgress: Float,
+    dynamicBlend: Float,
+    isOpening: Boolean,
+    isDraggingOrCanceling: Boolean,
+    isClosing: Boolean,
+): AlbumZoomDynamicHandoffAlphas {
+    val blend = if (dynamicBlend.isFinite()) dynamicBlend.coerceIn(0f, 1f) else 0f
+    if (blend <= AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD) {
+        return AlbumZoomDynamicHandoffAlphas(
+            sharedCoverAlpha = 1f,
+            dynamicFrameAlpha = 0f,
+            meltOverlayAlpha = 0f,
+        )
+    }
+    val p = if (openProgress.isFinite()) openProgress.coerceIn(0f, 1f) else 0f
+    val blendWeight = AnimatedArtworkTransitionMath.smoothstep(blend)
+    return when {
+        isClosing -> {
+            val meltT = smoothWindow(
+                value = p,
+                lowZero = DYNAMIC_CLOSE_MELT_OUT_END_OPEN_PROGRESS,
+                highOne = DYNAMIC_CLOSE_MELT_OUT_START_OPEN_PROGRESS,
+            )
+            val frameT = smoothWindow(
+                value = p,
+                lowZero = DYNAMIC_CLOSE_FRAME_OUT_END_OPEN_PROGRESS,
+                highOne = DYNAMIC_CLOSE_FRAME_OUT_START_OPEN_PROGRESS,
+            )
+            AlbumZoomDynamicHandoffAlphas(
+                sharedCoverAlpha = 1f,
+                dynamicFrameAlpha = (blendWeight * frameT).coerceIn(0f, 1f),
+                meltOverlayAlpha = (blendWeight * meltT).coerceIn(0f, 1f),
+            )
+        }
+        isDraggingOrCanceling -> AlbumZoomDynamicHandoffAlphas(
+            sharedCoverAlpha = (1f - blendWeight).coerceIn(0f, 1f),
+            dynamicFrameAlpha = blendWeight,
+            meltOverlayAlpha = blendWeight,
+        )
+        isOpening -> {
+            val frameT = smoothWindow(
+                value = p,
+                lowZero = DYNAMIC_OPEN_FRAME_IN_START_OPEN_PROGRESS,
+                highOne = DYNAMIC_OPEN_FRAME_IN_END_OPEN_PROGRESS,
+            )
+            val meltT = smoothWindow(
+                value = p,
+                lowZero = DYNAMIC_OPEN_MELT_IN_START_OPEN_PROGRESS,
+                highOne = DYNAMIC_OPEN_MELT_IN_END_OPEN_PROGRESS,
+            )
+            AlbumZoomDynamicHandoffAlphas(
+                sharedCoverAlpha = 1f,
+                dynamicFrameAlpha = (blendWeight * frameT).coerceIn(0f, 1f),
+                meltOverlayAlpha = (blendWeight * meltT).coerceIn(0f, 1f),
+            )
+        }
+        else -> AlbumZoomDynamicHandoffAlphas(
+            sharedCoverAlpha = 1f,
+            dynamicFrameAlpha = blendWeight,
+            meltOverlayAlpha = blendWeight,
+        )
+    }
+}
+
+private fun smoothWindow(value: Float, lowZero: Float, highOne: Float): Float {
+    if (highOne <= lowZero) return if (value >= highOne) 1f else 0f
+    return AnimatedArtworkTransitionMath.smoothstep(((value - lowZero) / (highOne - lowZero)).coerceIn(0f, 1f))
+}
+
+/**
+ * Top C0 frozen dynamic frame alpha (`CLOSING`: smoothstep `1 -> 0` over `0.76 -> 0.26`;
+ * `OPENING`: smoothstep `0 -> 1` over `0.08 -> 0.46`).
  */
 internal fun computeAlbumZoomDynamicTallCardAlpha(
     openProgress: Float,
@@ -25,28 +124,17 @@ internal fun computeAlbumZoomDynamicTallCardAlpha(
     isOpening: Boolean,
     isDraggingOrCanceling: Boolean,
     isClosing: Boolean,
-): Float {
-    if (!isClosing) {
-        return AnimatedArtworkTallCardMorphMath.computeDynamicTallCardAlpha(
-            openProgress = openProgress,
-            dynamicBlend = dynamicBlend,
-            isOpening = isOpening,
-            isDraggingOrCanceling = isDraggingOrCanceling,
-            isClosing = false,
-        )
-    }
-    val blend = if (dynamicBlend.isFinite()) dynamicBlend.coerceIn(0f, 1f) else 0f
-    if (blend <= AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD) return 0f
-    val p = if (openProgress.isFinite()) openProgress.coerceIn(0f, 1f) else 0f
-    val t = ((p - DYNAMIC_CLOSE_TALL_OUT_END_OPEN_PROGRESS) /
-        (DYNAMIC_CLOSE_TALL_OUT_START_OPEN_PROGRESS - DYNAMIC_CLOSE_TALL_OUT_END_OPEN_PROGRESS)).coerceIn(0f, 1f)
-    val tallAlpha = 1f - (1f - t) * (1f - t)
-    return (AnimatedArtworkTransitionMath.smoothstep(blend) * tallAlpha).coerceIn(0f, 1f)
-}
+): Float = evaluateAlbumZoomDynamicHandoff(
+    openProgress = openProgress,
+    dynamicBlend = dynamicBlend,
+    isOpening = isOpening,
+    isDraggingOrCanceling = isDraggingOrCanceling,
+    isClosing = isClosing,
+).dynamicFrameAlpha
 
 /**
- * Tightened C2 1:1 shared-cover take-over alpha during dynamic `CLOSING` (`0.22 -> 0.12`) so
- * the handoff from C0 (`0.26 -> 0.14`) finishes within 2–3 frames with zero triple-layer ghosting.
+ * Bottom C2 1:1 static artwork alpha: remains `1.0f` opaque throughout dynamic `CLOSING` and
+ * `OPENING` so SrcOver compositing under C0 guarantees `alphaTotal == 1.0f` everywhere.
  */
 internal fun computeAlbumZoomDynamicSharedCoverAlpha(
     openProgress: Float,
@@ -54,24 +142,31 @@ internal fun computeAlbumZoomDynamicSharedCoverAlpha(
     isOpening: Boolean,
     isDraggingOrCanceling: Boolean,
     isClosing: Boolean,
-): Float {
-    if (!isClosing) {
-        return AnimatedArtworkTallCardMorphMath.computeDynamicSharedCoverAlpha(
-            openProgress = openProgress,
-            dynamicBlend = dynamicBlend,
-            isOpening = isOpening,
-            isDraggingOrCanceling = isDraggingOrCanceling,
-            isClosing = false,
-        )
-    }
-    val blend = if (dynamicBlend.isFinite()) dynamicBlend.coerceIn(0f, 1f) else 0f
-    if (blend <= AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD) return 1f
-    val p = if (openProgress.isFinite()) openProgress.coerceIn(0f, 1f) else 0f
-    val u = ((DYNAMIC_CLOSE_COVER_IN_START_OPEN_PROGRESS - p) /
-        (DYNAMIC_CLOSE_COVER_IN_START_OPEN_PROGRESS - DYNAMIC_CLOSE_COVER_IN_END_OPEN_PROGRESS)).coerceIn(0f, 1f)
-    val squareAlpha = 1f - (1f - u) * (1f - u)
-    return (1f - AnimatedArtworkTransitionMath.smoothstep(blend) * (1f - squareAlpha)).coerceIn(0f, 1f)
-}
+): Float = evaluateAlbumZoomDynamicHandoff(
+    openProgress = openProgress,
+    dynamicBlend = dynamicBlend,
+    isOpening = isOpening,
+    isDraggingOrCanceling = isDraggingOrCanceling,
+    isClosing = isClosing,
+).sharedCoverAlpha
+
+/**
+ * Top C0 dark melt gradient overlay alpha (`CLOSING`: smoothstep `1 -> 0` early over `0.92 -> 0.48`;
+ * `OPENING`: smoothstep `0 -> 1` over `0.16 -> 0.56`).
+ */
+internal fun computeAlbumZoomDynamicMeltOverlayAlpha(
+    openProgress: Float,
+    dynamicBlend: Float,
+    isOpening: Boolean,
+    isDraggingOrCanceling: Boolean,
+    isClosing: Boolean,
+): Float = evaluateAlbumZoomDynamicHandoff(
+    openProgress = openProgress,
+    dynamicBlend = dynamicBlend,
+    isOpening = isOpening,
+    isDraggingOrCanceling = isDraggingOrCanceling,
+    isClosing = isClosing,
+).meltOverlayAlpha
 
 /**
  * Accelerates C1 (`closingDetailLayer`) convergence in dynamic closing mode (`0.94 -> 0.72`) so

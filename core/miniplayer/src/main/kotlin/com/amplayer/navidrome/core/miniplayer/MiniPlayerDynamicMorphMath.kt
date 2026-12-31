@@ -31,6 +31,8 @@ data class MiniPlayerDynamicMorphFrame(
     val settledBackdropAlpha: Float,
     /** Whether [innerCardRect] + [cardCornerPx] hardware clip should be active on this frame. */
     val clipCard: Boolean,
+    /** Dark melt gradient overlay opacity (clears early on collapse, blooms in smoothly on expand). */
+    val meltTailAlpha: Float = 1f,
 )
 
 /**
@@ -88,6 +90,11 @@ object MiniPlayerDynamicMorphMath {
     const val LAUNCH_THUMB_COLLAPSE_HIGH: Float = 0.22f
     const val LAUNCH_THUMB_COLLAPSE_LOW: Float = 0.02f
 
+    const val MELT_TAIL_EXPAND_START: Float = 0.16f
+    const val MELT_TAIL_EXPAND_END: Float = 0.54f
+    const val MELT_TAIL_COLLAPSE_HIGH: Float = 0.86f
+    const val MELT_TAIL_COLLAPSE_LOW: Float = 0.42f
+
     const val SETTLED_BACKDROP_FADE_START: Float = 0.94f
     const val SETTLED_BACKDROP_FADE_END: Float = 0.985f
     const val TALL_CARD_HANDOFF_START: Float = 0.985f
@@ -106,16 +113,10 @@ object MiniPlayerDynamicMorphMath {
     ): MiniPlayerDynamicMorphFrame {
         if (expandedHandoffLatched && !isDragging) {
             return MiniPlayerDynamicMorphFrame(
-                innerCardRect = fullContainerRect,
-                cardCornerPx = 0f,
-                contentScale = 1f,
-                contentTranslationX = 0f,
-                contentTranslationY = 0f,
-                outerVesselAlpha = 0f,
-                launchThumbCrossfadeAlpha = 0f,
-                tallCardLayerAlpha = 0f,
-                settledBackdropAlpha = 1f,
-                clipCard = false,
+                innerCardRect = fullContainerRect, cardCornerPx = 0f, contentScale = 1f,
+                contentTranslationX = 0f, contentTranslationY = 0f, outerVesselAlpha = 0f,
+                launchThumbCrossfadeAlpha = 0f, tallCardLayerAlpha = 0f,
+                settledBackdropAlpha = 1f, clipCard = false, meltTailAlpha = 1f,
             )
         }
 
@@ -209,21 +210,15 @@ object MiniPlayerDynamicMorphMath {
         val launchThumbCrossfadeAlpha = computeLaunchThumbCrossfadeAlpha(progress = p, direction = direction)
         val tallCardLayerAlpha = computeTallCardLayerAlpha(progress = p)
         val settledBackdropAlpha = computeSettledBackdropAlpha(progress = p)
-        val clipCard = p < MiniPlayerMorphEngine.SETTLED_HANDOFF_PROGRESS ||
-            upperBreach > 0.0005f ||
-            lowerBreach > 0.0005f
+        val meltTailAlpha = computeMeltTailAlpha(progress = p, direction = direction)
+        val clipCard = p < MiniPlayerMorphEngine.SETTLED_HANDOFF_PROGRESS || upperBreach > 0.0005f || lowerBreach > 0.0005f
 
         return MiniPlayerDynamicMorphFrame(
-            innerCardRect = innerCardRect,
-            cardCornerPx = cardCornerPx,
-            contentScale = contentScale,
-            contentTranslationX = contentTranslationX,
-            contentTranslationY = contentTranslationY,
-            outerVesselAlpha = outerVesselAlpha,
-            launchThumbCrossfadeAlpha = launchThumbCrossfadeAlpha,
-            tallCardLayerAlpha = tallCardLayerAlpha,
-            settledBackdropAlpha = settledBackdropAlpha,
-            clipCard = clipCard,
+            innerCardRect = innerCardRect, cardCornerPx = cardCornerPx, contentScale = contentScale,
+            contentTranslationX = contentTranslationX, contentTranslationY = contentTranslationY,
+            outerVesselAlpha = outerVesselAlpha, launchThumbCrossfadeAlpha = launchThumbCrossfadeAlpha,
+            tallCardLayerAlpha = tallCardLayerAlpha, settledBackdropAlpha = settledBackdropAlpha,
+            clipCard = clipCard, meltTailAlpha = meltTailAlpha,
         )
     }
 
@@ -272,19 +267,14 @@ object MiniPlayerDynamicMorphMath {
      * - Expand: recedes smoothly `1f -> 0f` over `p in [0.04f, 0.22f]`.
      * - Collapse: returns smoothly `0f -> 1f` over `p in [0.54f, 0.18f]`.
      */
-    fun computeOuterVesselAlpha(
-        progress: Float,
-        direction: MiniPlayerMorphDirection,
-    ): Float {
+    fun computeOuterVesselAlpha(progress: Float, direction: MiniPlayerMorphDirection): Float {
         val p = sanitizeUnit(progress)
         return if (direction == MiniPlayerMorphDirection.EXPANDING) {
             val span = (OUTER_VESSEL_EXPAND_END - OUTER_VESSEL_EXPAND_START).coerceAtLeast(1e-4f)
-            (1f - AmJellyPhysics.smoothstep(((p - OUTER_VESSEL_EXPAND_START) / span).coerceIn(0f, 1f)))
-                .coerceIn(0f, 1f)
+            (1f - AmJellyPhysics.smoothstep(((p - OUTER_VESSEL_EXPAND_START) / span).coerceIn(0f, 1f))).coerceIn(0f, 1f)
         } else {
             val span = (OUTER_VESSEL_COLLAPSE_HIGH - OUTER_VESSEL_COLLAPSE_LOW).coerceAtLeast(1e-4f)
-            (1f - AmJellyPhysics.smoothstep(((p - OUTER_VESSEL_COLLAPSE_LOW) / span).coerceIn(0f, 1f)))
-                .coerceIn(0f, 1f)
+            (1f - AmJellyPhysics.smoothstep(((p - OUTER_VESSEL_COLLAPSE_LOW) / span).coerceIn(0f, 1f))).coerceIn(0f, 1f)
         }
     }
 
@@ -293,29 +283,38 @@ object MiniPlayerDynamicMorphMath {
      * - Expand: dissolves smoothly `1f -> 0f` over `p in [0.00f, 0.20f]`.
      * - Collapse: returns smoothly `0f -> 1f` over `p in [0.22f, 0.02f]`.
      */
-    fun computeLaunchThumbCrossfadeAlpha(
-        progress: Float,
-        direction: MiniPlayerMorphDirection,
-    ): Float {
+    fun computeLaunchThumbCrossfadeAlpha(progress: Float, direction: MiniPlayerMorphDirection): Float {
         val p = sanitizeUnit(progress)
         return if (direction == MiniPlayerMorphDirection.EXPANDING) {
-            (1f - AmJellyPhysics.smoothstep((p / LAUNCH_THUMB_EXPAND_END).coerceIn(0f, 1f)))
-                .coerceIn(0f, 1f)
+            (1f - AmJellyPhysics.smoothstep((p / LAUNCH_THUMB_EXPAND_END).coerceIn(0f, 1f))).coerceIn(0f, 1f)
         } else {
             val span = (LAUNCH_THUMB_COLLAPSE_HIGH - LAUNCH_THUMB_COLLAPSE_LOW).coerceAtLeast(1e-4f)
-            (1f - AmJellyPhysics.smoothstep(((p - LAUNCH_THUMB_COLLAPSE_LOW) / span).coerceIn(0f, 1f)))
-                .coerceIn(0f, 1f)
+            (1f - AmJellyPhysics.smoothstep(((p - LAUNCH_THUMB_COLLAPSE_LOW) / span).coerceIn(0f, 1f))).coerceIn(0f, 1f)
         }
     }
 
     /**
-     * Layer 3 settled `NowPlayingFullScreen` backdrop opacity (`0f -> 1f` over `p in [0.94f, 0.985f]`).
+     * Dark melt gradient overlay opacity inside Layer 2.5 so the compact `30dp` thumbnail never
+     * shows a dark bottom block:
+     * - Expand: blooms `0f -> 1f` over `p in [0.16f, 0.54f]` as the tall tail unfolds.
+     * - Collapse: clears early `1f -> 0f` over `p in [0.86f, 0.42f]` before bottom retraction ends.
      */
+    fun computeMeltTailAlpha(progress: Float, direction: MiniPlayerMorphDirection): Float {
+        val p = sanitizeUnit(progress)
+        return if (direction == MiniPlayerMorphDirection.EXPANDING) {
+            val span = (MELT_TAIL_EXPAND_END - MELT_TAIL_EXPAND_START).coerceAtLeast(1e-4f)
+            AmJellyPhysics.smoothstep(((p - MELT_TAIL_EXPAND_START) / span).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+        } else {
+            val span = (MELT_TAIL_COLLAPSE_HIGH - MELT_TAIL_COLLAPSE_LOW).coerceAtLeast(1e-4f)
+            AmJellyPhysics.smoothstep(((p - MELT_TAIL_COLLAPSE_LOW) / span).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+        }
+    }
+
+    /** Layer 3 settled `NowPlayingFullScreen` backdrop opacity (`0f -> 1f` over `p in [0.94f, 0.985f]`). */
     fun computeSettledBackdropAlpha(progress: Float): Float {
         val p = sanitizeUnit(progress)
         val span = (SETTLED_BACKDROP_FADE_END - SETTLED_BACKDROP_FADE_START).coerceAtLeast(1e-4f)
-        return AmJellyPhysics.smoothstep(((p - SETTLED_BACKDROP_FADE_START) / span).coerceIn(0f, 1f))
-            .coerceIn(0f, 1f)
+        return AmJellyPhysics.smoothstep(((p - SETTLED_BACKDROP_FADE_START) / span).coerceIn(0f, 1f)).coerceIn(0f, 1f)
     }
 
     /**
@@ -325,8 +324,7 @@ object MiniPlayerDynamicMorphMath {
     fun computeTallCardLayerAlpha(progress: Float): Float {
         val p = sanitizeUnit(progress)
         val span = (TALL_CARD_HANDOFF_END - TALL_CARD_HANDOFF_START).coerceAtLeast(1e-4f)
-        return (1f - AmJellyPhysics.smoothstep(((p - TALL_CARD_HANDOFF_START) / span).coerceIn(0f, 1f)))
-            .coerceIn(0f, 1f)
+        return (1f - AmJellyPhysics.smoothstep(((p - TALL_CARD_HANDOFF_START) / span).coerceIn(0f, 1f))).coerceIn(0f, 1f)
     }
 
     /**

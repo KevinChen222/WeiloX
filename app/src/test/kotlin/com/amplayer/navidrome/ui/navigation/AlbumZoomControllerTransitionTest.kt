@@ -2320,7 +2320,7 @@ class AlbumZoomControllerTransitionTest {
             clock.advanceFrames(120)
             assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
 
-            // Drag-dismiss CLOSING crossfades tall card out & 1:1 square in near landing, then clears all dynamic state
+            // Drag-dismiss CLOSING holds opaque 1:1 C2 base while dissolving tall dynamic frame across [0.76, 0.26], then clears all dynamic state
             assertTrue(zoom.beginCoverDrag())
             zoom.updateCoverDrag(Offset(0f, 320f), 1080f, 2400f)
             zoom.endCoverDrag(
@@ -2329,22 +2329,30 @@ class AlbumZoomControllerTransitionTest {
                 densityPxPerDp = 3f,
             )
             assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
-            assertEquals(0f, zoom.dynamicSharedCoverAlpha(), 1e-4f)
+            assertEquals(1f, zoom.dynamicSharedCoverAlpha(), 1e-4f)
             assertEquals(1f, zoom.dynamicTallCardAlpha(), 1e-4f)
 
-            var sawLateCrossfade = false
+            var sawWideCloseDissolve = false
+            var sawPureStaticLanding = false
             repeat(80) {
                 clock.advanceFrame()
                 if (!zoom.isActive) return@repeat
                 val effP = zoom.effectiveVisualProgress
                 val sqA = zoom.dynamicSharedCoverAlpha()
                 val tallA = zoom.dynamicTallCardAlpha()
-                assertTrue("No transparency dip during dynamic CLOSING (sq=$sqA, tall=$tallA at p=$effP)", maxOf(sqA, tallA) >= 0.55f)
-                if (effP in 0.06f..0.24f && sqA > 0.1f && tallA > 0.1f) {
-                    sawLateCrossfade = true
+                val combined = tallA + sqA * (1f - tallA)
+                assertEquals("Opaque C2 base guarantees alphaTotal == 1.0f during CLOSING at p=$effP", 1f, combined, 1e-4f)
+                assertEquals("C2 must stay 1.0f opaque during CLOSING at p=$effP", 1f, sqA, 1e-4f)
+                if (effP in 0.27f..0.75f && tallA in 0.01f..0.99f) {
+                    sawWideCloseDissolve = true
+                }
+                if (effP <= 0.26f) {
+                    assertEquals("Pure 1:1 static landing below 0.26 at p=$effP", 0f, tallA, 1e-4f)
+                    sawPureStaticLanding = true
                 }
             }
-            assertTrue("Expected tall-card -> 1:1 square crossfade window near closing landing", sawLateCrossfade)
+            assertTrue("Expected smooth tall-card dissolve window across (0.26, 0.76)", sawWideCloseDissolve)
+            assertTrue("Expected pure 1:1 static landing below 0.26", sawPureStaticLanding)
 
             clock.advanceFrames(140)
             assertFalse(zoom.isActive)
@@ -2377,7 +2385,7 @@ class AlbumZoomControllerTransitionTest {
             }
             zoom.dismissImmediately()
 
-            // 2. Cached OPENING (Frame-0 dynamicBlend == 1f): 1:1 tile starts at 1f, crossfades out into tall card over [0.15, 0.58]
+            // 2. Cached OPENING (Frame-0 dynamicBlend == 1f): C2 stays 1.0f opaque base while tall frame enters over [0.08, 0.46]
             zoom.open(testAlbum("alb-warm"), anchor)
             zoom.activeDynamicArtworkProgress = 1f
             zoom.activeDynamicBackdropColor = Color(0xFF1A222E)
@@ -2386,7 +2394,7 @@ class AlbumZoomControllerTransitionTest {
             assertEquals(1f, zoom.dynamicSharedCoverAlpha(), 1e-4f)
             assertEquals(0f, zoom.dynamicTallCardAlpha(), 1e-4f)
 
-            var sawOpenCrossfade = false
+            var sawOpenFadeIn = false
             var sawFullTallCardInOpening = false
             repeat(60) {
                 clock.advanceFrame()
@@ -2394,12 +2402,13 @@ class AlbumZoomControllerTransitionTest {
                 val p = zoom.effectiveVisualProgress
                 val sqA = zoom.dynamicSharedCoverAlpha()
                 val tallA = zoom.dynamicTallCardAlpha()
-                assertTrue("No transparency dip during cached OPENING (sq=$sqA, tall=$tallA at p=$p)", maxOf(sqA, tallA) >= 0.55f)
-                if (p in 0.22f..0.52f && sqA in 0.05f..0.95f && tallA in 0.05f..0.95f) {
-                    sawOpenCrossfade = true
+                val combined = tallA + sqA * (1f - tallA)
+                assertEquals("Opaque C2 base guarantees alphaTotal == 1.0f during cached OPENING at p=$p", 1f, combined, 1e-4f)
+                assertEquals("C2 stays 1.0f opaque under C0 during cached OPENING at p=$p", 1f, sqA, 1e-4f)
+                if (p in 0.09f..0.45f && tallA in 0.01f..0.99f) {
+                    sawOpenFadeIn = true
                 }
-                if (p >= 0.60f) {
-                    assertEquals(0f, sqA, 1e-4f)
+                if (p >= 0.46f) {
                     assertEquals(1f, tallA, 1e-4f)
                     sawFullTallCardInOpening = true
                 }
@@ -2414,33 +2423,40 @@ class AlbumZoomControllerTransitionTest {
                     1e-3f,
                 )
             }
-            assertTrue("Expected cached OPENING crossfade window", sawOpenCrossfade)
-            assertTrue("Expected cached OPENING to hand off to full tall card before settle", sawFullTallCardInOpening)
+            assertTrue("Expected cached OPENING tall-frame fade-in window across (0.08, 0.46)", sawOpenFadeIn)
+            assertTrue("Expected cached OPENING to reach full tall card before settle", sawFullTallCardInOpening)
 
             clock.advanceFrames(100)
             assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
 
-            // 3. Back Exit (dismissWithSpring) reverses tall card -> 1:1 grid tile smoothly
+            // 3. Back Exit (dismissWithSpring) dissolves tall card -> pure 1:1 grid tile over opaque C2 base
             zoom.setHeroArtworkComposed(true)
             zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
             zoom.dismissWithSpring()
             assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
-            assertEquals(0f, zoom.dynamicSharedCoverAlpha(), 1e-4f)
+            assertEquals(1f, zoom.dynamicSharedCoverAlpha(), 1e-4f)
             assertEquals(1f, zoom.dynamicTallCardAlpha(), 1e-4f)
 
-            var sawBackCloseCrossfade = false
+            var sawBackCloseDissolve = false
+            var sawBackClosePureStatic = false
             repeat(90) {
                 clock.advanceFrame()
                 if (!zoom.isActive) return@repeat
                 val p = zoom.effectiveVisualProgress
                 val sqA = zoom.dynamicSharedCoverAlpha()
                 val tallA = zoom.dynamicTallCardAlpha()
-                assertTrue("No transparency dip on Back Exit (sq=$sqA, tall=$tallA at p=$p)", maxOf(sqA, tallA) >= 0.55f)
-                if (p in 0.05f..0.25f && sqA > 0.1f && tallA > 0.1f) {
-                    sawBackCloseCrossfade = true
+                val combined = tallA + sqA * (1f - tallA)
+                assertEquals("Opaque C2 base guarantees alphaTotal == 1.0f on Back Exit at p=$p", 1f, combined, 1e-4f)
+                if (p in 0.27f..0.75f && tallA in 0.01f..0.99f) {
+                    sawBackCloseDissolve = true
+                }
+                if (p <= 0.26f) {
+                    assertEquals(0f, tallA, 1e-4f)
+                    sawBackClosePureStatic = true
                 }
             }
-            assertTrue("Expected Back Exit tall-card -> 1:1 square crossfade near landing", sawBackCloseCrossfade)
+            assertTrue("Expected Back Exit tall-card dissolve window across (0.26, 0.76)", sawBackCloseDissolve)
+            assertTrue("Expected Back Exit pure 1:1 static landing below 0.26", sawBackClosePureStatic)
             clock.advanceFrames(120)
             assertFalse(zoom.isActive)
             assertEquals(0f, zoom.activeDynamicArtworkProgress, 1e-4f)
@@ -2470,26 +2486,26 @@ class AlbumZoomControllerTransitionTest {
     }
 
     @Test
-    fun `tightened dynamic CLOSING handoff keeps C0-C2 overlap inside 0_14 to 0_22, clears C1 early, and aligns closing viewportClipRect top`() {
-        // C0 exits across 0.26 -> 0.14
-        assertEquals(1f, computeAlbumZoomDynamicTallCardAlpha(0.26f, 1f, false, false, true), 1e-4f)
-        assertTrue(computeAlbumZoomDynamicTallCardAlpha(0.20f, 1f, false, false, true) in 0.5f..0.9f)
-        assertEquals(0f, computeAlbumZoomDynamicTallCardAlpha(0.14f, 1f, false, false, true), 1e-4f)
+    fun `UI-02 dynamic CLOSING handoff keeps C2 opaque (alphaTotal == 1), clears melt early (0_92 to 0_48), fades C0 across 0_76 to 0_26, clears C1 early, and aligns closing viewportClipRect top`() {
+        // C0 frozen dynamic frame fades smoothly across 0.76 -> 0.26 (pure 1:1 static below 0.26)
+        assertEquals(1f, computeAlbumZoomDynamicTallCardAlpha(0.76f, 1f, false, false, true), 1e-4f)
+        assertEquals(0.5f, computeAlbumZoomDynamicTallCardAlpha(0.51f, 1f, false, false, true), 1e-4f)
+        assertEquals(0f, computeAlbumZoomDynamicTallCardAlpha(0.26f, 1f, false, false, true), 1e-4f)
         assertEquals(0f, computeAlbumZoomDynamicTallCardAlpha(0.10f, 1f, false, false, true), 1e-4f)
 
-        // C2 takes over across 0.22 -> 0.12
-        assertEquals(0f, computeAlbumZoomDynamicSharedCoverAlpha(0.22f, 1f, false, false, true), 1e-4f)
-        assertTrue(computeAlbumZoomDynamicSharedCoverAlpha(0.18f, 1f, false, false, true) in 0.5f..0.8f)
-        assertEquals(1f, computeAlbumZoomDynamicSharedCoverAlpha(0.12f, 1f, false, false, true), 1e-4f)
+        // C0 dark melt tail clears early across 0.92 -> 0.48
+        assertEquals(1f, computeAlbumZoomDynamicMeltOverlayAlpha(0.92f, 1f, false, false, true), 1e-4f)
+        assertEquals(0.5f, computeAlbumZoomDynamicMeltOverlayAlpha(0.70f, 1f, false, false, true), 1e-4f)
+        assertEquals(0f, computeAlbumZoomDynamicMeltOverlayAlpha(0.48f, 1f, false, false, true), 1e-4f)
 
-        // No transparency dip anywhere across the tightened handoff, and overlap strictly inside (0.14, 0.22)
+        // Bottom C2 1:1 static cover stays 1.0f opaque throughout CLOSING -> zero see-through cutout anywhere
         for (i in 0..100) {
             val p = i / 100f
-            val c0 = computeAlbumZoomDynamicTallCardAlpha(p, 1f, false, false, true)
-            val c2 = computeAlbumZoomDynamicSharedCoverAlpha(p, 1f, false, false, true)
-            assertTrue("No transparency dip at p=$p (c0=$c0, c2=$c2)", maxOf(c0, c2) >= 0.55f)
-            if (p <= 0.14f) assertEquals("C0 must be 0 at p=$p", 0f, c0, 1e-4f)
-            if (p >= 0.22f) assertEquals("C2 must be 0 at p=$p", 0f, c2, 1e-4f)
+            val alphas = evaluateAlbumZoomDynamicHandoff(p, 1f, false, false, true)
+            assertEquals("C2 must stay 1.0f opaque at p=$p", 1f, alphas.sharedCoverAlpha, 1e-5f)
+            assertEquals("Combined SrcOver opacity must stay 1.0f at p=$p", 1f, alphas.combinedCoverOpacity, 1e-5f)
+            if (p <= 0.48f) assertEquals("Melt overlay must be 0 at p=$p", 0f, alphas.meltOverlayAlpha, 1e-4f)
+            if (p <= 0.26f) assertEquals("Dynamic frame must be 0 at p=$p", 0f, alphas.dynamicFrameAlpha, 1e-4f)
         }
 
         // C1 converges early in dynamic close mode (0.94 -> 0.72) while static close stays untouched

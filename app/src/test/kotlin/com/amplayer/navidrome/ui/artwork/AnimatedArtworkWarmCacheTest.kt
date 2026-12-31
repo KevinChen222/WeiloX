@@ -181,4 +181,94 @@ class AnimatedArtworkWarmCacheTest {
         assertEquals("Read-only peek must NOT evict mismatched revision entry", beforeStalePeek, cache.snapshotEntryOrderForTest())
         assertTrue("Local sidecar entry must survive plugin revision change", cache.peekHasCachedReadOnly(localAlbum, prefs))
     }
+
+    @Test
+    fun `posterCapturedAtFrameZero defaults false for legacy JSON, silently upgrades on true frame-0 capture, and blocks mid-playback overwrite`() {
+        assertTrue(AnimatedArtworkWarmCache.shouldWriteWarmPoster(hasCapturedPoster = true, hasExistingPoster = false, isTrueFirstFrame = false))
+        assertTrue(AnimatedArtworkWarmCache.shouldWriteWarmPoster(hasCapturedPoster = true, hasExistingPoster = false, isTrueFirstFrame = true))
+        assertFalse(AnimatedArtworkWarmCache.shouldWriteWarmPoster(hasCapturedPoster = true, hasExistingPoster = true, isTrueFirstFrame = false))
+        assertTrue(AnimatedArtworkWarmCache.shouldWriteWarmPoster(hasCapturedPoster = true, hasExistingPoster = true, isTrueFirstFrame = true))
+        assertFalse(AnimatedArtworkWarmCache.shouldWriteWarmPoster(hasCapturedPoster = false, hasExistingPoster = false, isTrueFirstFrame = true))
+
+        val cacheDir = tempFolder.newFolder("frame_zero_guard_root")
+        val postersDir = File(cacheDir, AnimatedArtworkWarmCache.POSTERS_DIR_NAME).apply { mkdirs() }
+        val albumDir = tempFolder.newFolder("FrameZeroAlbum")
+        val sidecar = File(albumDir, "animated_cover.mp4").apply { writeBytes(ByteArray(16)) }
+        val track = File(albumDir, "01.flac").apply { writeBytes(ByteArray(8)) }
+        val serverId = ServerId("${ServerId.LOCAL_PREFIX}1")
+        val album = Album(id = "alb_f0", serverId = serverId, title = "Lover", displayArtist = "Artist")
+        val song = Song(id = "s_f0", serverId = serverId, albumId = album.id, title = "Track", displayArtist = "Artist", path = track.absolutePath)
+        val prefs = AnimatedArtworkPrefsSnapshot(enabled = true)
+        val spec = PluginAnimatedArtworkSpec(
+            tallVideoUrl = sidecar.toURI().toString(),
+            mimeType = "video/mp4",
+            sourceKind = AnimatedArtworkSourceKind.LOCAL_SIDECAR,
+        )
+
+        // 1. Seed a legacy disk index WITHOUT the posterCapturedAtFrameZero JSON key
+        val seedCache = AnimatedArtworkWarmCache(cacheRootDir = cacheDir, isVideoDiskCached = { true }, persistAsync = false)
+        val legacyBytes = byteArrayOf(10, 20, 30)
+        val legacyPoster = fakeImageBitmap()
+        seedCache.recordWarmPosterForTest(album, listOf(song), prefs, spec, legacyPoster, legacyBytes, isTrueFirstFrame = false)
+        val key = AnimatedArtworkWarmCache.buildCacheKey(album, listOf(song), prefs)
+        val posterFile = File(postersDir, "${sha256Hex16(key)}.jpg")
+        val indexFile = File(cacheDir, AnimatedArtworkWarmCache.INDEX_FILE_NAME)
+        assertFalse("Default false flag should be omitted by encodeDefaults=false", indexFile.readText().contains("posterCapturedAtFrameZero"))
+        assertTrue(posterFile.readBytes().contentEquals(legacyBytes))
+
+        // 2. Cold-reload legacy cache -> posterCapturedAtFrameZero defaults cleanly to false
+        val reloadedLegacy = AnimatedArtworkWarmCache(
+            cacheRootDir = cacheDir,
+            isVideoDiskCached = { true },
+            bitmapDecoder = { legacyPoster },
+            persistAsync = false,
+        )
+        val legacyHit = reloadedLegacy.lookupCachedSync(album, listOf(song), prefs, includePoster = true)
+        assertNotNull(legacyHit)
+        assertFalse(legacyHit!!.posterCapturedAtFrameZero)
+        assertTrue(legacyHit.posterBitmap === legacyPoster)
+
+        // 3. Another non-frame-0 capture must NOT overwrite the existing poster
+        val midPausedPoster = fakeImageBitmap()
+        val midPausedBytes = byteArrayOf(99, 98, 97)
+        reloadedLegacy.recordWarmPosterForTest(album, listOf(song), prefs, spec, midPausedPoster, midPausedBytes, isTrueFirstFrame = false)
+        val afterMidCapture = reloadedLegacy.lookupCachedSync(album, listOf(song), prefs, includePoster = true, loadPosterFromRamOnly = true)
+        assertNotNull(afterMidCapture)
+        assertFalse(afterMidCapture!!.posterCapturedAtFrameZero)
+        assertTrue("Non-frame-0 capture must not overwrite existing RAM poster", afterMidCapture.posterBitmap === legacyPoster)
+        assertTrue("Non-frame-0 capture must not overwrite existing disk poster", posterFile.readBytes().contentEquals(legacyBytes))
+
+        // 4. Subsequent true frame-0 capture silently upgrades RAM, disk poster, and posterCapturedAtFrameZero = true
+        val trueFrameZeroPoster = fakeImageBitmap()
+        val trueFrameZeroBytes = byteArrayOf(1, 2, 3, 4)
+        reloadedLegacy.recordWarmPosterForTest(album, listOf(song), prefs, spec, trueFrameZeroPoster, trueFrameZeroBytes, isTrueFirstFrame = true)
+        val upgradedHit = reloadedLegacy.lookupCachedSync(album, listOf(song), prefs, includePoster = true, loadPosterFromRamOnly = true)
+        assertNotNull(upgradedHit)
+        assertTrue(upgradedHit!!.posterCapturedAtFrameZero)
+        assertTrue(upgradedHit.posterBitmap === trueFrameZeroPoster)
+        assertTrue(posterFile.readBytes().contentEquals(trueFrameZeroBytes))
+        assertTrue(indexFile.readText().contains("\"posterCapturedAtFrameZero\":true"))
+
+        // 5. Verified frame-0 poster survives mid-playback paused capture AND metadata-only updates without downgrade
+        reloadedLegacy.recordWarmPosterForTest(album, listOf(song), prefs, spec, midPausedPoster, midPausedBytes, isTrueFirstFrame = false)
+        reloadedLegacy.recordWarmArtwork(album, listOf(song), prefs, spec, capturedBitmap = null, videoAspectRatio = 0.75f, isTrueFirstFrame = false)
+        val protectedHit = reloadedLegacy.lookupCachedSync(album, listOf(song), prefs, includePoster = true, loadPosterFromRamOnly = true)
+        assertNotNull(protectedHit)
+        assertTrue("Verified frame-0 flag must never downgrade on mid-playback capture", protectedHit!!.posterCapturedAtFrameZero)
+        assertTrue("Verified frame-0 RAM poster must never be overwritten", protectedHit.posterBitmap === trueFrameZeroPoster)
+        assertTrue("Verified frame-0 disk poster must never be overwritten", posterFile.readBytes().contentEquals(trueFrameZeroBytes))
+        assertEquals(0.75f, protectedHit.videoAspectRatio!!, 1e-5f)
+
+        // 6. Cold-reload verifies posterCapturedAtFrameZero == true persisted to disk index
+        val reloadedVerified = AnimatedArtworkWarmCache(
+            cacheRootDir = cacheDir,
+            isVideoDiskCached = { true },
+            bitmapDecoder = { trueFrameZeroPoster },
+            persistAsync = false,
+        )
+        val persistedHit = reloadedVerified.lookupCachedSync(album, listOf(song), prefs, includePoster = true)
+        assertNotNull(persistedHit)
+        assertTrue(persistedHit!!.posterCapturedAtFrameZero)
+        assertTrue(persistedHit.posterBitmap === trueFrameZeroPoster)
+    }
 }

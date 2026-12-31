@@ -2,8 +2,9 @@ package com.amplayer.navidrome.core.playback.artwork
 
 /**
  * Immutable live state exposed by [AnimatedArtworkVideoPool] to UI hosts.
- * [firstFrameRendered] transitions to `true` STRICTLY inside `Player.Listener.onRenderedFirstFrame()`
- * (never on `Player.STATE_READY`) so static-to-dynamic handoff never flashes black or blank frames.
+ * [firstFrameRendered] transitions to `true` STRICTLY once a live video frame commits to the bound
+ * surface (via `Player.Listener.onRenderedFirstFrame()` or verified post-seek `SurfaceTexture`
+ * update, never on `Player.STATE_READY`) so static-to-dynamic handoff never flashes stale/blank frames.
  */
 data class AnimatedArtworkDecoderState(
     val owner: AnimatedArtworkOwner = AnimatedArtworkOwner.NONE,
@@ -15,6 +16,7 @@ data class AnimatedArtworkDecoderState(
     val videoAspectRatio: Float? = null,
     val hasError: Boolean = false,
     val errorCode: String? = null,
+    val currentPositionMs: Long = 0L,
 ) {
     val activeDecoderCount: Int
         get() = if (isDecoding && hasAttachedSurface && !hasError) 1 else 0
@@ -30,6 +32,7 @@ internal data class AnimatedArtworkAcquireRequest(
     val allowDiskCacheWrite: Boolean,
     val cacheOnly: Boolean,
     val mimeType: String?,
+    val restartFromBeginning: Boolean = false,
 )
 
 /** Queued Album Detail acquire deferred while Now Playing still owns the sole decoder. */
@@ -39,6 +42,7 @@ data class PendingAnimatedArtworkAcquire(
     val mediaUrl: String,
     val generation: Long,
     val cacheOnly: Boolean = false,
+    val restartFromBeginning: Boolean = false,
 )
 
 /** Acquire dispatch path chosen from pure session state and ExoPlayer idle status. */
@@ -72,6 +76,7 @@ data class AnimatedArtworkPoolSessionState(
     val boundSurfaceOwner: AnimatedArtworkOwner = AnimatedArtworkOwner.NONE,
     val hasValidSurface: Boolean = false,
     val hasRenderedFrameForMedia: Boolean = false,
+    val awaitingPostSeekFrame: Boolean = false,
     val isDecoding: Boolean = false,
     val hasError: Boolean = false,
     val albumSurfaceValid: Boolean = false,
@@ -84,7 +89,11 @@ data class AnimatedArtworkPoolSessionState(
         get() = if (isDecoding && hasValidSurface && boundSurfaceOwner == activeOwner && !hasError) 1 else 0
 
     val firstFrameReady: Boolean
-        get() = hasRenderedFrameForMedia && hasValidSurface && boundSurfaceOwner == activeOwner && !hasError
+        get() = hasRenderedFrameForMedia &&
+            !awaitingPostSeekFrame &&
+            hasValidSurface &&
+            boundSurfaceOwner == activeOwner &&
+            !hasError
 
     fun hasValidSurfaceFor(owner: AnimatedArtworkOwner): Boolean = when (owner) {
         AnimatedArtworkOwner.ALBUM -> albumSurfaceValid
@@ -99,6 +108,24 @@ data class AnimatedArtworkPoolSessionState(
             boundSurfaceOwner == owner &&
             hasValidSurface &&
             !hasError
+
+    /**
+     * Pure predicate deciding whether a `TextureView.onSurfaceTextureUpdated` callback for [owner]
+     * should commit frame readiness. Returns `false` in steady-state playback (zero-cost fast path)
+     * and enforces `currentPositionMs < maxPostSeekPositionMs` while [awaitingPostSeekFrame] is set.
+     */
+    fun shouldCommitSurfaceTextureFrame(
+        owner: AnimatedArtworkOwner,
+        isPlaying: Boolean,
+        currentPositionMs: Long,
+        maxPostSeekPositionMs: Long = DEFAULT_POST_SEEK_POSITION_TOLERANCE_MS,
+    ): Boolean {
+        if (owner == AnimatedArtworkOwner.NONE || activeOwner != owner || hasError) return false
+        if (!awaitingPostSeekFrame && hasRenderedFrameForMedia) return false
+        if (!hasValidSurface || boundSurfaceOwner != owner || !isPlaying) return false
+        if (awaitingPostSeekFrame && currentPositionMs >= maxPostSeekPositionMs) return false
+        return true
+    }
 
     fun isSamePreparedMedia(
         owner: AnimatedArtworkOwner,
@@ -169,6 +196,7 @@ data class AnimatedArtworkPoolSessionState(
         mediaUrl: String,
         generation: Long,
         cacheOnly: Boolean = false,
+        restartFromBeginning: Boolean = false,
     ): AnimatedArtworkPoolSessionState {
         if (owner == AnimatedArtworkOwner.NONE) return this
         if (owner == AnimatedArtworkOwner.ALBUM && activeOwner == AnimatedArtworkOwner.PLAYER) {
@@ -179,6 +207,7 @@ data class AnimatedArtworkPoolSessionState(
                     mediaUrl = mediaUrl,
                     generation = generation,
                     cacheOnly = cacheOnly,
+                    restartFromBeginning = restartFromBeginning,
                 ),
             )
         }
@@ -186,12 +215,13 @@ data class AnimatedArtworkPoolSessionState(
         val effectiveBoundOwner = if (ownerSurfaceValid) owner else AnimatedArtworkOwner.NONE
         val clearedPending = if (owner == AnimatedArtworkOwner.ALBUM) null else pendingAlbumAcquire
         if (isSamePreparedMedia(owner, requestKey, mediaUrl, generation, cacheOnly)) {
-            return copy(
+            val base = copy(
                 desiredPlayingOwner = owner,
                 boundSurfaceOwner = effectiveBoundOwner,
                 hasValidSurface = ownerSurfaceValid,
                 pendingAlbumAcquire = clearedPending,
             )
+            return if (restartFromBeginning) base.onRestartSeekRequested() else base.copy(awaitingPostSeekFrame = false)
         }
         return copy(
             activeOwner = owner,
@@ -202,6 +232,7 @@ data class AnimatedArtworkPoolSessionState(
             boundSurfaceOwner = effectiveBoundOwner,
             hasValidSurface = ownerSurfaceValid,
             hasRenderedFrameForMedia = false,
+            awaitingPostSeekFrame = false,
             isDecoding = false,
             hasError = false,
             pendingAlbumAcquire = clearedPending,
@@ -211,14 +242,15 @@ data class AnimatedArtworkPoolSessionState(
     }
 
     /**
-     * Transfers ownership to [owner] while retaining the warm [preparedMediaUrl], resetting only
-     * [hasRenderedFrameForMedia] so the destination surface emits its own first-frame callback.
+     * Transfers ownership to [owner] while retaining the warm [preparedMediaUrl], resetting
+     * [hasRenderedFrameForMedia] so the destination surface emits its own frame commit callback.
      */
     fun onHotSwapOwner(
         owner: AnimatedArtworkOwner,
         requestKey: String,
         mediaUrl: String,
         generation: Long,
+        restartFromBeginning: Boolean = false,
     ): AnimatedArtworkPoolSessionState {
         if (owner == AnimatedArtworkOwner.NONE) return this
         val ownerSurfaceValid = hasValidSurfaceFor(owner)
@@ -233,6 +265,7 @@ data class AnimatedArtworkPoolSessionState(
             boundSurfaceOwner = effectiveBoundOwner,
             hasValidSurface = ownerSurfaceValid,
             hasRenderedFrameForMedia = false,
+            awaitingPostSeekFrame = restartFromBeginning,
             isDecoding = false,
             hasError = false,
             pendingAlbumAcquire = clearedPending,
@@ -240,11 +273,45 @@ data class AnimatedArtworkPoolSessionState(
         )
     }
 
+    /**
+     * Marks that an explicit `seekTo(0L)` restart was issued on an already-prepared player.
+     * Resets [hasRenderedFrameForMedia] and arms [awaitingPostSeekFrame] so UI keeps
+     * `firstFramePoster` covering `TextureView` until frame 0 actually commits.
+     */
+    fun onRestartSeekRequested(): AnimatedArtworkPoolSessionState =
+        if (activeOwner == AnimatedArtworkOwner.NONE || hasError) this else copy(
+            hasRenderedFrameForMedia = false,
+            awaitingPostSeekFrame = true,
+        )
+
+    /**
+     * Clears [hasRenderedFrameForMedia] without arming [awaitingPostSeekFrame] when resuming
+     * in-place onto a freshly attached or previously unbound surface.
+     */
+    fun onSurfaceFrameInvalidated(): AnimatedArtworkPoolSessionState =
+        if (activeOwner == AnimatedArtworkOwner.NONE || hasError) this else copy(
+            hasRenderedFrameForMedia = false,
+            awaitingPostSeekFrame = false,
+        )
+
+    /**
+     * Marks that a decoded video frame has committed to the currently bound surface (either via
+     * `onRenderedFirstFrame()` or a verified post-seek `TextureView` update), releasing
+     * [awaitingPostSeekFrame] so UI can dissolve its static cover overlay.
+     */
+    fun onVideoFrameCommitted(): AnimatedArtworkPoolSessionState =
+        if (activeOwner == AnimatedArtworkOwner.NONE || hasError) this else copy(
+            hasRenderedFrameForMedia = true,
+            awaitingPostSeekFrame = false,
+            isDecoding = hasValidSurface && boundSurfaceOwner == activeOwner,
+        )
+
     fun onPause(owner: AnimatedArtworkOwner): AnimatedArtworkPoolSessionState {
         val clearedPending = if (owner == AnimatedArtworkOwner.ALBUM) null else pendingAlbumAcquire
         if (activeOwner != owner) return copy(pendingAlbumAcquire = clearedPending)
         return copy(
             desiredPlayingOwner = if (desiredPlayingOwner == owner) AnimatedArtworkOwner.NONE else desiredPlayingOwner,
+            awaitingPostSeekFrame = false,
             isDecoding = false,
             pendingAlbumAcquire = clearedPending,
         )
@@ -280,11 +347,7 @@ data class AnimatedArtworkPoolSessionState(
         )
     }
 
-    fun onFirstFrameRendered(): AnimatedArtworkPoolSessionState =
-        if (activeOwner == AnimatedArtworkOwner.NONE || hasError) this else copy(
-            hasRenderedFrameForMedia = true,
-            isDecoding = hasValidSurface && boundSurfaceOwner == activeOwner,
-        )
+    fun onFirstFrameRendered(): AnimatedArtworkPoolSessionState = onVideoFrameCommitted()
 
     fun onIsPlayingChanged(isPlaying: Boolean): AnimatedArtworkPoolSessionState =
         if (activeOwner == AnimatedArtworkOwner.NONE) this else copy(
@@ -294,6 +357,7 @@ data class AnimatedArtworkPoolSessionState(
     fun onError(): AnimatedArtworkPoolSessionState = copy(
         desiredPlayingOwner = AnimatedArtworkOwner.NONE,
         hasRenderedFrameForMedia = false,
+        awaitingPostSeekFrame = false,
         isDecoding = false,
         hasError = true,
         preparedMediaUrl = null,
@@ -341,10 +405,15 @@ data class AnimatedArtworkPoolSessionState(
             boundSurfaceOwner = AnimatedArtworkOwner.NONE,
             hasValidSurface = false,
             hasRenderedFrameForMedia = false,
+            awaitingPostSeekFrame = false,
             isDecoding = false,
             hasError = false,
             preparedMediaUrl = if (preservePrepared) preparedMediaUrl else null,
             preparedCacheOnly = if (preservePrepared) preparedCacheOnly else false,
         )
+    }
+
+    companion object {
+        const val DEFAULT_POST_SEEK_POSITION_TOLERANCE_MS: Long = 500L
     }
 }

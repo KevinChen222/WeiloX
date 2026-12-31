@@ -205,7 +205,7 @@ internal fun MiniPlayerDynamicTallCardLayer(
                         rightStops = meltSpec.rightSideStops,
                         hasHorizontalHueSplit = meltSpec.hasHorizontalHueSplit,
                         topScrimStops = meltSpec.topScrimStops,
-                        alphaProvider = { 1f },
+                        alphaProvider = { dynamicFrameProvider().meltTailAlpha },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
