@@ -1283,9 +1283,11 @@ class JellyZoomTransitionMathTest {
     }
 
     @Test
-    fun `NEW-03 dynamic full-bleed back-close directly reuses static useTightContainerShell with 0px reversal continuity and drag-dismiss hits 1-to-1 by p=0_30`() {
+    fun `BUG-A dynamic full-bleed shell moves all 4 edges strictly monotonically with 0px reversals while static path stays untouched`() {
         val emulatorHero = Rect(175f, 330f, 906f, 1061f)
         val cases = listOf(
+            "left-col-card (BUG-A)" to Rect(81f, 1500f, 521f, 1940f),
+            "right-col-card" to Rect(559f, 1500f, 999f, 1940f),
             "top-row" to Rect(540f, 0f, 880f, 340f),
             "upper-half" to Rect(541f, 407f, 991f, 857f),
             "center" to Rect(360f, 1030f, 700f, 1370f),
@@ -1295,55 +1297,101 @@ class JellyZoomTransitionMathTest {
         )
         for ((name, src) in cases) {
             val cornerDp = if (src.height > src.width) 16f else 12f
-            var prevArt: Rect? = null
-            for (step in 0..100) {
-                val p = step / 100f
-                val dyn = JellyZoomTransitionMath.computeFrame(
+            val srcCornerPx = cornerDp * 2.625f
+            for (phase in listOf(JellyZoomPhase.OPENING, JellyZoomPhase.CLOSING)) {
+                var prevContainer: Rect? = null
+                for (step in 0..100) {
+                    val p = step / 100f
+                    val dyn = JellyZoomTransitionMath.computeFrame(
+                        rawProgress = p, offsetPx = Offset.Zero, phase = phase,
+                        sourceArtworkRect = src, fullViewportRect = viewport, targetHeroArtworkRect = emulatorHero,
+                        sourceCornerDp = cornerDp, screenCornerRadiusPx = 108f, densityPxPerDp = 2.625f,
+                        isDynamicFullBleed = true,
+                    )
+                    val c = dyn.containerRect
+                    // Left-column card (left < hero.left) must NEVER overshoot rightward toward 16.15% hero slot
+                    assertTrue("$name $phase p=$p left stays <= src.left (${c.left} <= ${src.left})", c.left <= src.left + 0.05f)
+                    assertTrue("$name $phase p=$p right stays >= src.right", c.right >= src.right - 0.05f)
+                    assertTrue("$name $phase p=$p top stays <= src.top", c.top <= src.top + 0.05f)
+                    assertTrue("$name $phase p=$p bottom stays >= src.bottom", c.bottom >= src.bottom - 0.05f)
+
+                    // Strictly monotonic 4 edges across p = 0 -> 1
+                    prevContainer?.let { prev ->
+                        assertTrue("$name $phase p=$p container.left monotonic", c.left <= prev.left + 0.05f)
+                        assertTrue("$name $phase p=$p container.top monotonic", c.top <= prev.top + 0.05f)
+                        assertTrue("$name $phase p=$p container.right monotonic", c.right >= prev.right - 0.05f)
+                        assertTrue("$name $phase p=$p container.bottom monotonic", c.bottom >= prev.bottom - 0.05f)
+                    }
+                    prevContainer = c
+
+                    // Smooth corner interpolation between sourceCornerPx and screenCornerRadiusPx
+                    val expectedCorner = (srcCornerPx + (108f - srcCornerPx) * JellyPhysics.smoothstep(p))
+                        .coerceIn(0f, minOf(c.width, c.height) * 0.5f)
+                    assertEquals("$name $phase p=$p corner", expectedCorner, dyn.containerCornerRadiusPx, 0.05f)
+
+                    // cardBackgroundAlpha tail: 0f for p <= 0.08, 1f for p >= 0.28
+                    if (p <= 0.08f) assertEquals("$name $phase p=$p bgAlpha=0", 0f, dyn.cardBackgroundAlpha, 1e-4f)
+                    if (p >= 0.28f) assertEquals("$name $phase p=$p bgAlpha=1", 1f, dyn.cardBackgroundAlpha, 1e-4f)
+                }
+            }
+
+            // 0.000px midpoint reversal continuity for BOTH mid-close reversal and mid-open reversal
+            for (p in listOf(0.10f, 0.25f, 0.50f, 0.64f, 0.85f)) {
+                val open = JellyZoomTransitionMath.computeFrame(
+                    rawProgress = p, offsetPx = Offset.Zero, phase = JellyZoomPhase.OPENING,
+                    sourceArtworkRect = src, fullViewportRect = viewport, targetHeroArtworkRect = emulatorHero,
+                    sourceCornerDp = cornerDp, screenCornerRadiusPx = 108f, densityPxPerDp = 2.625f,
+                    isDynamicFullBleed = true,
+                )
+                val close = JellyZoomTransitionMath.computeFrame(
                     rawProgress = p, offsetPx = Offset.Zero, phase = JellyZoomPhase.CLOSING,
                     sourceArtworkRect = src, fullViewportRect = viewport, targetHeroArtworkRect = emulatorHero,
                     sourceCornerDp = cornerDp, screenCornerRadiusPx = 108f, densityPxPerDp = 2.625f,
                     isDynamicFullBleed = true,
                 )
-                val staticFrame = JellyZoomTransitionMath.computeFrame(
+                val revFromClose = JellyZoomTransitionMath.computeFrame(
+                    rawProgress = p, offsetPx = Offset.Zero, phase = JellyZoomPhase.OPENING,
+                    sourceArtworkRect = src, fullViewportRect = viewport, targetHeroArtworkRect = emulatorHero,
+                    sourceCornerDp = cornerDp, screenCornerRadiusPx = 108f, densityPxPerDp = 2.625f,
+                    reversingFromTightClose = true, isDynamicFullBleed = true,
+                )
+                val closeFromMidOpen = JellyZoomTransitionMath.computeFrame(
                     rawProgress = p, offsetPx = Offset.Zero, phase = JellyZoomPhase.CLOSING,
                     sourceArtworkRect = src, fullViewportRect = viewport, targetHeroArtworkRect = emulatorHero,
                     sourceCornerDp = cornerDp, screenCornerRadiusPx = 108f, densityPxPerDp = 2.625f,
-                    isDynamicFullBleed = false,
+                    closingFromMidOpen = true, isDynamicFullBleed = true,
                 )
-                // Dynamic normal close directly reuses original static useTightContainerShell frame-for-frame
-                assertEquals("$name frame parity at p=$p", staticFrame, dyn)
-
-                // All 4 artworkRect edges move strictly monotonically from source toward targetHeroArtworkRect
-                prevArt?.let { prev ->
-                    if (emulatorHero.left >= src.left) assertTrue("$name art.left monotonic at p=$p", dyn.artworkRect.left >= prev.left - 0.05f)
-                    else assertTrue("$name art.left monotonic at p=$p", dyn.artworkRect.left <= prev.left + 0.05f)
-                    if (emulatorHero.top >= src.top) assertTrue("$name art.top monotonic at p=$p", dyn.artworkRect.top >= prev.top - 0.05f)
-                    else assertTrue("$name art.top monotonic at p=$p", dyn.artworkRect.top <= prev.top + 0.05f)
-                    if (emulatorHero.right >= src.right) assertTrue("$name art.right monotonic at p=$p", dyn.artworkRect.right >= prev.right - 0.05f)
-                    else assertTrue("$name art.right monotonic at p=$p", dyn.artworkRect.right <= prev.right + 0.05f)
-                    if (emulatorHero.bottom >= src.bottom) assertTrue("$name art.bottom monotonic at p=$p", dyn.artworkRect.bottom >= prev.bottom - 0.05f)
-                    else assertTrue("$name art.bottom monotonic at p=$p", dyn.artworkRect.bottom <= prev.bottom + 0.05f)
-                }
-                prevArt = dyn.artworkRect
-
-                // Mid-close reversal back to OPENING preserves exact 0px continuity
-                if (step % 20 == 0 && step in 20..80) {
-                    val rev = JellyZoomTransitionMath.computeFrame(
-                        rawProgress = p, offsetPx = Offset.Zero, phase = JellyZoomPhase.OPENING,
-                        sourceArtworkRect = src, fullViewportRect = viewport, targetHeroArtworkRect = emulatorHero,
-                        sourceCornerDp = cornerDp, screenCornerRadiusPx = 108f, densityPxPerDp = 2.625f,
-                        reversingFromTightClose = true, isDynamicFullBleed = true,
-                    )
-                    assertEquals("$name reversal containerRect at p=$p", dyn.containerRect, rev.containerRect)
-                    assertEquals("$name reversal artworkRect at p=$p", dyn.artworkRect, rev.artworkRect)
-                    assertEquals("$name reversal corner at p=$p", dyn.containerCornerRadiusPx, rev.containerCornerRadiusPx, 0.01f)
-                    assertEquals("$name reversal detailAlpha at p=$p", dyn.detailContentAlpha, rev.detailContentAlpha, 1e-4f)
-                    assertEquals("$name reversal backingAlpha at p=$p", dyn.cardBackgroundAlpha, rev.cardBackgroundAlpha, 1e-4f)
-                }
+                assertEquals("$name open==close containerRect at p=$p", open.containerRect, close.containerRect)
+                assertEquals("$name open==close corner at p=$p", open.containerCornerRadiusPx, close.containerCornerRadiusPx, 0.01f)
+                assertEquals("$name open==close bgAlpha at p=$p", open.cardBackgroundAlpha, close.cardBackgroundAlpha, 1e-4f)
+                assertEquals("$name mid-close reversal containerRect at p=$p", close.containerRect, revFromClose.containerRect)
+                assertEquals("$name mid-close reversal detailAlpha at p=$p", close.detailContentAlpha, revFromClose.detailContentAlpha, 1e-4f)
+                assertEquals("$name mid-close reversal bgAlpha at p=$p", close.cardBackgroundAlpha, revFromClose.cardBackgroundAlpha, 1e-4f)
+                assertEquals("$name mid-open reversal containerRect at p=$p", open.containerRect, closeFromMidOpen.containerRect)
+                assertEquals("$name mid-open reversal bgAlpha at p=$p", open.cardBackgroundAlpha, closeFromMidOpen.cardBackgroundAlpha, 1e-4f)
             }
         }
 
-        // Drag-dismiss (0.82x release) preserves static dragDismissOrigin with zero width pulse and hits ~1:1 by p=0.30
+        // Static path (isDynamicFullBleed = false) remains 100% untouched (still uses tight shell on close)
+        val leftCard = Rect(81f, 1500f, 521f, 1940f)
+        val staticCloseAt035 = JellyZoomTransitionMath.computeFrame(
+            rawProgress = 0.35f, offsetPx = Offset.Zero, phase = JellyZoomPhase.CLOSING,
+            sourceArtworkRect = leftCard, fullViewportRect = viewport, targetHeroArtworkRect = emulatorHero,
+            sourceCornerDp = 12f, screenCornerRadiusPx = 108f, densityPxPerDp = 2.625f,
+            isDynamicFullBleed = false,
+        )
+        val dynamicCloseAt035 = JellyZoomTransitionMath.computeFrame(
+            rawProgress = 0.35f, offsetPx = Offset.Zero, phase = JellyZoomPhase.CLOSING,
+            sourceArtworkRect = leftCard, fullViewportRect = viewport, targetHeroArtworkRect = emulatorHero,
+            sourceCornerDp = 12f, screenCornerRadiusPx = 108f, densityPxPerDp = 2.625f,
+            isDynamicFullBleed = true,
+        )
+        assertTrue(
+            "Static tight-shell path pulls container right of leftCard.left at p=0.35 while dynamic full-bleed stays strictly left (${dynamicCloseAt035.containerRect.left} < ${leftCard.left} < ${staticCloseAt035.containerRect.left})",
+            dynamicCloseAt035.containerRect.left < leftCard.left && staticCloseAt035.containerRect.left > leftCard.left,
+        )
+
+        // Drag-dismiss (0.82x release) keeps monotonic dragDismissOrigin shell and hits ~1:1 by p=0.30
         val squareTile = Rect(54f, 1611f, 504f, 2061f)
         val dragOrigin = Rect(97.2f, 210.6f, 982.8f, 2129.4f) // 0.82x of 1080x2340
         var prevW = Float.POSITIVE_INFINITY

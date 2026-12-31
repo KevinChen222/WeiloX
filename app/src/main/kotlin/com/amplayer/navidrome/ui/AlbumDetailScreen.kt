@@ -465,11 +465,8 @@ fun AlbumDetailScreen(
             val viewportWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
             val viewportHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
 
-            // Layer A+B: Live LiquidBackdrop source wrapping BOTH the pure-solid album canvas and
-            // the scrolling Hero + Action Bar + Track List so the floating corner controls refract
-            // scrolling artwork and tracks transparently. Record once and freeze during zoom/nav
-            // flight (unless a cold palette crossfade is active) so controls never snap on settle
-            // or drag-dismiss while maintaining zero per-frame recording cost during 120Hz flight.
+            // Layer A+B: Top-band LiquidBackdrop source frozen during zoom/nav flight, suppressed backing,
+            // or idle dynamic playback at scroll top; immediately unfreezes on scroll or palette crossfade.
             val suppressDynamicStageBackingProvider = LocalAlbumZoomSuppressDynamicStageBacking.current
             val shouldFreezeBackdrop = (isZoomTransitioning || isNavTransitioning) && !isBackdropCrossfading
             val dynamicBackdropWasSuppressed = remember(albumGateScopeKey) { booleanArrayOf(false) }
@@ -483,8 +480,11 @@ fun AlbumDetailScreen(
                         backdrop = activeGlassBackdrop, enabled = true,
                         freezeRecording = {
                             val suppressed = suppressDynamicStageBackingProvider?.invoke() == true
+                            val isIdleDynamicAtTop = !listState.isScrollInProgress && isListSettledAtTop() && !isBackdropCrossfading &&
+                                animatedArtworkState.isDecoderActivelyDecoding && animatedArtworkState.handoffProgressProvider() >= 0.99f
                             resolveAlbumDetailBackdropFreezeState(
-                                shouldFreezeBackdrop, suppressed, suppressed && zoomController?.phase == JellyZoomPhase.OPENING, dynamicBackdropWasSuppressed,
+                                shouldFreezeBackdrop, suppressed, suppressed && zoomController?.phase == JellyZoomPhase.OPENING,
+                                dynamicBackdropWasSuppressed, isIdleDynamicAtTop,
                             )
                         },
                         maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,

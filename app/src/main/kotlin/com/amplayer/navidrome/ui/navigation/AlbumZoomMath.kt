@@ -605,7 +605,7 @@ internal fun refineZoomFrameForHost(
     settledHandoffLatched: Boolean,
     isHandingOffToNavPush: Boolean,
     isOpeningFromFloatingPreview: Boolean = false,
-    openingScrimAlpha: Float = 0f,
+    openingScrimAlpha: Float = 0f, isDynamicFullBleed: Boolean = false,
 ): JellyZoomFrame {
     val p = if (rawProgress.isFinite()) rawProgress.coerceIn(0f, 1f) else 0f
     val dp = densityPxPerDp.coerceAtLeast(1f)
@@ -649,7 +649,7 @@ internal fun refineZoomFrameForHost(
         baseFrame.backdropScrimAlpha
     }
 
-    if (phase != JellyZoomPhase.CLOSING || closingOriginRect == null || closingOriginRect.isEmpty) {
+    if (phase != JellyZoomPhase.CLOSING || closingOriginRect == null || closingOriginRect.isEmpty || isDynamicFullBleed) {
         val refinedCornerPx = computeDragStartCornerRadiusPx(
             phase = phase,
             rawProgress = p,

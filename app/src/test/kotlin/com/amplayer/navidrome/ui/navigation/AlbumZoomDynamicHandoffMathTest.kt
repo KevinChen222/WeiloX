@@ -15,7 +15,7 @@ class AlbumZoomDynamicHandoffMathTest {
     private val heroRect = Rect(175f, 330f, 906f, 1061f)
 
     @Test
-    fun `CLOSING keeps C2 opaque (alphaTotal == 1), clears melt over 0_96 to 0_66, fades frame over 0_94 to 0_64 (drag 0_62), and reuses static detail alpha`() {
+    fun `CLOSING keeps C2 opaque (alphaTotal == 1), fades frame over 0_86 to 0_38, clears melt over 0_46 to 0_20, and reuses static detail alpha`() {
         var prevFrame = Float.POSITIVE_INFINITY
         var prevMelt = Float.POSITIVE_INFINITY
         var prevDragFrame = Float.POSITIVE_INFINITY
@@ -43,6 +43,7 @@ class AlbumZoomDynamicHandoffMathTest {
             assertEquals("Combined opacity alphaTotal must be 1.0f at p=$p", 1f, alphas.combinedCoverOpacity, 1e-6f)
             assertEquals("Drag C2 sharedCoverAlpha must stay 1.0f at p=$p", 1f, dragAlphas.sharedCoverAlpha, 1e-6f)
             assertEquals("Drag combined opacity must be 1.0f at p=$p", 1f, dragAlphas.combinedCoverOpacity, 1e-6f)
+            assertEquals("Normal and drag-dismiss close share unified cadence at p=$p", alphas, dragAlphas)
 
             // Compatibility wrapper functions stay 100% identical to evaluateAlbumZoomDynamicHandoff
             assertEquals(alphas.dynamicFrameAlpha, computeAlbumZoomDynamicTallCardAlpha(p, 1f, false, false, true), 1e-6f)
@@ -58,37 +59,34 @@ class AlbumZoomDynamicHandoffMathTest {
             prevMelt = alphas.meltOverlayAlpha
             prevDragFrame = dragAlphas.dynamicFrameAlpha
 
-            // Melt tail clears over [0.96, 0.66]
+            // Melt tail clears over [0.46, 0.20]
             if (p >= DYNAMIC_CLOSE_MELT_OUT_START_OPEN_PROGRESS) assertEquals(1f, alphas.meltOverlayAlpha, 1e-5f)
             if (p <= DYNAMIC_CLOSE_MELT_OUT_END_OPEN_PROGRESS) assertEquals(0f, alphas.meltOverlayAlpha, 1e-5f)
 
-            // Dynamic frame clears over [0.94, 0.64] (drag: [0.94, 0.62]); p <= 0.64 is 100% pure static
+            // Dynamic frame clears over [0.86, 0.38]; p <= 0.38 is 100% pure sharp C2 cover
             if (p >= DYNAMIC_CLOSE_FRAME_OUT_START_OPEN_PROGRESS) {
                 assertEquals(1f, alphas.dynamicFrameAlpha, 1e-5f)
                 assertEquals(1f, dragAlphas.dynamicFrameAlpha, 1e-5f)
             }
             if (p <= DYNAMIC_CLOSE_FRAME_OUT_END_OPEN_PROGRESS) {
                 assertEquals(0f, alphas.dynamicFrameAlpha, 1e-5f)
-                assertEquals(0f, alphas.meltOverlayAlpha, 1e-5f)
-            }
-            if (p <= DYNAMIC_DRAG_CLOSE_FRAME_OUT_END_OPEN_PROGRESS) {
                 assertEquals(0f, dragAlphas.dynamicFrameAlpha, 1e-5f)
             }
         }
 
         // Exact midpoint checks (smoothstep(0.5) == 0.5)
-        assertEquals(0.5f, evaluateAlbumZoomDynamicHandoff(0.81f, 1f, false, false, true).meltOverlayAlpha, 1e-4f)
-        assertEquals(0.5f, evaluateAlbumZoomDynamicHandoff(0.79f, 1f, false, false, true).dynamicFrameAlpha, 1e-4f)
-        assertEquals(0.5f, evaluateAlbumZoomDynamicHandoff(0.78f, 1f, false, false, true, isDragDismissClosing = true).dynamicFrameAlpha, 1e-4f)
+        assertEquals(0.5f, evaluateAlbumZoomDynamicHandoff(0.33f, 1f, false, false, true).meltOverlayAlpha, 1e-4f)
+        assertEquals(0.5f, evaluateAlbumZoomDynamicHandoff(0.62f, 1f, false, false, true).dynamicFrameAlpha, 1e-4f)
+        assertEquals(0.5f, evaluateAlbumZoomDynamicHandoff(0.62f, 1f, false, false, true, isDragDismissClosing = true).dynamicFrameAlpha, 1e-4f)
 
-        // C1 directly reuses static detailContentAlpha with zero early 0.96 -> 0.78 truncation
+        // C1 directly reuses static detailContentAlpha with zero early truncation
         for (p in listOf(0.96f, 0.87f, 0.78f, 0.50f, 0.30f)) {
             assertEquals(0.65f, computeAlbumZoomDynamicClosingDetailAlpha(p, 1f, 0.65f), 1e-6f)
             assertEquals(0.65f, computeAlbumZoomDynamicClosingDetailAlpha(p, 0f, 0.65f), 1e-6f)
         }
         assertEquals(0f, computeAlbumZoomDynamicClosingDetailAlpha(0.5f, 1f, Float.NaN), 1e-6f)
 
-        // Closing soft shadow fades in smoothly over 0.78 -> 0.62 and stays 1.0f for static albums
+        // Closing soft shadow helper remains well-defined
         assertEquals(0f, computeAlbumZoomDynamicClosingShadowAlpha(0.78f, 1f, isClosing = true), 1e-5f)
         assertEquals(0.5f, computeAlbumZoomDynamicClosingShadowAlpha(0.70f, 1f, isClosing = true), 1e-4f)
         assertEquals(1f, computeAlbumZoomDynamicClosingShadowAlpha(0.62f, 1f, isClosing = true), 1e-5f)
@@ -104,7 +102,7 @@ class AlbumZoomDynamicHandoffMathTest {
     }
 
     @Test
-    fun `OPENING starts pure static through p=0_22, keeps alphaTotal == 1 everywhere, fades frame over 0_22 to 0_58 and melt over 0_26 to 0_62`() {
+    fun `OPENING keeps alphaTotal == 1 everywhere, fades frame over 0_08 to 0_54 and melt over 0_12 to 0_58`() {
         var prevFrame = -1f
         var prevMelt = -1f
 
@@ -126,8 +124,8 @@ class AlbumZoomDynamicHandoffMathTest {
             prevMelt = alphas.meltOverlayAlpha
 
             if (p <= DYNAMIC_OPEN_FRAME_IN_START_OPEN_PROGRESS) {
-                assertEquals("Pure static start through p=0.22 (p=$p)", 0f, alphas.dynamicFrameAlpha, 1e-5f)
-                assertEquals("Pure static start has 0 melt through p=0.22 (p=$p)", 0f, alphas.meltOverlayAlpha, 1e-5f)
+                assertEquals("Pure static start through p=0.08 (p=$p)", 0f, alphas.dynamicFrameAlpha, 1e-5f)
+                assertEquals("Pure static start has 0 melt through p=0.08 (p=$p)", 0f, alphas.meltOverlayAlpha, 1e-5f)
             }
             if (p >= DYNAMIC_OPEN_FRAME_IN_END_OPEN_PROGRESS) assertEquals(1f, alphas.dynamicFrameAlpha, 1e-5f)
             if (p <= DYNAMIC_OPEN_MELT_IN_START_OPEN_PROGRESS) assertEquals(0f, alphas.meltOverlayAlpha, 1e-5f)
@@ -135,13 +133,15 @@ class AlbumZoomDynamicHandoffMathTest {
         }
 
         // Exact midpoint checks
-        assertEquals(0.5f, evaluateAlbumZoomDynamicHandoff(0.40f, 1f, true, false, false).dynamicFrameAlpha, 1e-4f)
-        assertEquals(0.5f, evaluateAlbumZoomDynamicHandoff(0.44f, 1f, true, false, false).meltOverlayAlpha, 1e-4f)
+        assertEquals(0.5f, evaluateAlbumZoomDynamicHandoff(0.31f, 1f, true, false, false).dynamicFrameAlpha, 1e-4f)
+        assertEquals(0.5f, evaluateAlbumZoomDynamicHandoff(0.35f, 1f, true, false, false).meltOverlayAlpha, 1e-4f)
     }
 
     @Test
-    fun `NEW-03 resolveAlbumZoomDynamicMorphCoverRect and CornerPx unify all 3 paths with monotonic bounds, exact static handoff, zero drag pulse, and 0px reversals`() {
+    fun `BUG-A resolveAlbumZoomDynamicMorphCoverRect and CornerPx flush 3 edges to containerRect with monotonic bottom morph, continuous corners, and 0px reversals`() {
         val squareCases = listOf(
+            "left-col-card" to Rect(81f, 1500f, 521f, 1940f),
+            "right-col-card" to Rect(559f, 1500f, 999f, 1940f),
             "top-row" to Rect(540f, 0f, 880f, 340f),
             "upper-half" to Rect(541f, 407f, 991f, 857f),
             "center" to Rect(360f, 1030f, 700f, 1370f),
@@ -152,10 +152,10 @@ class AlbumZoomDynamicHandoffMathTest {
         val density = 2.625f
 
         for ((name, src) in squareCases) {
-            // 1. Normal CLOSING (p: 1.00 -> 0.00): monotonic width/height, monotonic 4-side insets from stage, exact == frame.artworkRect for p <= 0.64
+            // 1. Normal CLOSING (p: 1.00 -> 0.00): left/right/top strictly flush with containerRect, monotonic W/H, bottom morphs 0.90 -> 0.36
             var prevCloseW = Float.POSITIVE_INFINITY
             var prevCloseH = Float.POSITIVE_INFINITY
-            var prevArtClose: Rect? = null
+            var prevLeft = -Float.MAX_VALUE
             for (step in 100 downTo 0) {
                 val p = step / 100f
                 val frame = JellyZoomTransitionMath.computeFrame(
@@ -171,27 +171,35 @@ class AlbumZoomDynamicHandoffMathTest {
                 val cornerPx = resolveAlbumZoomDynamicMorphCornerPx(
                     frame = frame, openProgress = p, densityPxPerDp = density, dynamicBlend = 1f, phase = JellyZoomPhase.CLOSING,
                 )
+                // Strictly flush left/right/top to full-bleed containerRect (zero 67.7% heroRect offset!)
+                assertEquals("$name close morph.left == container.left at p=$p", frame.containerRect.left, morph.left, 1e-3f)
+                assertEquals("$name close morph.right == container.right at p=$p", frame.containerRect.right, morph.right, 1e-3f)
+                assertEquals("$name close morph.top == container.top at p=$p", frame.containerRect.top, morph.top, 1e-3f)
+                assertTrue("$name close morph.bottom <= container.bottom at p=$p", morph.bottom <= frame.containerRect.bottom + 0.5f)
+                // Corner tracks containerCornerRadiusPx continuously across full close
+                assertEquals("$name close morphCorner == containerCorner at p=$p", frame.containerCornerRadiusPx, cornerPx, 1e-3f)
+                // Monotonic shrink & monotonic left progression (left card never jumps right of src.left!)
                 assertTrue("$name close width monotonic at p=$p", morph.width <= prevCloseW + 0.05f)
                 assertTrue("$name close height monotonic at p=$p", morph.height <= prevCloseH + 0.05f)
-                assertTrue("$name close morph stays inside containerRect at p=$p", morph.left >= frame.containerRect.left - 0.5f && morph.top >= frame.containerRect.top - 0.5f && morph.right <= frame.containerRect.right + 0.5f && morph.bottom <= frame.containerRect.bottom + 0.5f)
+                assertTrue("$name close left monotonic toward src.left at p=$p", morph.left >= prevLeft - 0.05f)
+                assertTrue("$name close left never overshoots src.left at p=$p", morph.left <= src.left + 0.05f)
                 prevCloseW = morph.width
                 prevCloseH = morph.height
+                prevLeft = morph.left
 
                 if (p <= DYNAMIC_MORPH_CLOSE_END_OPEN_PROGRESS) {
-                    assertEquals("$name p=$p <= 0.64 morphCoverRect must exactly equal frame.artworkRect", frame.artworkRect, morph)
-                    assertEquals("$name p=$p <= 0.64 morphCornerPx must exactly equal artworkCornerDp*dp", frame.artworkCornerDp * density, cornerPx, 1e-3f)
-                    prevArtClose?.let { prev ->
-                        // All 4 edges strictly monotonic toward sourceArtworkRect after handoff to static flight
-                        if (src.left <= heroRect.left) assertTrue("$name static close left monotonic at p=$p", morph.left <= prev.left + 0.05f)
-                        else assertTrue("$name static close left monotonic at p=$p", morph.left >= prev.left - 0.05f)
-                        if (src.top <= heroRect.top) assertTrue("$name static close top monotonic at p=$p", morph.top <= prev.top + 0.05f)
-                        else assertTrue("$name static close top monotonic at p=$p", morph.top >= prev.top - 0.05f)
-                        if (src.right <= heroRect.right) assertTrue("$name static close right monotonic at p=$p", morph.right <= prev.right + 0.05f)
-                        else assertTrue("$name static close right monotonic at p=$p", morph.right >= prev.right - 0.05f)
-                        if (src.bottom <= heroRect.bottom) assertTrue("$name static close bottom monotonic at p=$p", morph.bottom <= prev.bottom + 0.05f)
-                        else assertTrue("$name static close bottom monotonic at p=$p", morph.bottom >= prev.bottom - 0.05f)
-                    }
-                    prevArtClose = morph
+                    val expectedBottom = minOf(frame.containerRect.bottom, frame.containerRect.top + frame.containerRect.width)
+                    assertEquals("$name p=$p <= 0.36 morph hits tileBottom", expectedBottom, morph.bottom, 0.5f)
+                }
+                if (p >= DYNAMIC_MORPH_CLOSE_START_OPEN_PROGRESS) {
+                    val stageRect = resolveAlbumZoomDynamicStageRect(frame, viewport.height, 0.60f)
+                    assertEquals("$name p=$p >= 0.90 morph matches stageRect", stageRect, morph)
+                }
+                if (step == 0) {
+                    assertEquals("$name p=0 left matches src", src.left, morph.left, 0.05f)
+                    assertEquals("$name p=0 top matches src", src.top, morph.top, 0.05f)
+                    assertEquals("$name p=0 right matches src", src.right, morph.right, 0.05f)
+                    assertEquals("$name p=0 bottom matches src", src.bottom, morph.bottom, 0.05f)
                 }
                 if (step == 100) {
                     assertEquals("$name p=1 full width", 1080f, morph.width, 0.5f)
@@ -200,7 +208,7 @@ class AlbumZoomDynamicHandoffMathTest {
                 }
 
                 // Mid-close interruption -> OPENING (reversingFromTightClose = true): exact 0px & 0 alpha continuity
-                if (step in listOf(15, 40, 64, 78, 90)) {
+                if (step in listOf(15, 36, 62, 78, 90)) {
                     val revFrame = JellyZoomTransitionMath.computeFrame(
                         rawProgress = p, offsetPx = Offset.Zero, phase = JellyZoomPhase.OPENING,
                         sourceArtworkRect = src, fullViewportRect = viewport, targetHeroArtworkRect = heroRect,
@@ -224,7 +232,7 @@ class AlbumZoomDynamicHandoffMathTest {
                 }
             }
 
-            // 2. Fresh OPENING (p: 0.00 -> 1.00): pure static through p <= 0.22, monotonic expand to full stage by 0.62, 0px mid-open reversal
+            // 2. Fresh OPENING (p: 0.00 -> 1.00): 3 edges flush with containerRect, bottom morphs 0.06 -> 0.58, 0px mid-open reversal
             var prevOpenW = -1f
             var prevOpenH = -1f
             for (step in 0..100) {
@@ -242,24 +250,27 @@ class AlbumZoomDynamicHandoffMathTest {
                 val openCorner = resolveAlbumZoomDynamicMorphCornerPx(
                     frame = openFrame, openProgress = p, densityPxPerDp = density, dynamicBlend = 1f, phase = JellyZoomPhase.OPENING,
                 )
+                assertEquals("$name open morph.left == container.left at p=$p", openFrame.containerRect.left, openMorph.left, 1e-3f)
+                assertEquals("$name open morph.right == container.right at p=$p", openFrame.containerRect.right, openMorph.right, 1e-3f)
+                assertEquals("$name open morph.top == container.top at p=$p", openFrame.containerRect.top, openMorph.top, 1e-3f)
+                assertEquals("$name open morphCorner == containerCorner at p=$p", openFrame.containerCornerRadiusPx, openCorner, 1e-3f)
                 assertTrue("$name open width monotonic at p=$p", openMorph.width >= prevOpenW - 0.05f)
                 assertTrue("$name open height monotonic at p=$p", openMorph.height >= prevOpenH - 0.05f)
-                assertTrue("$name open morph stays inside containerRect at p=$p", openMorph.left >= openFrame.containerRect.left - 0.5f && openMorph.top >= openFrame.containerRect.top - 0.5f && openMorph.right <= openFrame.containerRect.right + 0.5f && openMorph.bottom <= openFrame.containerRect.bottom + 0.5f)
+                assertTrue("$name open morph stays inside containerRect at p=$p", openMorph.bottom <= openFrame.containerRect.bottom + 0.5f)
                 prevOpenW = openMorph.width
                 prevOpenH = openMorph.height
 
                 if (p <= DYNAMIC_MORPH_OPEN_START_OPEN_PROGRESS) {
-                    assertEquals("$name open p=$p <= 0.22 pure static artworkRect", openFrame.artworkRect, openMorph)
-                    assertEquals("$name open p=$p <= 0.22 pure static corner", openFrame.artworkCornerDp * density, openCorner, 1e-3f)
+                    val expectedBottom = minOf(openFrame.containerRect.bottom, openFrame.containerRect.top + openFrame.containerRect.width)
+                    assertEquals("$name open p=$p <= 0.06 at tileBottom", expectedBottom, openMorph.bottom, 0.5f)
                 }
                 if (p >= DYNAMIC_MORPH_OPEN_END_OPEN_PROGRESS) {
                     val stageRect = resolveAlbumZoomDynamicStageRect(openFrame, viewport.height, 0.60f)
-                    assertEquals("$name open p=$p >= 0.62 matches stageRect", stageRect, openMorph)
-                    assertEquals("$name open p=$p >= 0.62 matches containerCorner", openFrame.containerCornerRadiusPx, openCorner, 1e-3f)
+                    assertEquals("$name open p=$p >= 0.58 matches stageRect", stageRect, openMorph)
                 }
 
                 // Mid-open interruption -> CLOSING (closingFromMidOpen = true): exact 0px & 0 alpha continuity
-                if (step in listOf(15, 35, 50, 64, 80)) {
+                if (step in listOf(6, 25, 45, 58, 80)) {
                     val midCloseFrame = JellyZoomTransitionMath.computeFrame(
                         rawProgress = p, offsetPx = Offset.Zero, phase = JellyZoomPhase.CLOSING,
                         sourceArtworkRect = src, fullViewportRect = viewport, targetHeroArtworkRect = heroRect,
@@ -284,7 +295,7 @@ class AlbumZoomDynamicHandoffMathTest {
             }
         }
 
-        // 3. Drag-dismiss CLOSING (0.82x release): zero width pulse, monotonic height, 1:1 at p=0.62 & p=0.30, zero lower tail for p <= 0.26
+        // 3. Drag-dismiss CLOSING (0.82x release): 3 edges flush with containerRect, monotonic W/H, ~1:1 by p=0.30, zero lower tail for p <= 0.28
         val dragSrc = Rect(60f, 1500f, 540f, 1980f)
         val dragOrigin = Rect(97.2f, 210.6f, 982.8f, 2129.4f) // 0.82x of 1080x2340
         var prevDragW = Float.POSITIVE_INFINITY
@@ -302,20 +313,19 @@ class AlbumZoomDynamicHandoffMathTest {
                 fullViewportHeightPx = viewport.height, stageFraction = 0.60f, sourceBoundsInRoot = dragSrc,
                 isDragDismissClosing = true,
             )
+            assertEquals("Drag morph left flush at p=$p", dragFrame.containerRect.left, dragMorph.left, 1e-3f)
+            assertEquals("Drag morph right flush at p=$p", dragFrame.containerRect.right, dragMorph.right, 1e-3f)
+            assertEquals("Drag morph top flush at p=$p", dragFrame.containerRect.top, dragMorph.top, 1e-3f)
             assertTrue("Drag morph width must decrease monotonically (zero width pulse) at p=$p", dragMorph.width <= prevDragW + 0.05f)
             assertTrue("Drag morph height must decrease monotonically at p=$p", dragMorph.height <= prevDragH + 0.05f)
             prevDragW = dragMorph.width
             prevDragH = dragMorph.height
 
-            if (step == 62) {
-                assertEquals("Drag morph hits exact 1:1 top tile at p=0.62", dragMorph.width, dragMorph.height, 0.5f)
+            if (step == 36) {
+                assertEquals("Drag morph hits exact 1:1 top tile at p=0.36", dragMorph.width, dragMorph.height, 0.5f)
             }
-            if (step == 30) {
-                val aspect = dragMorph.height / dragMorph.width
-                assertTrue("Drag morph reaches 1:1 by p=0.30 (got H/W=$aspect)", aspect in 0.98f..1.03f)
-            }
-            if (p <= DYNAMIC_MORPH_DRAG_TAIL_SNAP_END_OPEN_PROGRESS) {
-                assertEquals("Zero dark chin below cover for p=$p <= 0.26", dragFrame.containerRect.bottom, dragMorph.bottom, 0.5f)
+            if (step == 28) {
+                assertEquals("Zero dark chin below cover by p=0.28", dragFrame.containerRect.bottom, dragMorph.bottom, 0.5f)
             }
         }
     }
@@ -363,19 +373,24 @@ class AlbumZoomDynamicHandoffMathTest {
         assertTrue(shouldSuppressAlbumDetailDynamicStageBacking(false, true, 0.80f, reversingFromTightClose = true))
         assertFalse(shouldSuppressAlbumDetailDynamicStageBacking(false, true, 0.995f, reversingFromTightClose = true))
 
-        // activeGlassBackdrop freeze state: frozen while OPENING suppressed, 1-frame capture at p >= 0.64, then re-frozen; CLOSING stays frozen
+        // activeGlassBackdrop freeze state:
+        // 1. Frozen while OPENING suppressed, 1-frame capture at p >= 0.64 (even when shouldFreeze or isIdleDynamicAtTop), then re-frozen
         val latch = booleanArrayOf(false)
         assertTrue(resolveAlbumDetailBackdropFreezeState(true, isSuppressed = true, isOpeningPhase = true, latch))
         assertTrue(latch[0])
-        assertFalse("Must unfreeze for 1 frame right at p=0.64 to capture real Frame-0 poster", resolveAlbumDetailBackdropFreezeState(true, isSuppressed = false, isOpeningPhase = true, latch))
+        assertFalse("Must unfreeze for 1 frame right at p=0.64 to capture real Frame-0 poster", resolveAlbumDetailBackdropFreezeState(true, isSuppressed = false, isOpeningPhase = true, latch, isIdleDynamicAtTop = true))
         assertFalse(latch[0])
         assertTrue("Must re-freeze on following frame", resolveAlbumDetailBackdropFreezeState(true, isSuppressed = false, isOpeningPhase = true, latch))
-        assertTrue("Dynamic CLOSING keeps settled recording frozen", resolveAlbumDetailBackdropFreezeState(true, isSuppressed = true, isOpeningPhase = false, latch))
-        assertFalse("CLOSING does not arm opening recapture latch", latch[0])
+        // 2. BUG-B secondary guard: isSuppressed == true ALWAYS freezes unconditionally (even if shouldFreezeBackdrop == false during crossfade/drag/cancel/close)
+        assertTrue("Dynamic DRAGGING/CANCELING/CLOSING freezes unconditionally when suppressed", resolveAlbumDetailBackdropFreezeState(shouldFreezeBackdrop = false, isSuppressed = true, isOpeningPhase = false, latch))
+        assertFalse("Non-opening suppression does not arm opening recapture latch", latch[0])
+        // 3. WP-3b idle top-bar freeze: settled dynamic at scroll top freezes, immediately unfreezing on scroll or crossfade
+        assertTrue("Idle dynamic at scroll top must freeze top-bar backdrop", resolveAlbumDetailBackdropFreezeState(shouldFreezeBackdrop = false, isSuppressed = false, isOpeningPhase = false, latch, isIdleDynamicAtTop = true))
+        assertFalse("Scrolling or crossfade immediately unfreezes backdrop", resolveAlbumDetailBackdropFreezeState(shouldFreezeBackdrop = false, isSuppressed = false, isOpeningPhase = false, latch, isIdleDynamicAtTop = false))
     }
 
     @Test
-    fun `Issue 2 computeAlbumZoomDynamicBackingAlpha eliminates dark chin and 4-edge dark border on close and opening with exact C0 reversals`() {
+    fun `BUG-A computeAlbumZoomDynamicBackingAlpha holds shell through p=0_28, clears by p=0_08, opens over 0_04 to 0_40 with exact C0 reversals`() {
         var prevBackClose = Float.POSITIVE_INFINITY
         var prevDragClose = Float.POSITIVE_INFINITY
         var prevOpen = -1f
@@ -389,20 +404,21 @@ class AlbumZoomDynamicHandoffMathTest {
             prevDragClose = dragClose
 
             if (p >= DYNAMIC_CLOSE_BACKING_OUT_START_OPEN_PROGRESS) {
-                assertEquals("Zero pop at back-close start p=$p", 1f, backClose, 1e-5f)
-                assertEquals("Zero pop at drag-close release p=$p", 1f, dragClose, 1e-5f)
+                assertEquals("Solid shell down to p=0.28 (p=$p)", 1f, backClose, 1e-5f)
+                assertEquals("Solid drag shell down to p=0.28 (p=$p)", 1f, dragClose, 1e-5f)
             }
             if (p <= DYNAMIC_CLOSE_BACKING_OUT_END_OPEN_PROGRESS) {
-                assertEquals("Zero dark chin/border on back-close tail p=$p", 0f, backClose, 1e-5f)
+                assertEquals("Zero dark chin on landing tail p=$p <= 0.08", 0f, backClose, 1e-5f)
             }
             if (p <= DYNAMIC_DRAG_CLOSE_BACKING_OUT_END_OPEN_PROGRESS) {
-                assertEquals("Zero dark chin on drag-close tail p=$p", 0f, dragClose, 1e-5f)
+                assertEquals("Zero dark chin on drag landing tail p=$p <= 0.08", 0f, dragClose, 1e-5f)
             }
 
             // Exact 0.000 C0 continuity on mid-close reversal (CLOSING -> OPENING with reversingFromTightClose = true)
             val revFromClose = computeAlbumZoomDynamicBackingAlpha(p, 1f, isOpening = true, isDraggingOrCanceling = false, isClosing = false, reversingFromTightClose = true)
             assertEquals("Exact C0 mid-close reversal continuity at p=$p", backClose, revFromClose, 1e-6f)
         }
+        assertEquals(0.5f, computeAlbumZoomDynamicBackingAlpha(0.18f, 1f, false, false, true), 1e-4f)
 
         for (i in 0..1000) {
             val p = i / 1000f
@@ -410,21 +426,22 @@ class AlbumZoomDynamicHandoffMathTest {
             assertTrue("Fresh opening backing alpha non-decreasing at p=$p", openAlpha >= prevOpen - 1e-6f)
             prevOpen = openAlpha
             if (p <= DYNAMIC_OPEN_BACKING_IN_START_OPEN_PROGRESS) {
-                assertEquals("Zero early dark frame at opening launch p=$p", 0f, openAlpha, 1e-5f)
+                assertEquals("Zero early dark frame at opening launch p=$p <= 0.04", 0f, openAlpha, 1e-5f)
             }
             if (p >= DYNAMIC_OPEN_BACKING_IN_END_OPEN_PROGRESS) {
-                assertEquals("100% opaque ahead of p=0.64 Layer A->B handoff at p=$p", 1f, openAlpha, 1e-5f)
+                assertEquals("100% opaque ahead of p=0.64 Layer A->B handoff at p=$p >= 0.40", 1f, openAlpha, 1e-5f)
             }
             // Exact 0.000 C0 continuity on mid-open back press (OPENING -> CLOSING with closingFromMidOpen = true)
             val midOpenClose = computeAlbumZoomDynamicBackingAlpha(p, 1f, isOpening = false, isDraggingOrCanceling = false, isClosing = true, closingFromMidOpen = true)
             assertEquals("Exact C0 mid-open reversal continuity at p=$p", openAlpha, midOpenClose, 1e-6f)
         }
+        assertEquals(0.5f, computeAlbumZoomDynamicBackingAlpha(0.22f, 1f, true, false, false), 1e-4f)
 
         // DRAGGING/CANCELING stay 1f; static (blend=0) always stays 1f; partial blend interpolates; non-finite safe
         assertEquals(1f, computeAlbumZoomDynamicBackingAlpha(0.75f, 1f, false, true, false), 1e-6f)
-        assertEquals(1f, computeAlbumZoomDynamicBackingAlpha(0.40f, 0f, false, false, true), 1e-6f)
-        assertEquals(1f, computeAlbumZoomDynamicBackingAlpha(0.10f, 0f, true, false, false), 1e-6f)
-        assertEquals(0.5f, computeAlbumZoomDynamicBackingAlpha(0.40f, 0.5f, false, false, true), 1e-4f)
+        assertEquals(1f, computeAlbumZoomDynamicBackingAlpha(0.05f, 0f, false, false, true), 1e-6f)
+        assertEquals(1f, computeAlbumZoomDynamicBackingAlpha(0.02f, 0f, true, false, false), 1e-6f)
+        assertEquals(0.5f, computeAlbumZoomDynamicBackingAlpha(0.05f, 0.5f, false, false, true), 1e-4f)
         assertEquals(1f, computeAlbumZoomDynamicBackingAlpha(Float.NaN, Float.NaN, false, false, true), 1e-6f)
         assertEquals(0f, computeAlbumZoomDynamicBackingAlpha(Float.NaN, 1f, false, false, true), 1e-6f)
     }

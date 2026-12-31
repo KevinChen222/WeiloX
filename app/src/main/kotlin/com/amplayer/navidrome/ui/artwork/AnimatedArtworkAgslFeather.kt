@@ -32,11 +32,19 @@ internal fun resolveEffectiveLiveTextureVisible(
     hasValidFrozenBitmap: Boolean,
 ): Boolean = requestedLiveVisible || !hasValidFrozenBitmap
 
+internal const val AGSL_BLUR_SKIP_FEATHER_U: Float = 0.88f
+
+/** Cache-friendly 5-tap progressive bottom blur max radius in pixels (`6..20px` across densities). */
+internal fun computeCombinedAgslMaxBlurRadiusPx(density: Float): Float {
+    val safeDensity = if (density.isFinite() && density > 0f) density else 1f
+    return (8f * safeDensity).coerceIn(6f, 20f)
+}
+
 /**
- * Single-pass API 33+ AGSL `RuntimeShader` combining progressive bottom blur AND the exact 8-stop
- * `DST_IN` bottom feather alpha multiplication over premultiplied RGBA, eliminating the duplicate
- * full-stage `canvas.saveLayer` offscreen FBO in [FeatheredAnimatedArtworkView.dispatchDraw] while
- * preserving BUG-07 single-feather invariance across live `TextureView` and frozen overlay.
+ * Single-pass API 33+ AGSL `RuntimeShader` combining a cache-friendly 5-tap rotated-cross
+ * progressive bottom blur (`u < 0.88`) AND the exact 8-stop `DST_IN` bottom feather alpha
+ * multiplication over premultiplied RGBA, eliminating `dispatchDraw`'s duplicate offscreen FBO
+ * while preserving BUG-07 single-feather invariance across live `TextureView` and frozen overlay.
  */
 internal val PROGRESSIVE_BOTTOM_BLUR_AND_FEATHER_AGSL: String = """
     uniform shader content;
@@ -66,7 +74,7 @@ internal val PROGRESSIVE_BOTTOM_BLUR_AND_FEATHER_AGSL: String = """
             return half4(0.0);
         }
         half featherA = half(evalFeatherAlpha(u));
-        if (coord.y <= blurStartY) {
+        if (coord.y <= blurStartY || u >= 0.88) {
             return content.eval(coord) * featherA;
         }
         float bSpan = max(resolution.y - blurStartY, 1.0);
@@ -76,16 +84,12 @@ internal val PROGRESSIVE_BOTTOM_BLUR_AND_FEATHER_AGSL: String = """
             return content.eval(coord) * featherA;
         }
         float2 limit = resolution - float2(1.0);
-        half4 sum = content.eval(coord) * 0.20;
-        sum += content.eval(clamp(coord + float2(r, 0.0), float2(0.0), limit)) * 0.12;
-        sum += content.eval(clamp(coord + float2(-r, 0.0), float2(0.0), limit)) * 0.12;
-        sum += content.eval(clamp(coord + float2(0.0, r), float2(0.0), limit)) * 0.12;
-        sum += content.eval(clamp(coord + float2(0.0, -r), float2(0.0), limit)) * 0.12;
         float d = r * 0.7071;
-        sum += content.eval(clamp(coord + float2(d, d), float2(0.0), limit)) * 0.08;
-        sum += content.eval(clamp(coord + float2(-d, d), float2(0.0), limit)) * 0.08;
-        sum += content.eval(clamp(coord + float2(d, -d), float2(0.0), limit)) * 0.08;
-        sum += content.eval(clamp(coord + float2(-d, -d), float2(0.0), limit)) * 0.08;
+        half4 sum = content.eval(coord) * 0.36;
+        sum += content.eval(clamp(coord + float2(d, d), float2(0.0), limit)) * 0.16;
+        sum += content.eval(clamp(coord + float2(-d, d), float2(0.0), limit)) * 0.16;
+        sum += content.eval(clamp(coord + float2(d, -d), float2(0.0), limit)) * 0.16;
+        sum += content.eval(clamp(coord + float2(-d, -d), float2(0.0), limit)) * 0.16;
         return sum * featherA;
     }
 """.trimIndent()
@@ -106,8 +110,7 @@ internal fun buildCombinedBottomBlurAndFeatherEffect(
         shader.setFloatUniform("resolution", viewWidth.toFloat(), viewHeight.toFloat())
         shader.setFloatUniform("featherStartY", viewHeight.toFloat() * (1f - safeFeather))
         shader.setFloatUniform("blurStartY", viewHeight.toFloat() * (1f - safeBlur))
-        val maxRadiusPx = (16f * density).coerceIn(10f, 44f)
-        shader.setFloatUniform("maxRadius", maxRadiusPx)
+        shader.setFloatUniform("maxRadius", computeCombinedAgslMaxBlurRadiusPx(density))
         RenderEffect.createRuntimeShaderEffect(shader, "content")
     }.getOrNull()
 }

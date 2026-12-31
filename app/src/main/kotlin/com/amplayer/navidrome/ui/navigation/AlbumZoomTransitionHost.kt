@@ -105,6 +105,7 @@ import com.amplayer.navidrome.ui.HeroAlbumCardBottomBlurBackdrop
 import com.amplayer.navidrome.ui.HeroAlbumCardEditorialOverlay
 import com.amplayer.navidrome.ui.common.podcast
 import com.amplayer.navidrome.ui.rememberAmbientArtwork
+import com.amplayer.navidrome.ui.rememberHighRefreshBurstController
 import com.amplayer.navidrome.ui.resolveAlbumBackdropFallback
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -254,7 +255,7 @@ private fun DynamicMorphCoverLayer(
                 if (!isActiveProvider()) { alpha = 0f; return@graphicsLayer }
                 val a = morphRectProvider()
                 val baseW = size.width.coerceAtLeast(1f); val baseH = size.height.coerceAtLeast(1f)
-                val uScale = (maxOf(a.width, a.height) / baseW).coerceIn(0.05f, 4f)
+                val uScale = maxOf(a.width / baseW, a.height / baseH).coerceIn(0.05f, 4f)
                 transformOrigin = TransformOrigin(0.5f, 0.5f)
                 translationX = a.center.x - baseW * 0.5f; translationY = a.center.y - baseH * 0.5f
                 scaleX = uScale; scaleY = uScale; alpha = 1f
@@ -359,13 +360,14 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
     val dockScrollSignal = LocalAmDockBackdropScrollSignal.current
     val albumZoomSignalKey = remember { Any() }
     val isZoomTransitioning = controller.isTransitioning || controller.retiringFlights.isNotEmpty()
-    // Pause behind-dock GPU luminance readbacks (`probeLayer.toImageBitmap()`) while album zoom
-    // transitions are active so no mid-flight GPU pipeline stall drops frames.
+    val highRefreshBurstController = rememberHighRefreshBurstController()
     DisposableEffect(dockScrollSignal, albumZoomSignalKey, isZoomTransitioning) {
         dockScrollSignal?.setSourceScrolling(albumZoomSignalKey, isZoomTransitioning)
-        onDispose {
-            dockScrollSignal?.clearSource(albumZoomSignalKey)
-        }
+        onDispose { dockScrollSignal?.clearSource(albumZoomSignalKey) }
+    }
+    DisposableEffect(highRefreshBurstController, isZoomTransitioning) {
+        highRefreshBurstController.setBurstActive(isZoomTransitioning)
+        onDispose { highRefreshBurstController.setBurstActive(false) }
     }
 
     // Layer D (zIndex = 1.8f, 0 pointerInput, ALWAYS MOUNTED): Replays the pre-recorded & frozen
@@ -452,24 +454,11 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
     // statusBars + 74dp top offset, or PodcastDetailScreen's centered 220dp cover at
     // statusBars + TopOffset + ControlRowHeight + 10dp, until onHeroArtworkBoundsChanged reports.
     val isActivePodcast = controller.activeTarget is AlbumZoomTarget.PodcastTarget
-    val defaultHeroSizePx = if (isActivePodcast) {
-        with(density) { 220.dp.toPx() }
-    } else {
-        (fullW * 0.677f).coerceIn(with(density) { 240.dp.toPx() }, with(density) { 304.dp.toPx() })
-    }
-    val defaultHeroTopPx = if (isActivePodcast) {
-        statusBarTopPx + with(density) {
-            (AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight + 10.dp).toPx()
-        }
-    } else {
-        statusBarTopPx + with(density) { 74.dp.toPx() }
-    }
-    val defaultHeroRect = Rect(
-        left = (fullW - defaultHeroSizePx) * 0.5f,
-        top = defaultHeroTopPx,
-        right = (fullW + defaultHeroSizePx) * 0.5f,
-        bottom = defaultHeroTopPx + defaultHeroSizePx,
-    )
+    val defaultHeroSizePx = if (isActivePodcast) with(density) { 220.dp.toPx() }
+    else (fullW * 0.677f).coerceIn(with(density) { 240.dp.toPx() }, with(density) { 304.dp.toPx() })
+    val defaultHeroTopPx = if (isActivePodcast) statusBarTopPx + with(density) { (AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight + 10.dp).toPx() }
+    else statusBarTopPx + with(density) { 74.dp.toPx() }
+    val defaultHeroRect = Rect((fullW - defaultHeroSizePx) * 0.5f, defaultHeroTopPx, (fullW + defaultHeroSizePx) * 0.5f, defaultHeroTopPx + defaultHeroSizePx)
 
     val bottomChromeExclusionPx = with(density) { (LocalAmBottomChromePadding.current - 12.dp).coerceAtLeast(0.dp).toPx() }
     SideEffect {
@@ -758,14 +747,6 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         val baseSizeDp = with(density) { measuredHeroRect.width.coerceAtLeast(1f).toDp() }
         val resolvedOpeningScrimAlpha = anchor.openingScrimAlpha ?: resolveAmContextMenuPreviewScrimAlpha(colors.isDark)
 
-        fun currentFrame(): JellyZoomFrame =
-            controller.resolveCurrentFrame(openingScrimAlpha = resolvedOpeningScrimAlpha)
-                ?: JellyZoomTransitionMath.computeFrame(
-                    rawProgress = controller.progress, offsetPx = controller.offsetPx, phase = controller.phase,
-                    sourceArtworkRect = Rect.Zero, fullViewportRect = fullRect, targetHeroArtworkRect = measuredHeroRect,
-                    sourceCornerDp = anchor.cornerRadiusDp, screenCornerRadiusPx = screenCornerRadiusPx, densityPxPerDp = density.density,
-                )
-
         val isOpening = controller.phase == JellyZoomPhase.OPENING
         val isDraggingOrCanceling = controller.phase == JellyZoomPhase.DRAGGING || controller.phase == JellyZoomPhase.CANCELING
         val isClosing = controller.phase == JellyZoomPhase.CLOSING
@@ -776,6 +757,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         val isClosingDetailFadeActive = controller.isClosingDetailFadeActive
         val shouldMountDetailContent = !isClosing || isClosingDetailFadeActive
         val effectiveDynamicBlend = when {
+            isClosing && controller.closingFromScrolledHero -> 0f
             controller.activeDynamicArtworkProgress > 0.002f -> controller.activeDynamicArtworkProgress
             isOpening && preloadedWarmHit?.posterBitmap != null -> 1f
             else -> 0f
@@ -787,6 +769,16 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         val hasDynamicOpeningCard = isOpening && effectiveDynamicFrame != null && effectiveDynamicBlend > 0.002f
         val hasDynamicDragCard = isDraggingOrCanceling && effectiveDynamicFrame != null && effectiveDynamicBlend > 0.002f
         val hasDynamicClosingCard = isClosing && !controller.closingFromScrolledHero && effectiveDynamicFrame != null && effectiveDynamicBlend > 0.002f
+        val isDynamicFullBleed = hasDynamicOpeningCard || hasDynamicDragCard || hasDynamicClosingCard
+
+        fun currentFrame(): JellyZoomFrame =
+            controller.resolveCurrentFrame(openingScrimAlpha = resolvedOpeningScrimAlpha, isDynamicFullBleedOverride = isDynamicFullBleed)
+                ?: JellyZoomTransitionMath.computeFrame(
+                    rawProgress = controller.progress, offsetPx = controller.offsetPx, phase = controller.phase,
+                    sourceArtworkRect = Rect.Zero, fullViewportRect = fullRect, targetHeroArtworkRect = measuredHeroRect,
+                    sourceCornerDp = anchor.cornerRadiusDp, screenCornerRadiusPx = screenCornerRadiusPx,
+                    densityPxPerDp = density.density, isDynamicFullBleed = isDynamicFullBleed,
+                )
         val dynamicVideoAspect = remember(effectiveDynamicFrame) {
             effectiveDynamicFrame?.takeIf { it.height > 0 }?.let { it.width.toFloat() / it.height.toFloat() }
         }
@@ -892,7 +884,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                             AlbumZoomDynamicTallCardBackdrop(
                                 frameBitmap = effectiveDynamicFrame, edgeMargins = effectiveDynamicMargins,
                                 backingColor = blendedBacking, fullHeight = this@AlbumZoomTransitionHost.maxHeight, viewportAspect = fullW / fullH,
-                                frameProvider = ::currentFrame, includeBacking = false,
+                                frameProvider = ::currentFrame, includeBacking = true,
                                 frameAlphaProvider = { if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) 0f else currentDynamicHandoff().dynamicFrameAlpha },
                                 meltOverlayAlphaProvider = { if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) 0f else currentDynamicHandoff().meltOverlayAlpha },
                             )
@@ -1058,7 +1050,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                     lerpColor(effectiveCardBackingColor, effectiveDynamicBacking ?: effectiveCardBackingColor, effectiveDynamicBlend)
                 } else effectiveCardBackingColor
 
-                // z = 0: Dynamic closing backing that dissolves cleanly to 0f before the pure-square tail (p <= 0.64 / 0.62).
+                // z = 0: Dynamic closing backing wrapping the full-bleed card until near landing (0.28 -> 0.08).
                 if (hasDynamicClosingCard) {
                     Box(
                         modifier = Modifier.fillMaxSize().zIndex(0f)
@@ -1070,17 +1062,13 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                     )
                 }
 
-                // z = 1 (shadow): Analytical Gaussian drop shadow (static full flight; dynamic CLOSING fades in over 0.78 -> 0.62).
+                // z = 1 (shadow): Analytical Gaussian drop shadow (static flight; gated out for full-bleed dynamic cards).
                 if (!isPodcastTarget && !hasDynamicOpeningCard) {
                     Box(
                         modifier = Modifier.fillMaxSize().zIndex(1f).drawBehind {
                             if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) return@drawBehind
                             val frame = currentFrame()
-                            val shadowGate = if (hasDynamicClosingCard) {
-                                computeAlbumZoomDynamicClosingShadowAlpha(controller.progress, effectiveDynamicBlend, isClosing = true)
-                            } else {
-                                (1f - effectiveDynamicBlend).coerceIn(0f, 1f)
-                            }
+                            val shadowGate = (1f - effectiveDynamicBlend).coerceIn(0f, 1f)
                             val effectiveAlpha = if (frame.isSharedArtworkVisible) {
                                 frame.sharedArtworkAlpha * controller.dissolveAlpha * currentDynamicHandoff().sharedCoverAlpha * shadowGate
                             } else 0f

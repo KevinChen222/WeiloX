@@ -389,10 +389,11 @@ object JellyZoomTransitionMath {
         val isScrolledHeroClosing = isClosing && !isDragDismissClosing && closingFromScrolledHero
         val isNormalSettledClosing = isClosing && !isDragDismissClosing && !isScrolledHeroClosing && !closingFromMidOpen
         val isTightCloseReversalOpen = phase == JellyZoomPhase.OPENING && reversingFromTightClose
-        val useTightContainerShell = isNormalSettledClosing || isTightCloseReversalOpen
+        val useDynamicFullBleedShell = isDynamicFullBleed && !isDragGeometry && !isDragDismissClosing && !isScrolledHeroClosing
+        val useTightContainerShell = !useDynamicFullBleedShell && (isNormalSettledClosing || isTightCloseReversalOpen)
         val isSettled = settledHandoffLatched && !isDragGeometry && !isClosing && abs(dx) < 0.5f && abs(dy) < 0.5f
 
-        val normalHeightT = p * (0.58f + 0.42f * p)
+        val normalHeightT = if (useDynamicFullBleedShell) p * (0.45f + 0.55f * p) else p * (0.58f + 0.42f * p)
         val isSquareSource = abs(srcW - srcH) <= 1.5f
         val isTallPortraitSource = !isSquareSource && srcH > srcW
 
@@ -567,9 +568,8 @@ object JellyZoomTransitionMath {
                 val startCornerPx = (closingOriginCornerPx ?: midCornerPx).coerceAtLeast(0f)
                 lerp(sourceCornerPx, startCornerPx, JellyPhysics.smoothstep(p))
             }
+            useDynamicFullBleedShell -> lerp(sourceCornerPx, screenCornerRadiusPx, JellyPhysics.smoothstep(p))
             useTightContainerShell -> {
-                // Concentric corner tightening: outer shell converges smoothly onto the artwork's
-                // corner radius and never clips the inner cover corners as the margin collapses.
                 val artCornerPx = artworkCornerDp.coerceAtLeast(0f) * dp
                 val targetOuterCornerPx = lerp(artCornerPx, screenCornerRadiusPx, JellyPhysics.smoothstep(p))
                 val minMarginPx = minOf(
@@ -580,19 +580,16 @@ object JellyZoomTransitionMath {
                 )
                 targetOuterCornerPx.coerceAtMost(artCornerPx + minMarginPx * 2.4f)
             }
-            // Liquid-menu-inspired delayed corner tightening on open / mid-open reversal.
             p < 0.38f -> lerp(sourceCornerPx, midCornerPx, JellyPhysics.smoothstep(p / 0.38f))
             else -> lerp(midCornerPx, screenCornerRadiusPx, JellyPhysics.smoothstep((p - 0.38f) / 0.62f))
         }.coerceIn(0f, minOf(cardW, cardH) * 0.5f)
 
-        // Synchronize detail content fade with container collapse so text disappears cleanly
-        // before the shell tucks into the cover and never overlaps editorial source overlays.
         val detailContentAlpha = when {
             isSettled -> 1f
             isDragGeometry -> 1f
             isDragDismissClosing -> JellyPhysics.smootherstep(((p - 0.14f) / 0.44f).coerceIn(0f, 1f))
             useTightContainerShell -> JellyPhysics.smootherstep(((p - 0.24f) / 0.36f).coerceIn(0f, 1f))
-            isClosing -> JellyPhysics.smootherstep(((p - 0.12f) / 0.38f).coerceIn(0f, 1f))
+            isClosing || isTightCloseReversalOpen -> JellyPhysics.smootherstep(((p - 0.12f) / 0.38f).coerceIn(0f, 1f))
             isTallPortraitSource -> JellyPhysics.smootherstep(((p - 0.20f) / 0.36f).coerceIn(0f, 1f))
             else -> JellyPhysics.smootherstep(((p - 0.05f) / 0.36f).coerceIn(0f, 1f))
         }
@@ -620,11 +617,10 @@ object JellyZoomTransitionMath {
             else -> JellyPhysics.smoothstep(((p - 0.64f) / 0.30f).coerceIn(0f, 1f))
         }
 
-        // Keep card backing solid while the shell wraps the cover; on normal settled close,
-        // dissolve only the final sub-6px seam (p = 0.12 -> 0.04) so no translucent ghost halo forms.
         val cardBackgroundAlpha = when {
             isSettled || isDragGeometry -> 1f
             isDragDismissClosing -> JellyPhysics.smoothstep(((p - 0.14f) / 0.16f).coerceIn(0f, 1f))
+            useDynamicFullBleedShell -> JellyPhysics.smoothstep(((p - 0.08f) / 0.20f).coerceIn(0f, 1f))
             useTightContainerShell -> JellyPhysics.smoothstep(((p - 0.04f) / 0.08f).coerceIn(0f, 1f))
             isClosing -> JellyPhysics.smoothstep(((p - 0.12f) / 0.14f).coerceIn(0f, 1f))
             else -> JellyPhysics.smoothstep(((p - 0.02f) / 0.14f).coerceIn(0f, 1f))

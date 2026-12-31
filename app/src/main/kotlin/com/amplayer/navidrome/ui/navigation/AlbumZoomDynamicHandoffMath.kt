@@ -8,27 +8,26 @@ import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransi
 import com.amplayer.navidrome.core.jelly.JellyZoomFrame
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 
-internal const val DYNAMIC_CLOSE_MELT_OUT_START_OPEN_PROGRESS: Float = 0.96f
-internal const val DYNAMIC_CLOSE_MELT_OUT_END_OPEN_PROGRESS: Float = 0.66f
-internal const val DYNAMIC_CLOSE_FRAME_OUT_START_OPEN_PROGRESS: Float = 0.94f
-internal const val DYNAMIC_CLOSE_FRAME_OUT_END_OPEN_PROGRESS: Float = 0.64f
-internal const val DYNAMIC_DRAG_CLOSE_FRAME_OUT_END_OPEN_PROGRESS: Float = 0.62f
-internal const val DYNAMIC_OPEN_FRAME_IN_START_OPEN_PROGRESS: Float = 0.22f
-internal const val DYNAMIC_OPEN_FRAME_IN_END_OPEN_PROGRESS: Float = 0.58f
-internal const val DYNAMIC_OPEN_MELT_IN_START_OPEN_PROGRESS: Float = 0.26f
-internal const val DYNAMIC_OPEN_MELT_IN_END_OPEN_PROGRESS: Float = 0.62f
-internal const val DYNAMIC_MORPH_CLOSE_END_OPEN_PROGRESS: Float = 0.64f
-internal const val DYNAMIC_MORPH_DRAG_CLOSE_END_OPEN_PROGRESS: Float = 0.62f
-internal const val DYNAMIC_MORPH_DRAG_TAIL_SNAP_START_OPEN_PROGRESS: Float = 0.44f
-internal const val DYNAMIC_MORPH_DRAG_TAIL_SNAP_END_OPEN_PROGRESS: Float = 0.26f
-internal const val DYNAMIC_MORPH_OPEN_START_OPEN_PROGRESS: Float = 0.22f
-internal const val DYNAMIC_MORPH_OPEN_END_OPEN_PROGRESS: Float = 0.62f
+internal const val DYNAMIC_CLOSE_MELT_OUT_START_OPEN_PROGRESS: Float = 0.46f
+internal const val DYNAMIC_CLOSE_MELT_OUT_END_OPEN_PROGRESS: Float = 0.20f
+internal const val DYNAMIC_CLOSE_FRAME_OUT_START_OPEN_PROGRESS: Float = 0.86f
+internal const val DYNAMIC_CLOSE_FRAME_OUT_END_OPEN_PROGRESS: Float = 0.38f
+internal const val DYNAMIC_DRAG_CLOSE_FRAME_OUT_END_OPEN_PROGRESS: Float = 0.38f
+internal const val DYNAMIC_OPEN_FRAME_IN_START_OPEN_PROGRESS: Float = 0.08f
+internal const val DYNAMIC_OPEN_FRAME_IN_END_OPEN_PROGRESS: Float = 0.54f
+internal const val DYNAMIC_OPEN_MELT_IN_START_OPEN_PROGRESS: Float = 0.12f
+internal const val DYNAMIC_OPEN_MELT_IN_END_OPEN_PROGRESS: Float = 0.58f
+internal const val DYNAMIC_MORPH_CLOSE_START_OPEN_PROGRESS: Float = 0.90f
+internal const val DYNAMIC_MORPH_CLOSE_END_OPEN_PROGRESS: Float = 0.36f
+internal const val DYNAMIC_MORPH_DRAG_CLOSE_END_OPEN_PROGRESS: Float = 0.36f
+internal const val DYNAMIC_MORPH_OPEN_START_OPEN_PROGRESS: Float = 0.06f
+internal const val DYNAMIC_MORPH_OPEN_END_OPEN_PROGRESS: Float = 0.58f
 internal const val DYNAMIC_OPEN_STAGE_HANDOFF_PROGRESS: Float = 0.64f
-internal const val DYNAMIC_CLOSE_BACKING_OUT_START_OPEN_PROGRESS: Float = 0.96f
-internal const val DYNAMIC_CLOSE_BACKING_OUT_END_OPEN_PROGRESS: Float = 0.64f
-internal const val DYNAMIC_DRAG_CLOSE_BACKING_OUT_END_OPEN_PROGRESS: Float = 0.62f
-internal const val DYNAMIC_OPEN_BACKING_IN_START_OPEN_PROGRESS: Float = 0.20f
-internal const val DYNAMIC_OPEN_BACKING_IN_END_OPEN_PROGRESS: Float = 0.58f
+internal const val DYNAMIC_CLOSE_BACKING_OUT_START_OPEN_PROGRESS: Float = 0.28f
+internal const val DYNAMIC_CLOSE_BACKING_OUT_END_OPEN_PROGRESS: Float = 0.08f
+internal const val DYNAMIC_DRAG_CLOSE_BACKING_OUT_END_OPEN_PROGRESS: Float = 0.08f
+internal const val DYNAMIC_OPEN_BACKING_IN_START_OPEN_PROGRESS: Float = 0.04f
+internal const val DYNAMIC_OPEN_BACKING_IN_END_OPEN_PROGRESS: Float = 0.40f
 internal const val DYNAMIC_CLOSE_SHADOW_FADE_START_OPEN_PROGRESS: Float = 0.78f
 internal const val DYNAMIC_CLOSE_SHADOW_FADE_END_OPEN_PROGRESS: Float = 0.62f
 internal const val DYNAMIC_CROSSFADE_BLUR_PEAK_DP: Float = 3.5f
@@ -68,11 +67,9 @@ internal fun computeDynamicCloseCrossfadeBlurDp(
 ): Float = computeDynamicCrossfadeBlurDp(dynamicFrameAlpha = dynamicFrameAlpha, reduceMotion = reduceMotion)
 
 /**
- * Smoothly dissolves the full-`containerRect` dark dynamic melt backing (`closingBacking` / Layer A
- * `blendedBacking`) to `0f` before the pure-square flight tail (`p <= 0.64` back-close, `p <= 0.62`
- * drag-close, `p <= 0.20` fresh opening) while preserving `1.0f` at settled/drag-release/handoff
- * (`p >= 0.58` opening, `p >= 0.96` closing), exact `0.000` C0 reversal continuity, and `1.0f`
- * passthrough for static albums (`dynamicBlend <= VISIBLE_THRESHOLD`) across Light/Dark/OLED modes.
+ * Smoothly dissolves the full-`containerRect` dynamic melt backing near tile landing (`0.28 -> 0.08`
+ * on `CLOSING`, `0.04 -> 0.40` on `OPENING`) while keeping `1.0f` throughout mid-flight, settled,
+ * drag, and static album paths with exact `0.000` C0 reversal continuity across Light/Dark/OLED.
  */
 internal fun computeAlbumZoomDynamicBackingAlpha(
     openProgress: Float,
@@ -153,26 +150,29 @@ internal fun shouldSuppressAlbumDetailDynamicStageBacking(
 }
 
 /**
- * Draw-phase freeze gate for `AlbumDetailScreen`'s `activeGlassBackdrop`: stays frozen while
- * dynamic `OPENING` suppresses its backing (`p < 0.64`), unfreezes for a single capture frame once
- * suppression lifts (`p >= 0.64`) so floating glass controls sample the real Frame-0 poster before
- * `topChromeAlpha` fades in, and keeps `CLOSING` frozen on its settled recording.
+ * Draw-phase freeze gate for `AlbumDetailScreen`'s `activeGlassBackdrop`:
+ * - Unconditionally freezes whenever `isSuppressed == true` (`OPENING < 0.64`, `DRAGGING`,
+ *   `CANCELING`, `CLOSING`) so transparent suppressed backings are never recorded into glass.
+ * - Unfreezes for a single capture frame right when dynamic `OPENING` lifts suppression (`p >= 0.64`).
+ * - Freezes idle dynamic albums resting at scroll top (`isIdleDynamicAtTop`) to prevent 30-60fps
+ *   video frames from re-recording the top bar backdrop, immediately unfreezing on scroll/crossfade.
  */
 internal fun resolveAlbumDetailBackdropFreezeState(
     shouldFreezeBackdrop: Boolean,
     isSuppressed: Boolean,
     isOpeningPhase: Boolean,
     wasSuppressedDuringOpening: BooleanArray,
+    isIdleDynamicAtTop: Boolean = false,
 ): Boolean {
-    if (isSuppressed && isOpeningPhase) {
-        wasSuppressedDuringOpening[0] = true
+    if (isSuppressed) {
+        if (isOpeningPhase) wasSuppressedDuringOpening[0] = true
         return true
     }
-    if (!isSuppressed && wasSuppressedDuringOpening[0]) {
+    if (wasSuppressedDuringOpening[0]) {
         wasSuppressedDuringOpening[0] = false
         return false
     }
-    return shouldFreezeBackdrop
+    return shouldFreezeBackdrop || isIdleDynamicAtTop
 }
 
 /**
@@ -198,16 +198,13 @@ internal fun resolveAlbumZoomDynamicStageRect(
 }
 
 /**
- * Single-contour cover rect shared by BOTH opaque 1:1 static `C2` and dynamic `C0` so dynamic
- * albums seamlessly hand off into the original static `JellyZoomTransitionMath` flight across all
- * three paths without nested edges, width pulses, or dark chins:
- * - Normal `CLOSING` (and `OPENING` reversing from tight close): `p: 1.00 -> 0.64` smoothstep
- *   from full-bleed top stage to static `frame.artworkRect`; `p <= 0.64` identically `frame.artworkRect`.
- * - Drag-dismiss `CLOSING` (`isDragDismissClosing`): `p: 1.00 -> 0.62` monotonically converges
- *   from dragged top stage to top 1:1 `tileArtRect`, and `p: 0.44 -> 0.26` smoothly closes any
- *   remaining lower tail to `containerRect.bottom` (zero width pulse, zero dark chin).
- * - Fresh `OPENING` (and mid-open `CLOSING` reversal): `p <= 0.22` identically `frame.artworkRect`,
- *   `p: 0.22 -> 0.62` smoothly expands to full-bleed top stage.
+ * Single-contour full-bleed cover rect shared by BOTH opaque 1:1 static `C2` and dynamic `C0` for
+ * dynamic albums: left/right/top edges stay strictly flush with `frame.containerRect` across
+ * `OPENING`, `CLOSING`, `DRAG_DISMISS`, and `DRAGGING`/`CANCELING` (zero virtual 67.7% inset, zero
+ * right-jump, zero dual-scale ghosting), while only `bottom` morphs smoothly between `tileBottom`
+ * and `stageRect.bottom` (`CLOSING`: `0.90 -> 0.36`, `OPENING`: `0.06 -> 0.58`) with `0.000px`
+ * midpoint reversal continuity. Static albums (`dynamicBlend <= VISIBLE_THRESHOLD`) return
+ * `frame.artworkRect` untouched.
  */
 internal fun resolveAlbumZoomDynamicMorphCoverRect(
     frame: JellyZoomFrame,
@@ -225,57 +222,40 @@ internal fun resolveAlbumZoomDynamicMorphCoverRect(
     if (blend <= AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD) return frame.artworkRect
     val p = if (openProgress.isFinite()) openProgress.coerceIn(0f, 1f) else 0f
     val blendWeight = AnimatedArtworkTransitionMath.smoothstep(blend)
+    val c = frame.containerRect
+    val tileW = c.width.coerceAtLeast(1f)
+    val maxBottom = maxOf(c.top + 1f, c.bottom)
     val stageRect = resolveAlbumZoomDynamicStageRect(frame, fullViewportHeightPx, stageFraction)
+    val srcW = sourceBoundsInRoot.width.takeIf { it.isFinite() && it > 0.5f } ?: 1f
+    val srcH = sourceBoundsInRoot.height.takeIf { it.isFinite() && it > 0.5f } ?: 1f
+    val srcAspect = (srcH / srcW).coerceIn(0.5f, 1.5f)
+    val tileBottom = (c.top + minOf(c.height.coerceAtLeast(1f), tileW * srcAspect)).coerceIn(c.top + 1f, maxBottom)
 
-    val targetRect = when {
-        phase == JellyZoomPhase.CLOSING && isDragDismissClosing -> {
-            val c = frame.containerRect
-            val srcW = sourceBoundsInRoot.width.takeIf { it.isFinite() && it > 0.5f } ?: 1f
-            val srcH = sourceBoundsInRoot.height.takeIf { it.isFinite() && it > 0.5f } ?: 1f
-            val srcAspect = (srcH / srcW).coerceIn(0.5f, 1.5f)
-            val tileW = c.width.coerceAtLeast(1f)
-            val tileH = minOf(c.height.coerceAtLeast(1f), tileW * srcAspect).coerceAtLeast(1f)
-            val maxBottom = maxOf(c.top + 1f, c.bottom)
-            val tileBottom = (c.top + tileH).coerceAtMost(maxBottom)
-            val targetBottom = when {
-                p > DYNAMIC_MORPH_DRAG_CLOSE_END_OPEN_PROGRESS -> {
-                    val t = smoothWindow(p, DYNAMIC_MORPH_DRAG_CLOSE_END_OPEN_PROGRESS, 1f)
-                    lerpFloat(tileBottom, stageRect.bottom, t)
-                }
-                p >= DYNAMIC_MORPH_DRAG_TAIL_SNAP_START_OPEN_PROGRESS -> tileBottom
-                else -> {
-                    val u = ((DYNAMIC_MORPH_DRAG_TAIL_SNAP_START_OPEN_PROGRESS - p) /
-                        (DYNAMIC_MORPH_DRAG_TAIL_SNAP_START_OPEN_PROGRESS - DYNAMIC_MORPH_DRAG_TAIL_SNAP_END_OPEN_PROGRESS))
-                        .coerceIn(0f, 1f)
-                    lerpFloat(tileBottom, maxBottom, u * u)
-                }
-            }
-            Rect(
-                left = c.left,
-                top = c.top,
-                right = c.left + tileW,
-                bottom = targetBottom.coerceIn(c.top + 1f, maxBottom),
-            )
+    val useCloseCurve = (phase == JellyZoomPhase.CLOSING && !closingFromMidOpen) ||
+        (phase == JellyZoomPhase.OPENING && reversingFromTightClose)
+    val useOpenCurve = (phase == JellyZoomPhase.OPENING && !reversingFromTightClose) ||
+        (phase == JellyZoomPhase.CLOSING && closingFromMidOpen)
+
+    val targetBottom = when {
+        phase == JellyZoomPhase.DRAGGING || phase == JellyZoomPhase.CANCELING -> stageRect.bottom
+        useCloseCurve -> {
+            val shapeT = smoothWindow(p, DYNAMIC_MORPH_CLOSE_END_OPEN_PROGRESS, DYNAMIC_MORPH_CLOSE_START_OPEN_PROGRESS)
+            lerpFloat(tileBottom, stageRect.bottom, shapeT)
         }
-        (phase == JellyZoomPhase.CLOSING && !closingFromMidOpen) ||
-            (phase == JellyZoomPhase.OPENING && reversingFromTightClose) -> {
-            if (p <= DYNAMIC_MORPH_CLOSE_END_OPEN_PROGRESS) return frame.artworkRect
-            lerpRect(frame.artworkRect, stageRect, smoothWindow(p, DYNAMIC_MORPH_CLOSE_END_OPEN_PROGRESS, 1f))
+        useOpenCurve -> {
+            val shapeT = smoothWindow(p, DYNAMIC_MORPH_OPEN_START_OPEN_PROGRESS, DYNAMIC_MORPH_OPEN_END_OPEN_PROGRESS)
+            lerpFloat(tileBottom, stageRect.bottom, shapeT)
         }
-        (phase == JellyZoomPhase.OPENING && !reversingFromTightClose) ||
-            (phase == JellyZoomPhase.CLOSING && closingFromMidOpen) -> {
-            if (p <= DYNAMIC_MORPH_OPEN_START_OPEN_PROGRESS) return frame.artworkRect
-            val t = smoothWindow(p, DYNAMIC_MORPH_OPEN_START_OPEN_PROGRESS, DYNAMIC_MORPH_OPEN_END_OPEN_PROGRESS)
-            lerpRect(frame.artworkRect, stageRect, t)
-        }
-        phase == JellyZoomPhase.DRAGGING || phase == JellyZoomPhase.CANCELING -> stageRect
         else -> return frame.artworkRect
-    }
+    }.coerceIn(c.top + 1f, maxBottom)
+
+    val targetRect = Rect(left = c.left, top = c.top, right = c.left + tileW, bottom = targetBottom)
     return if (blendWeight >= 0.999f) targetRect else lerpRect(frame.artworkRect, targetRect, blendWeight)
 }
 
 /**
- * Single-contour cover corner radius in px synchronized with [resolveAlbumZoomDynamicMorphCoverRect].
+ * Single-contour cover corner radius in px synchronized with [resolveAlbumZoomDynamicMorphCoverRect],
+ * continuously tracking `frame.containerCornerRadiusPx` across dynamic open/close/drag transitions.
  */
 internal fun resolveAlbumZoomDynamicMorphCornerPx(
     frame: JellyZoomFrame,
@@ -291,40 +271,29 @@ internal fun resolveAlbumZoomDynamicMorphCornerPx(
     val baseCornerPx = (if (frame.artworkCornerDp.isFinite()) frame.artworkCornerDp.coerceAtLeast(0f) else 0f) * dp
     val blend = if (dynamicBlend.isFinite()) dynamicBlend.coerceIn(0f, 1f) else 0f
     if (blend <= AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD) return baseCornerPx
-    val p = if (openProgress.isFinite()) openProgress.coerceIn(0f, 1f) else 0f
     val blendWeight = AnimatedArtworkTransitionMath.smoothstep(blend)
     val containerCornerPx = if (frame.containerCornerRadiusPx.isFinite()) {
         frame.containerCornerRadiusPx.coerceAtLeast(0f)
     } else {
         baseCornerPx
     }
-    val morphT = when {
-        phase == JellyZoomPhase.CLOSING && isDragDismissClosing -> 1f
-        (phase == JellyZoomPhase.CLOSING && !closingFromMidOpen) ||
-            (phase == JellyZoomPhase.OPENING && reversingFromTightClose) -> {
-            if (p <= DYNAMIC_MORPH_CLOSE_END_OPEN_PROGRESS) return baseCornerPx
-            smoothWindow(p, DYNAMIC_MORPH_CLOSE_END_OPEN_PROGRESS, 1f)
-        }
-        (phase == JellyZoomPhase.OPENING && !reversingFromTightClose) ||
-            (phase == JellyZoomPhase.CLOSING && closingFromMidOpen) -> {
-            if (p <= DYNAMIC_MORPH_OPEN_START_OPEN_PROGRESS) return baseCornerPx
-            smoothWindow(p, DYNAMIC_MORPH_OPEN_START_OPEN_PROGRESS, DYNAMIC_MORPH_OPEN_END_OPEN_PROGRESS)
-        }
-        phase == JellyZoomPhase.DRAGGING || phase == JellyZoomPhase.CANCELING -> 1f
-        else -> return baseCornerPx
+    return when (phase) {
+        JellyZoomPhase.OPENING,
+        JellyZoomPhase.CLOSING,
+        JellyZoomPhase.DRAGGING,
+        JellyZoomPhase.CANCELING -> lerpFloat(baseCornerPx, containerCornerPx, blendWeight)
+        JellyZoomPhase.SETTLED -> baseCornerPx
     }
-    return lerpFloat(baseCornerPx, containerCornerPx, morphT * blendWeight)
 }
 
 /**
  * Decoupled opaque-base handoff channels for `AlbumZoomTransitionHost`:
  * - Bottom C2 (`sharedCoverAlpha`) stays `1.0f` throughout dynamic `CLOSING` and `OPENING`,
  *   mathematically guaranteeing `combinedCoverOpacity == 1.0f` (zero see-through cutouts).
- * - Top C0 dark melt tail (`meltOverlayAlpha`) clears early on `CLOSING` (`0.96 -> 0.66`) and
- *   enters cleanly on `OPENING` (`0.26 -> 0.62`).
  * - Top C0 frozen dynamic frame (`dynamicFrameAlpha`) dissolves over the peak-velocity window on
- *   `CLOSING` (`0.94 -> 0.64`, drag-dismiss `0.94 -> 0.62`, leaving `p <= 0.64` 100% pure sharp
- *   1:1 static) and enters over `OPENING` (`0.22 -> 0.58`, leaving `p <= 0.22` pure static).
+ *   `CLOSING` (`0.86 -> 0.38`) and enters smoothly on `OPENING` (`0.08 -> 0.54`).
+ * - Top C0 melt overlay (`meltOverlayAlpha`) feathers C2's bottom edge into the backing through
+ *   `CLOSING` (`0.46 -> 0.20`) and enters on `OPENING` (`0.12 -> 0.58`).
  */
 @Immutable
 internal data class AlbumZoomDynamicHandoffAlphas(
@@ -390,7 +359,7 @@ private fun lerpRect(start: Rect, stop: Rect, fraction: Float): Rect = Rect(
     lerpFloat(start.right, stop.right, fraction), lerpFloat(start.bottom, stop.bottom, fraction),
 )
 
-/** Top C0 frozen dynamic frame alpha (`CLOSING`: `0.94 -> 0.64`, drag `0.94 -> 0.62`; `OPENING`: `0.22 -> 0.58`). */
+/** Top C0 frozen dynamic frame alpha (`CLOSING`: `0.86 -> 0.38`; `OPENING`: `0.08 -> 0.54`). */
 internal fun computeAlbumZoomDynamicTallCardAlpha(
     openProgress: Float, dynamicBlend: Float, isOpening: Boolean, isDraggingOrCanceling: Boolean, isClosing: Boolean, isDragDismissClosing: Boolean = false,
 ): Float = evaluateAlbumZoomDynamicHandoff(openProgress, dynamicBlend, isOpening, isDraggingOrCanceling, isClosing, isDragDismissClosing).dynamicFrameAlpha
@@ -400,7 +369,7 @@ internal fun computeAlbumZoomDynamicSharedCoverAlpha(
     openProgress: Float, dynamicBlend: Float, isOpening: Boolean, isDraggingOrCanceling: Boolean, isClosing: Boolean, isDragDismissClosing: Boolean = false,
 ): Float = evaluateAlbumZoomDynamicHandoff(openProgress, dynamicBlend, isOpening, isDraggingOrCanceling, isClosing, isDragDismissClosing).sharedCoverAlpha
 
-/** Top C0 dark melt gradient overlay alpha (`CLOSING`: `0.96 -> 0.66`; `OPENING`: `0.26 -> 0.62`). */
+/** Top C0 melt gradient overlay alpha (`CLOSING`: `0.46 -> 0.20`; `OPENING`: `0.12 -> 0.58`). */
 internal fun computeAlbumZoomDynamicMeltOverlayAlpha(
     openProgress: Float, dynamicBlend: Float, isOpening: Boolean, isDraggingOrCanceling: Boolean, isClosing: Boolean, isDragDismissClosing: Boolean = false,
 ): Float = evaluateAlbumZoomDynamicHandoff(openProgress, dynamicBlend, isOpening, isDraggingOrCanceling, isClosing, isDragDismissClosing).meltOverlayAlpha

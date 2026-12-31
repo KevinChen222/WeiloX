@@ -386,25 +386,17 @@ class AlbumZoomController(
      */
     internal fun resolveCurrentFrame(
         openingScrimAlpha: Float = activeAnchor?.openingScrimAlpha ?: 0f,
+        isDynamicFullBleedOverride: Boolean? = null,
     ): JellyZoomFrame? {
         val anchor = activeAnchor ?: return null
         val geometry = resolveHostFrameGeometry() ?: return null
         val useOpeningOrigin = isOpeningFromFloatingPreview
-        val liveAnchorBounds = if (useOpeningOrigin) {
-            anchor.openingBoundsInRoot ?: resolvedAnchorBoundsInRoot(anchor)
-        } else {
-            resolvedAnchorBoundsInRoot(anchor)
-        }
+        val liveAnchorBounds = if (useOpeningOrigin) anchor.openingBoundsInRoot ?: resolvedAnchorBoundsInRoot(anchor) else resolvedAnchorBoundsInRoot(anchor)
         if (liveAnchorBounds.isEmpty) return null
         val measuredHeroRect = heroArtworkBoundsInRoot?.takeIf { !it.isEmpty } ?: geometry.fallbackHeroRect
         val effectiveSourceCornerDp = if (useOpeningOrigin) anchor.openingCornerRadiusDp ?: anchor.cornerRadiusDp else anchor.cornerRadiusDp
-        val effectiveOpeningScrim = if (useOpeningOrigin) {
-            anchor.openingScrimAlpha ?: openingScrimAlpha
-        } else {
-            0f
-        }
-        val isDynamicFullBleed = activeDynamicArtworkProgress > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD &&
-            activeDynamicFrameBitmap != null
+        val effectiveOpeningScrim = if (useOpeningOrigin) anchor.openingScrimAlpha ?: openingScrimAlpha else 0f
+        val isDynamicFullBleed = isDynamicFullBleedOverride ?: (activeDynamicArtworkProgress > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD && activeDynamicFrameBitmap != null)
         val resolved = resolveAlbumZoomFrameFor(
             geometry = geometry, hostOriginInRoot = hostOriginInRoot, p = progress, offset = offsetPx,
             phase = phase, latched = settledHandoffLatched, handoff = isHandingOffToNavPush,
@@ -1198,7 +1190,8 @@ class AlbumZoomController(
         ) {
             anchor.openingBoundsInRoot?.takeIf { !it.isEmpty }?.let { anchor to it }
         } else null
-        if (!wasOpening) captureLiveDynamicFrameBeforeTransition(isDragging = false)
+        val deferOneFrameForDynamicClose = !wasOpening && activeDynamicArtworkProgress > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD
+        if (deferOneFrameForDynamicClose) captureLiveDynamicFrameBeforeTransition(isDragging = false)
 
         val myEpoch = transitionEpoch + 1L
         transitionEpoch = myEpoch
@@ -1252,6 +1245,7 @@ class AlbumZoomController(
             if (myEpoch != transitionEpoch) return@launch
             activeAnimationEpoch = myEpoch
             if (!anchorVisibleInSafeViewport) beginOffscreenDissolve()
+            if (deferOneFrameForDynamicClose) { awaitNextFrame(); if (myEpoch != transitionEpoch) return@launch }
             runClosingSpringsWithEarlySettle(myEpoch = myEpoch, initialVelocity = Offset.Zero)
         }
     }

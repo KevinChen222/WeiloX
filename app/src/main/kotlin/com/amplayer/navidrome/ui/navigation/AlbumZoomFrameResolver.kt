@@ -154,6 +154,7 @@ internal fun resolveAlbumZoomFrameFor(
             isHandingOffToNavPush = handoff,
             isOpeningFromFloatingPreview = useOpeningOrigin,
             openingScrimAlpha = openingScrimAlpha,
+            isDynamicFullBleed = isDynamicFullBleed,
         )
     }
 }

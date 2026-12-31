@@ -565,4 +565,127 @@ class AnimatedArtworkSingleFeatherStageTest {
         assertTrue(resolveEffectiveLiveTextureVisible(requestedLiveVisible = false, hasValidFrozenBitmap = false))
         assertFalse(resolveEffectiveLiveTextureVisible(requestedLiveVisible = false, hasValidFrozenBitmap = true))
     }
+
+    @Test
+    fun `WP-3a 5-tap rotated-cross AGSL kernel conserves energy with u-0_88 early-out and 6-20px max radius`() {
+        // Max radius clamps (8f * density) into [6f, 20f] and sanitizes non-finite/non-positive density.
+        assertEquals(6f, computeCombinedAgslMaxBlurRadiusPx(0.5f), 1e-4f)
+        assertEquals(8f, computeCombinedAgslMaxBlurRadiusPx(1.0f), 1e-4f)
+        assertEquals(16f, computeCombinedAgslMaxBlurRadiusPx(2.0f), 1e-4f)
+        assertEquals(20f, computeCombinedAgslMaxBlurRadiusPx(3.0f), 1e-4f)
+        assertEquals(20f, computeCombinedAgslMaxBlurRadiusPx(4.0f), 1e-4f)
+        assertEquals(8f, computeCombinedAgslMaxBlurRadiusPx(0f), 1e-4f)
+        assertEquals(8f, computeCombinedAgslMaxBlurRadiusPx(Float.NaN), 1e-4f)
+
+        // Shader uses 5-tap rotated cross (0.36 center + 4 * 0.16 diagonals = 1.00) and early-outs at u >= 0.88.
+        val agsl = PROGRESSIVE_BOTTOM_BLUR_AND_FEATHER_AGSL
+        assertTrue("Shader must short-circuit blur taps at u >= 0.88", agsl.contains("u >= 0.88"))
+        assertTrue("Shader must use 0.7071 rotated cross offset", agsl.contains("float d = r * 0.7071;"))
+        assertTrue("Shader center tap weight must be 0.36", agsl.contains("content.eval(coord) * 0.36"))
+        val diagWeightCount = Regex("""\* 0\.16;""").findAll(agsl).count()
+        assertEquals("Shader must have exactly 4 diagonal taps weighted 0.16", 4, diagWeightCount)
+        assertEquals(1.0f, 0.36f + 4 * 0.16f, 1e-6f)
+        assertFalse("Legacy 9-tap center weight 0.20 must be removed", agsl.contains("* 0.20;"))
+        assertFalse("Legacy 9-tap axial weight 0.12 must be removed", agsl.contains("* 0.12;"))
+        assertFalse("Legacy 9-tap diagonal weight 0.08 must be removed", agsl.contains("* 0.08;"))
+        // Feather alpha at u=0.88 stays continuous with the 8-stop curve (< 0.08, already >94% covered by melt).
+        assertEquals(0.0714f, evalCombinedAgslFeatherAlpha(AGSL_BLUR_SKIP_FEATHER_U), 1e-4f)
+    }
+
+    @Test
+    fun `BUG-B explicit update lambda refreshes frozenOverlayView across firstFramePoster to null to pausedCurrentFrame`() {
+        // Lock the root cause of BUG-B: Kotlin local function references ignore captured locals in equals(),
+        // whereas explicit inline update lambdas (capturing the current bitmap) never falsely compare equal.
+        fun makeLocalRef(capturedBitmap: String?): (MutableList<String?>) -> Unit {
+            fun bindView(sink: MutableList<String?>) {
+                sink.add(capturedBitmap)
+            }
+            return ::bindView
+        }
+        fun makeExplicitUpdater(capturedBitmap: String?): (MutableList<String?>) -> Unit = { sink ->
+            sink.add(capturedBitmap)
+        }
+        assertEquals(
+            "Local ::bindView references falsely compare equal even with different captured bitmaps",
+            makeLocalRef("firstFramePoster"),
+            makeLocalRef("pausedCurrentFrame"),
+        )
+        val u1 = makeExplicitUpdater("firstFramePoster")
+        val u2 = makeExplicitUpdater(null)
+        val u3 = makeExplicitUpdater("pausedCurrentFrame")
+        assertFalse(u1 == u2)
+        assertFalse(u1 == u3)
+        assertFalse(u2 == u3)
+
+        // Simulate Compose AndroidView.update execution across full lifecycle:
+        // firstFramePoster (OPENING/initial) -> null (SETTLED live) -> pausedCurrentFrame (DRAG/CANCEL rebound).
+        val recordedBitmaps = mutableListOf<String?>()
+        var lastUpdater: ((MutableList<String?>) -> Unit)? = null
+        fun composeUpdateIfChanged(next: (MutableList<String?>) -> Unit) {
+            if (lastUpdater != next) {
+                lastUpdater = next
+                next(recordedBitmaps)
+            }
+        }
+        composeUpdateIfChanged(u1)
+        composeUpdateIfChanged(u2)
+        composeUpdateIfChanged(u3)
+        assertEquals(listOf("firstFramePoster", null, "pausedCurrentFrame"), recordedBitmaps)
+
+        // Stage binding snapshot mirrors factory + update across the exact BUG-B transition sequence.
+        val isValid: (String) -> Boolean = { it.isNotEmpty() }
+        val step1Poster = resolveFeatheredArtworkStageUpdate(
+            frozenBitmap = "firstFramePoster", isFrozenBitmapValid = isValid,
+            requestedLiveVisible = false, requestedFrozenOverlayAlpha = 1f, renderEffectEnabled = true,
+        )
+        assertEquals("firstFramePoster", step1Poster.frozenBitmap)
+        assertFalse(step1Poster.liveTextureVisible)
+        assertEquals(1f, step1Poster.frozenOverlayAlpha, 1e-6f)
+
+        val step2LiveSettled = resolveFeatheredArtworkStageUpdate(
+            frozenBitmap = null, isFrozenBitmapValid = isValid,
+            requestedLiveVisible = true, requestedFrozenOverlayAlpha = 0f, renderEffectEnabled = true,
+        )
+        assertNull(step2LiveSettled.frozenBitmap)
+        assertTrue(step2LiveSettled.liveTextureVisible)
+        assertEquals(0f, step2LiveSettled.frozenOverlayAlpha, 1e-6f)
+
+        val step3PausedDrag = resolveFeatheredArtworkStageUpdate(
+            frozenBitmap = "pausedCurrentFrame", isFrozenBitmapValid = isValid,
+            requestedLiveVisible = false, requestedFrozenOverlayAlpha = 1f, renderEffectEnabled = true,
+        )
+        assertEquals("pausedCurrentFrame", step3PausedDrag.frozenBitmap)
+        assertFalse(step3PausedDrag.liveTextureVisible)
+        assertEquals(1f, step3PausedDrag.frozenOverlayAlpha, 1e-6f)
+
+        val step4ReboundDissolve = resolveFeatheredArtworkStageUpdate(
+            frozenBitmap = "pausedCurrentFrame", isFrozenBitmapValid = isValid,
+            requestedLiveVisible = true, requestedFrozenOverlayAlpha = 0.5f, renderEffectEnabled = true,
+        )
+        assertEquals("pausedCurrentFrame", step4ReboundDissolve.frozenBitmap)
+        assertTrue(step4ReboundDissolve.liveTextureVisible)
+        assertEquals(0.5f, step4ReboundDissolve.frozenOverlayAlpha, 1e-6f)
+
+        val step5ClosingDetached = resolveFeatheredArtworkStageUpdate(
+            frozenBitmap = "pausedCurrentFrame", isFrozenBitmapValid = isValid,
+            requestedLiveVisible = false, requestedFrozenOverlayAlpha = 1f, renderEffectEnabled = false,
+        )
+        assertFalse(step5ClosingDetached.renderEffectEnabled)
+        assertTrue(step5ClosingDetached.stageDrawSuppressed)
+    }
+
+    @Test
+    fun `WP-3a Layer B detaches AGSL RenderEffect and skips draw only when CLOSING is owned by Layer C or off-screen`() {
+        // Non-closing phases (OPENING / SETTLED / DRAGGING / CANCELING) never detach RenderEffect.
+        assertFalse(shouldDisableAlbumDetailStageRenderEffect(isClosing = false, isBackingSuppressed = false, hasClosingControllerFrame = false, stageClearedOffScreen = false))
+        assertFalse(shouldDisableAlbumDetailStageRenderEffect(isClosing = false, isBackingSuppressed = true, hasClosingControllerFrame = true, stageClearedOffScreen = true))
+
+        // CLOSING with Layer C owning frozen frame or off-screen stage detaches RenderEffect + skips draw.
+        assertTrue(shouldDisableAlbumDetailStageRenderEffect(isClosing = true, isBackingSuppressed = true, hasClosingControllerFrame = false, stageClearedOffScreen = false))
+        assertTrue(shouldDisableAlbumDetailStageRenderEffect(isClosing = true, isBackingSuppressed = false, hasClosingControllerFrame = true, stageClearedOffScreen = false))
+        assertTrue(shouldDisableAlbumDetailStageRenderEffect(isClosing = true, isBackingSuppressed = false, hasClosingControllerFrame = false, stageClearedOffScreen = true))
+
+        // CLOSING where Layer B itself must remain visible (no Layer C frame, not suppressed, on-screen) preserves RenderEffect.
+        assertFalse(shouldDisableAlbumDetailStageRenderEffect(isClosing = true, isBackingSuppressed = false, hasClosingControllerFrame = false, stageClearedOffScreen = false))
+    }
 }

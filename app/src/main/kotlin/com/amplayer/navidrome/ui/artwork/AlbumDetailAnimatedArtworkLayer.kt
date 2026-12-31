@@ -55,6 +55,7 @@ import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkOwner
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkVideoPoolPolicy
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomSuppressDynamicStageBacking
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -62,6 +63,10 @@ import ui.feice.mochi.anim.mochiReduceMotion
 
 private data class AlbumDetailWarmContext(val album: Album, val songs: List<Song>)
 private val albumWarmContexts = ConcurrentHashMap<String, Pair<Any, AlbumDetailWarmContext>>()
+
+internal fun shouldDisableAlbumDetailStageRenderEffect(
+    isClosing: Boolean, isBackingSuppressed: Boolean, hasClosingControllerFrame: Boolean, stageClearedOffScreen: Boolean,
+): Boolean = isClosing && (isBackingSuppressed || hasClosingControllerFrame || stageClearedOffScreen)
 
 @Immutable
 private data class ColdBloomTallCardShape(val bottomPx: Float, val bottomCornerRadiusPx: Float) : Shape {
@@ -178,26 +183,26 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
     DisposableEffect(runtime, liveHandoffToken) { onDispose { runtime.liveHandoff.unregister(liveHandoffToken) } }
     DisposableEffect(zoomController) {
         onDispose {
-            if (zoomController != null && zoomController.activeDynamicLiveFrameCapture === captureRegistrationToken[0]) {
-                zoomController.activeDynamicLiveFrameCapture = null
-            }
+            if (zoomController != null && zoomController.activeDynamicLiveFrameCapture === captureRegistrationToken[0]) zoomController.activeDynamicLiveFrameCapture = null
             captureRegistrationToken[0] = null
         }
     }
 
-    fun captureLiveTextureNow(maxDim: Int = DEFAULT_FROZEN_FRAME_MAX_DIM_PX): ImageBitmap? =
-        stageHandle.captureLiveFrameBitmap(maxDim)
+    fun captureLiveTextureNow(maxDim: Int = DEFAULT_FROZEN_FRAME_MAX_DIM_PX): ImageBitmap? = stageHandle.captureLiveFrameBitmap(maxDim)
 
     val zoomPhase = zoomController?.phase
     val isOpening = zoomPhase == JellyZoomPhase.OPENING
     val isDragging = zoomPhase == JellyZoomPhase.DRAGGING || zoomPhase == JellyZoomPhase.CANCELING
     val isClosing = zoomPhase == JellyZoomPhase.CLOSING
     val isInFlightOrDragging = isOpening || isDragging || isClosing
+    val suppressDynamicStageBackingProvider = LocalAlbumZoomSuppressDynamicStageBacking.current
     val shouldMountLiveTexture = shouldMountAlbumDetailLiveTextureStage(hasMountedLiveTexture, isOpening, isDragging, isClosing)
     val latestScrollOffsetPxProvider by rememberUpdatedState(scrollOffsetPxProvider)
-    val stageClearedOffScreen by remember(heroStageHeightPx) {
-        derivedStateOf { isAlbumDetailStageClearedOffScreen(latestScrollOffsetPxProvider(), heroStageHeightPx) }
-    }
+    val stageClearedOffScreen by remember(heroStageHeightPx) { derivedStateOf { isAlbumDetailStageClearedOffScreen(latestScrollOffsetPxProvider(), heroStageHeightPx) } }
+    fun isStageRenderDisabledForClose(clearedOffScreen: Boolean): Boolean = shouldDisableAlbumDetailStageRenderEffect(
+        isClosing, isClosing && suppressDynamicStageBackingProvider?.invoke() == true, zoomController?.activeDynamicFrameBitmap != null, clearedOffScreen,
+    )
+    val disableStageRenderForClose = isStageRenderDisabledForClose(stageClearedOffScreen)
     val albumKey = requestKey?.removeSuffix(":${AnimatedArtworkOwner.ALBUM.wireKey}")
     val liveDecoderPositionMs = runtime.videoPool.currentPositionMsSync(AnimatedArtworkOwner.ALBUM)
     val isActiveVisualPhase = pageState.transition.phase == AnimatedArtworkTransitionPhase.HANDOFF ||
@@ -405,27 +410,24 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
             scaleX = 1f; scaleY = 1f
         }
         val frozenFrameToRender = activeFrozenFrame?.takeIf { shouldRenderDynamicLayer && (shouldShowFrozenFrame || isFrozenDissolveVisible) }
+        val clearedOffScreenNow: () -> Boolean = { isAlbumDetailStageClearedOffScreen(scrollOffsetPxProvider(), heroStageHeightPx) }
         if (shouldMountLiveTexture) {
             AnimatedArtworkTextureLayer(
                 runtime = runtime, owner = AnimatedArtworkOwner.ALBUM, videoAspectRatio = pageState.videoAspectRatio,
                 featherBottomFraction = AnimatedArtworkEdgeSampler.ALBUM_DETAIL_FEATHER_BOTTOM_FRACTION, edgeMargins = pageState.edgeMargins,
-                alphaProvider = { if (isAlbumDetailStageClearedOffScreen(scrollOffsetPxProvider(), heroStageHeightPx)) 0f else pageState.snapshot.dynamicArtworkAlpha },
+                alphaProvider = { if (clearedOffScreenNow()) 0f else pageState.snapshot.dynamicArtworkAlpha },
                 frozenBitmap = frozenFrameToRender, liveVisibleProvider = { !shouldShowFrozenFrame },
                 frozenOverlayAlphaProvider = {
-                    AnimatedArtworkPlaybackGate.computeFrozenToLiveOverlayAlpha(
-                        shouldShowFrozenFrame, frozenDissolveAnim.value, 1f,
-                        isHidden = isAlbumDetailStageClearedOffScreen(scrollOffsetPxProvider(), heroStageHeightPx),
-                    )
+                    AnimatedArtworkPlaybackGate.computeFrozenToLiveOverlayAlpha(shouldShowFrozenFrame, frozenDissolveAnim.value, 1f, isHidden = clearedOffScreenNow())
                 },
-                stageHandle = stageHandle, mediaKey = requestKey,
-                modifier = stageTransformModifier,
+                stageHandle = stageHandle, mediaKey = requestKey, renderEffectEnabled = !disableStageRenderForClose,
+                suppressDrawProvider = { isStageRenderDisabledForClose(clearedOffScreenNow()) }, modifier = stageTransformModifier,
             )
-        } else if (frozenFrameToRender != null) {
+        } else if (frozenFrameToRender != null && !disableStageRenderForClose) {
             AnimatedArtworkFeatheredFrozenFrame(
                 bitmap = frozenFrameToRender, featherBottomFraction = AnimatedArtworkEdgeSampler.ALBUM_DETAIL_FEATHER_BOTTOM_FRACTION,
-                alphaProvider = { if (isAlbumDetailStageClearedOffScreen(scrollOffsetPxProvider(), heroStageHeightPx)) 0f else pageState.snapshot.dynamicArtworkAlpha },
-                edgeMargins = pageState.edgeMargins, videoAspectRatio = pageState.videoAspectRatio,
-                modifier = stageTransformModifier,
+                alphaProvider = { if (clearedOffScreenNow()) 0f else pageState.snapshot.dynamicArtworkAlpha },
+                edgeMargins = pageState.edgeMargins, videoAspectRatio = pageState.videoAspectRatio, modifier = stageTransformModifier,
             )
         }
         if (meltSpec != null && shouldRenderDynamicLayer) {
@@ -458,30 +460,24 @@ internal fun AlbumZoomDynamicTallCardBackdrop(
     val meltStops = remember(backingColor, stageFraction) { AnimatedArtworkEdgeSampler.buildAlbumStops(backingColor, stageFraction = stageFraction) }
     val stageHeight = fullHeight * stageFraction
     Box(modifier = modifier.fillMaxSize().clipToBounds()) {
-        Box(
-            modifier = Modifier.fillMaxSize().graphicsLayer {
-                val frame = frameProvider()
-                if (!frame.clipContainer) { translationX = 0f; translationY = 0f; scaleX = 1f; scaleY = 1f }
-                else {
-                    val effectiveScale = frame.contentScale * frame.contentZoom
-                    transformOrigin = TransformOrigin(0.5f, 0f)
-                    translationX = frame.containerRect.center.x - size.width * 0.5f; translationY = frame.containerRect.top
-                    scaleX = effectiveScale; scaleY = effectiveScale
-                }
-            },
-        ) {
+        Box(modifier = Modifier.fillMaxSize().graphicsLayer {
+            val frame = frameProvider()
+            if (!frame.clipContainer) { translationX = 0f; translationY = 0f; scaleX = 1f; scaleY = 1f }
+            else {
+                val effectiveScale = frame.contentScale * frame.contentZoom
+                transformOrigin = TransformOrigin(0.5f, 0f)
+                translationX = frame.containerRect.center.x - size.width * 0.5f; translationY = frame.containerRect.top
+                scaleX = effectiveScale; scaleY = effectiveScale
+            }
+        }) {
             if (includeBacking) {
-                Box(
-                    Modifier.fillMaxSize().drawBehind {
-                        val a = frameAlphaProvider().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
-                        if (a <= 0.001f) return@drawBehind
-                        val stageBottomPx = stageHeight.roundToPx().toFloat().coerceIn(0f, size.height)
-                        val remH = size.height - stageBottomPx
-                        if (remH > 0.5f) {
-                            drawRect(color = backingColor, topLeft = Offset(0f, stageBottomPx), size = Size(size.width, remH), alpha = a)
-                        }
-                    },
-                )
+                Box(Modifier.fillMaxSize().drawBehind {
+                    val a = frameAlphaProvider().let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
+                    if (a <= 0.001f) return@drawBehind
+                    val stageBottomPx = stageHeight.roundToPx().toFloat().coerceIn(0f, size.height)
+                    val remH = size.height - stageBottomPx
+                    if (remH > 0.5f) drawRect(color = backingColor, topLeft = Offset(0f, stageBottomPx), size = Size(size.width, remH), alpha = a)
+                })
             }
             AnimatedArtworkFeatheredFrozenFrame(
                 bitmap = frameBitmap, featherBottomFraction = AnimatedArtworkEdgeSampler.ALBUM_DETAIL_FEATHER_BOTTOM_FRACTION,

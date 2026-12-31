@@ -2321,7 +2321,7 @@ class AlbumZoomControllerTransitionTest {
             clock.advanceFrames(120)
             assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
 
-            // Drag-dismiss CLOSING holds opaque 1:1 C2 base while dissolving tall dynamic frame across raw progress [0.94, 0.64], then clears all dynamic state
+            // Drag-dismiss CLOSING holds opaque 1:1 C2 base while dissolving tall dynamic frame across raw progress [0.86, 0.38], then clears all dynamic state
             assertTrue(zoom.beginCoverDrag())
             zoom.updateCoverDrag(Offset(0f, 320f), 1080f, 2400f)
             zoom.endCoverDrag(
@@ -2336,7 +2336,7 @@ class AlbumZoomControllerTransitionTest {
 
             var sawFastCloseDissolve = false
             var sawPureStaticLanding = false
-            repeat(80) {
+            repeat(100) {
                 clock.advanceFrame()
                 if (!zoom.isActive) return@repeat
                 val rawP = zoom.progress
@@ -2345,16 +2345,16 @@ class AlbumZoomControllerTransitionTest {
                 val combined = tallA + sqA * (1f - tallA)
                 assertEquals("Opaque C2 base guarantees alphaTotal == 1.0f during CLOSING at rawP=$rawP", 1f, combined, 1e-4f)
                 assertEquals("C2 must stay 1.0f opaque during CLOSING at rawP=$rawP", 1f, sqA, 1e-4f)
-                if (rawP in 0.65f..0.93f && tallA in 0.01f..0.99f) {
+                if (rawP in 0.39f..0.85f && tallA in 0.01f..0.99f) {
                     sawFastCloseDissolve = true
                 }
-                if (rawP <= 0.64f) {
-                    assertEquals("Pure 1:1 static landing below 0.64 at rawP=$rawP", 0f, tallA, 1e-4f)
+                if (rawP <= 0.38f) {
+                    assertEquals("Pure 1:1 static landing below 0.38 at rawP=$rawP", 0f, tallA, 1e-4f)
                     sawPureStaticLanding = true
                 }
             }
-            assertTrue("Expected smooth tall-card dissolve window across (0.64, 0.94)", sawFastCloseDissolve)
-            assertTrue("Expected pure 1:1 static landing below 0.64", sawPureStaticLanding)
+            assertTrue("Expected smooth tall-card dissolve window across (0.38, 0.86)", sawFastCloseDissolve)
+            assertTrue("Expected pure 1:1 static landing below 0.38", sawPureStaticLanding)
 
             clock.advanceFrames(140)
             assertFalse(zoom.isActive)
@@ -2390,9 +2390,10 @@ class AlbumZoomControllerTransitionTest {
             }
             zoom.dismissImmediately()
 
-            // 2. Cached OPENING (Frame-0 dynamicBlend == 1f): pure static through 0.22, single-contour morph & C0 enter over [0.22, 0.62]
+            // 2. Cached OPENING (Frame-0 dynamicBlend == 1f): flush 3-edge morph over [0.06, 0.58] & C0 enter over [0.08, 0.54]
             zoom.open(testAlbum("alb-warm"), anchor)
             zoom.activeDynamicArtworkProgress = 1f
+            zoom.activeDynamicFrameBitmap = fakeDynamicFrameBitmap()
             zoom.activeDynamicBackdropColor = Color(0xFF1A222E)
             zoom.activeDynamicEdgeMargins = VideoEdgeMargins(trimTopFraction = 0.038f, trimBottomFraction = 0f)
             assertEquals(JellyZoomPhase.OPENING, zoom.phase)
@@ -2413,32 +2414,28 @@ class AlbumZoomControllerTransitionTest {
                 val frame = zoom.resolveCurrentFrame()!!
                 val morphRect = resolveAlbumZoomDynamicMorphCoverRect(frame, p, 1f, zoom.phase, 2400f, sourceBoundsInRoot = anchor.boundsInRoot)
                 val morphCorner = resolveAlbumZoomDynamicMorphCornerPx(frame, p, 3f, 1f, zoom.phase)
+                assertEquals("Dynamic OPENING stage flush with containerRect.left", frame.containerRect.left, morphRect.left, 1e-3f)
+                assertEquals("Dynamic OPENING stage flush with containerRect.top", frame.containerRect.top, morphRect.top, 1e-3f)
+                assertEquals("Dynamic OPENING stage spans full containerRect width", frame.containerRect.width, morphRect.width, 1e-3f)
+                assertEquals("Dynamic OPENING corner tracks containerCorner continuously", frame.containerCornerRadiusPx, morphCorner, 1e-3f)
                 if (p <= DYNAMIC_OPEN_FRAME_IN_START_OPEN_PROGRESS) {
                     assertEquals(0f, tallA, 1e-4f)
-                    assertEquals("Pure static morph rect through p=0.22", frame.artworkRect, morphRect)
-                    assertEquals(frame.artworkCornerDp * 3f, morphCorner, 1e-3f)
                 }
-                if (p in 0.23f..0.57f && tallA in 0.01f..0.99f) {
+                if (p in 0.09f..0.53f && tallA in 0.01f..0.99f) {
                     sawOpenFadeIn = true
                 }
                 if (p >= DYNAMIC_OPEN_FRAME_IN_END_OPEN_PROGRESS) {
                     assertEquals(1f, tallA, 1e-4f)
                     sawFullTallCardInOpening = true
                 }
-                if (p >= DYNAMIC_MORPH_OPEN_END_OPEN_PROGRESS) {
-                    assertEquals("Dynamic OPENING stage flush with containerRect.left", frame.containerRect.left, morphRect.left, 1e-3f)
-                    assertEquals("Dynamic OPENING stage flush with containerRect.top", frame.containerRect.top, morphRect.top, 1e-3f)
-                    assertEquals("Dynamic OPENING stage spans full containerRect width", frame.containerRect.width, morphRect.width, 1e-3f)
-                    assertEquals(frame.containerCornerRadiusPx, morphCorner, 1e-3f)
-                }
             }
-            assertTrue("Expected cached OPENING tall-frame fade-in window across (0.22, 0.58)", sawOpenFadeIn)
+            assertTrue("Expected cached OPENING tall-frame fade-in window across (0.08, 0.54)", sawOpenFadeIn)
             assertTrue("Expected cached OPENING to reach full tall card before settle", sawFullTallCardInOpening)
 
             clock.advanceFrames(100)
             assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
 
-            // 3. Back Exit (dismissWithSpring) hands off across [0.94, 0.64] and reuses pure static flight for p <= 0.64
+            // 3. Back Exit (dismissWithSpring) hands off across [0.86, 0.38] and stays flush with full-bleed containerRect
             zoom.setHeroArtworkComposed(true)
             zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
             zoom.dismissWithSpring()
@@ -2448,7 +2445,7 @@ class AlbumZoomControllerTransitionTest {
 
             var sawBackCloseDissolve = false
             var sawBackClosePureStatic = false
-            repeat(90) {
+            repeat(110) {
                 clock.advanceFrame()
                 if (!zoom.isActive) return@repeat
                 val p = zoom.progress
@@ -2456,22 +2453,21 @@ class AlbumZoomControllerTransitionTest {
                 val tallA = zoom.dynamicTallCardAlpha()
                 val combined = tallA + sqA * (1f - tallA)
                 assertEquals("Opaque C2 base guarantees alphaTotal == 1.0f on Back Exit at p=$p", 1f, combined, 1e-4f)
-                if (p in 0.65f..0.93f && tallA in 0.01f..0.99f) {
+                if (p in 0.39f..0.85f && tallA in 0.01f..0.99f) {
                     sawBackCloseDissolve = true
                 }
-                if (p <= 0.64f) {
+                if (p <= 0.38f) {
                     assertEquals(0f, tallA, 1e-4f)
                     val frame = zoom.resolveCurrentFrame()!!
-                    assertEquals(
-                        "p <= 0.64 must hand off identically to static frame.artworkRect",
-                        frame.artworkRect,
-                        resolveAlbumZoomDynamicMorphCoverRect(frame, p, 1f, zoom.phase, 2400f, sourceBoundsInRoot = anchor.boundsInRoot),
-                    )
+                    val morph = resolveAlbumZoomDynamicMorphCoverRect(frame, p, 1f, zoom.phase, 2400f, sourceBoundsInRoot = anchor.boundsInRoot)
+                    assertEquals("Dynamic Back Exit morph stays flush with containerRect.left", frame.containerRect.left, morph.left, 1e-3f)
+                    assertEquals("Dynamic Back Exit morph stays flush with containerRect.top", frame.containerRect.top, morph.top, 1e-3f)
+                    assertEquals("Dynamic Back Exit morph stays flush with containerRect.right", frame.containerRect.right, morph.right, 1e-3f)
                     sawBackClosePureStatic = true
                 }
             }
-            assertTrue("Expected Back Exit tall-card dissolve window across (0.64, 0.94)", sawBackCloseDissolve)
-            assertTrue("Expected Back Exit pure 1:1 static flight below 0.64", sawBackClosePureStatic)
+            assertTrue("Expected Back Exit tall-card dissolve window across (0.38, 0.86)", sawBackCloseDissolve)
+            assertTrue("Expected Back Exit pure 1:1 C2 below 0.38", sawBackClosePureStatic)
             clock.advanceFrames(120)
             assertFalse(zoom.isActive)
             assertEquals(0f, zoom.activeDynamicArtworkProgress, 1e-4f)
@@ -2501,17 +2497,17 @@ class AlbumZoomControllerTransitionTest {
     }
 
     @Test
-    fun `UI-02 dynamic CLOSING handoff keeps C2 opaque (alphaTotal == 1), clears melt (0_96 to 0_66), fades C0 across 0_94 to 0_64, preserves static C1 cadence, and aligns closing viewportClipRect top`() {
-        // C0 frozen dynamic frame fades smoothly across 0.94 -> 0.64 (pure 1:1 static below 0.64)
-        assertEquals(1f, computeAlbumZoomDynamicTallCardAlpha(0.94f, 1f, false, false, true), 1e-4f)
-        assertEquals(0.5f, computeAlbumZoomDynamicTallCardAlpha(0.79f, 1f, false, false, true), 1e-4f)
-        assertEquals(0f, computeAlbumZoomDynamicTallCardAlpha(0.64f, 1f, false, false, true), 1e-4f)
+    fun `UI-02 dynamic CLOSING handoff keeps C2 opaque (alphaTotal == 1), fades C0 across 0_86 to 0_38, clears melt (0_46 to 0_20), preserves static C1 cadence, and aligns closing viewportClipRect top`() {
+        // C0 frozen dynamic frame fades smoothly across 0.86 -> 0.38 (pure 1:1 C2 below 0.38)
+        assertEquals(1f, computeAlbumZoomDynamicTallCardAlpha(0.86f, 1f, false, false, true), 1e-4f)
+        assertEquals(0.5f, computeAlbumZoomDynamicTallCardAlpha(0.62f, 1f, false, false, true), 1e-4f)
+        assertEquals(0f, computeAlbumZoomDynamicTallCardAlpha(0.38f, 1f, false, false, true), 1e-4f)
         assertEquals(0f, computeAlbumZoomDynamicTallCardAlpha(0.10f, 1f, false, false, true), 1e-4f)
 
-        // C0 dark melt tail clears early across 0.96 -> 0.66
-        assertEquals(1f, computeAlbumZoomDynamicMeltOverlayAlpha(0.96f, 1f, false, false, true), 1e-4f)
-        assertEquals(0.5f, computeAlbumZoomDynamicMeltOverlayAlpha(0.81f, 1f, false, false, true), 1e-4f)
-        assertEquals(0f, computeAlbumZoomDynamicMeltOverlayAlpha(0.66f, 1f, false, false, true), 1e-4f)
+        // C0 melt tail clears across 0.46 -> 0.20
+        assertEquals(1f, computeAlbumZoomDynamicMeltOverlayAlpha(0.46f, 1f, false, false, true), 1e-4f)
+        assertEquals(0.5f, computeAlbumZoomDynamicMeltOverlayAlpha(0.33f, 1f, false, false, true), 1e-4f)
+        assertEquals(0f, computeAlbumZoomDynamicMeltOverlayAlpha(0.20f, 1f, false, false, true), 1e-4f)
 
         // Bottom C2 1:1 static cover stays 1.0f opaque throughout CLOSING -> zero see-through cutout anywhere
         for (i in 0..100) {
@@ -2519,8 +2515,8 @@ class AlbumZoomControllerTransitionTest {
             val alphas = evaluateAlbumZoomDynamicHandoff(p, 1f, false, false, true)
             assertEquals("C2 must stay 1.0f opaque at p=$p", 1f, alphas.sharedCoverAlpha, 1e-5f)
             assertEquals("Combined SrcOver opacity must stay 1.0f at p=$p", 1f, alphas.combinedCoverOpacity, 1e-5f)
-            if (p <= 0.66f) assertEquals("Melt overlay must be 0 at p=$p", 0f, alphas.meltOverlayAlpha, 1e-4f)
-            if (p <= 0.64f) assertEquals("Dynamic frame must be 0 at p=$p", 0f, alphas.dynamicFrameAlpha, 1e-4f)
+            if (p <= 0.20f) assertEquals("Melt overlay must be 0 at p=$p", 0f, alphas.meltOverlayAlpha, 1e-4f)
+            if (p <= 0.38f) assertEquals("Dynamic frame must be 0 at p=$p", 0f, alphas.dynamicFrameAlpha, 1e-4f)
         }
 
         // C1 directly reuses static album detailContentAlpha cadence (no early 0.96 -> 0.78 truncation)
@@ -2627,7 +2623,7 @@ class AlbumZoomControllerTransitionTest {
     }
 
     @Test
-    fun `BUG-02 dynamic back-close via AlbumZoomController reuses static tight shell with zero dark chin and hands off cleanly to frame artworkRect`() {
+    fun `BUG-A dynamic back-close via AlbumZoomController uses monotonic full-bleed shell with zero left-card right jump and clean backing tail`() {
         val clock = ManualFrameClock()
         val (zoom, scope) = createController(clock)
         zoom.densityPxPerDp = 2.625f
@@ -2642,38 +2638,43 @@ class AlbumZoomControllerTransitionTest {
             zoom.activeDynamicFrameBitmap = fakeDynamicFrameBitmap()
             zoom.dismissWithSpring()
 
-            var checkedStaticReuse = false
-            var checkedTightLandingSkirt = false
-            repeat(120) {
+            var checkedSolidMidFlightBacking = false
+            var checkedZeroChinTail = false
+            var prevLeft = -Float.MAX_VALUE
+            repeat(130) {
                 clock.advanceFrame()
                 if (!zoom.isActive) return@repeat
                 val p = zoom.progress
                 val frame = zoom.resolveCurrentFrame()!!
-                if (p <= 0.64f) {
-                    val morph = resolveAlbumZoomDynamicMorphCoverRect(
-                        frame = frame, openProgress = p, dynamicBlend = 1f, phase = zoom.phase,
-                        fullViewportHeightPx = 2400f, sourceBoundsInRoot = anchor.boundsInRoot,
-                    )
-                    assertEquals("Dynamic back-close p=$p <= 0.64 reuses static artworkRect identically", frame.artworkRect, morph)
-                    val backingAlpha = computeAlbumZoomDynamicBackingAlpha(p, 1f, false, false, true)
-                    assertEquals("Issue 2: dynamic back-close backing alpha must be 0f for p=$p <= 0.64", 0f, backingAlpha, 1e-5f)
-                    checkedStaticReuse = true
+                val morph = resolveAlbumZoomDynamicMorphCoverRect(
+                    frame = frame, openProgress = p, dynamicBlend = 1f, phase = zoom.phase,
+                    fullViewportHeightPx = 2400f, sourceBoundsInRoot = anchor.boundsInRoot,
+                )
+                assertEquals("Dynamic close morph left flush with containerRect", frame.containerRect.left, morph.left, 1e-3f)
+                assertTrue("Left-column card never overshoots right of src.left (${frame.containerRect.left} <= ${anchor.boundsInRoot.left})", frame.containerRect.left <= anchor.boundsInRoot.left + 0.05f)
+                assertTrue("Left edge progresses monotonically toward src.left", frame.containerRect.left >= prevLeft - 0.05f)
+                prevLeft = frame.containerRect.left
+
+                val backingAlpha = computeAlbumZoomDynamicBackingAlpha(p, 1f, false, false, true)
+                if (p in 0.30f..0.70f) {
+                    assertEquals("Shell stays solid down to p=0.28 (p=$p)", 1f, backingAlpha, 1e-5f)
+                    checkedSolidMidFlightBacking = true
                 }
-                if (p in 0.04f..0.12f) {
-                    val bottomSkirt = frame.containerRect.bottom - frame.artworkRect.bottom
-                    assertTrue("Tight shell eliminates dark chin before landing (p=$p, skirt=$bottomSkirt)", bottomSkirt < 12f)
-                    checkedTightLandingSkirt = true
+                if (p <= 0.08f) {
+                    assertEquals("Zero dark chin on landing tail p=$p <= 0.08", 0f, backingAlpha, 1e-5f)
+                    assertEquals("cardBackgroundAlpha cleared for p=$p <= 0.08", 0f, frame.cardBackgroundAlpha, 1e-5f)
+                    checkedZeroChinTail = true
                 }
             }
-            assertTrue("Expected static artworkRect reuse for p <= 0.64", checkedStaticReuse)
-            assertTrue("Expected tight zero-chin skirt before landing in [0.04, 0.12]", checkedTightLandingSkirt)
+            assertTrue("Expected solid mid-flight backing through p=0.28", checkedSolidMidFlightBacking)
+            assertTrue("Expected zero-chin backing clear for p <= 0.08", checkedZeroChinTail)
         } finally {
             scope.cancel()
         }
     }
 
     @Test
-    fun `BUG-03 deep dynamic drag-dismiss preserves exact 1_0f alpha continuity on finger lift and avoids saturation jump`() {
+    fun `BUG-A and BUG-03 deep dynamic drag-dismiss preserves exact 1_0f alpha and 0px full-bleed container continuity on finger lift`() {
         val clock = ManualFrameClock()
         val (zoom, scope) = createController(clock)
         zoom.densityPxPerDp = 3f
@@ -2689,17 +2690,23 @@ class AlbumZoomControllerTransitionTest {
             assertTrue(zoom.beginCoverDrag())
             // Deep pull so releaseScale (< 0.58) is well below old 0.76 / 0.92 thresholds
             zoom.updateCoverDrag(Offset(0f, 5000f), 1080f, 2400f)
+            val dragFrame = zoom.resolveCurrentFrame()!!
             val dragScale = zoom.effectiveVisualProgress
             assertTrue("Expected deep drag scale <= 0.65f, got $dragScale", dragScale <= 0.65f)
             val dragHandoff = evaluateAlbumZoomDynamicHandoff(dragScale, 1f, false, true, false)
             assertEquals(1f, dragHandoff.dynamicFrameAlpha, 1e-5f)
             assertEquals(1f, dragHandoff.meltOverlayAlpha, 1e-5f)
 
-            // Finger release -> CLOSING starts at raw progress = 1.0f while effectiveVisualProgress = dragScale
+            // Finger release -> CLOSING starts at raw progress = 1.0f with 0px container jump (no static 67.7% hero tighten!)
             zoom.endCoverDrag(Offset(0f, 5000f), Offset(0f, 1600f), 3f)
             assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
             assertEquals(1f, zoom.progress, 1e-4f)
             assertEquals(dragScale, zoom.effectiveVisualProgress, 1e-4f)
+            val releaseFrame = zoom.resolveCurrentFrame()!!
+            assertEquals("Zero container left jump on dynamic drag release", dragFrame.containerRect.left, releaseFrame.containerRect.left, 0.5f)
+            assertEquals("Zero container top jump on dynamic drag release", dragFrame.containerRect.top, releaseFrame.containerRect.top, 0.5f)
+            assertEquals("Zero container width jump on dynamic drag release", dragFrame.containerRect.width, releaseFrame.containerRect.width, 0.5f)
+            assertEquals("Zero container height jump on dynamic drag release", dragFrame.containerRect.height, releaseFrame.containerRect.height, 0.5f)
 
             val releaseHandoff = evaluateAlbumZoomDynamicHandoff(zoom.progress, 1f, false, false, true, isDragDismissClosing = true)
             assertEquals("Zero dynamicFrameAlpha jump on deep drag release", 1f, releaseHandoff.dynamicFrameAlpha, 1e-5f)
@@ -2711,29 +2718,31 @@ class AlbumZoomControllerTransitionTest {
 
             var sawBlurPeak = false
             var sawSharpPureStatic = false
-            repeat(100) {
+            repeat(120) {
                 clock.advanceFrame()
                 if (!zoom.isActive) return@repeat
                 val rawP = zoom.progress
                 val handoff = evaluateAlbumZoomDynamicHandoff(rawP, 1f, false, false, true, isDragDismissClosing = true)
                 val blurDp = computeDynamicCrossfadeBlurDp(handoff.dynamicFrameAlpha)
                 assertEquals(1f, handoff.combinedCoverOpacity, 1e-5f)
-                if (rawP in 0.66f..0.90f && blurDp > 1.5f) sawBlurPeak = true
-                if (rawP <= 0.62f) {
+                if (rawP in 0.45f..0.80f && blurDp > 1.5f) sawBlurPeak = true
+                if (rawP <= 0.38f) {
                     assertEquals(0f, handoff.dynamicFrameAlpha, 1e-5f)
-                    assertEquals(0f, handoff.meltOverlayAlpha, 1e-5f)
                     assertEquals(0f, blurDp, 1e-5f)
+                    sawSharpPureStatic = true
+                }
+                if (rawP <= 0.08f) {
+                    assertEquals(0f, handoff.meltOverlayAlpha, 1e-5f)
                     assertEquals(
-                        "Issue 2: dynamic drag-close backing alpha must be 0f for p=$rawP <= 0.62",
+                        "Dynamic drag-close backing alpha must be 0f for p=$rawP <= 0.08",
                         0f,
                         computeAlbumZoomDynamicBackingAlpha(rawP, 1f, false, false, true, isDragDismissClosing = true),
                         1e-5f,
                     )
-                    sawSharpPureStatic = true
                 }
             }
             assertTrue("Expected crossfade blur (<= 3.5dp) to mask mid-flight C0->C2 swap", sawBlurPeak)
-            assertTrue("Expected razor-sharp pure 1:1 static landing below 0.62", sawSharpPureStatic)
+            assertTrue("Expected razor-sharp pure 1:1 C2 below 0.38", sawSharpPureStatic)
         } finally {
             scope.cancel()
         }
@@ -2881,6 +2890,121 @@ class AlbumZoomControllerTransitionTest {
             assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
             clock.advanceFrames(140)
             assertFalse(zoom.isActive)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `WP-3b dismissWithSpring staggers 1 frame on dynamic close, stays immediate on static close, and handles mid-stagger interruption safely`() {
+        val clock = ManualFrameClock()
+        val (zoom, scope) = createController(clock)
+        zoom.densityPxPerDp = 3f
+        try {
+            val anchorA = testAnchor("grid_stagger_A", top = 1200f, left = 60f, size = 420f)
+            val anchorB = testAnchor("grid_stagger_B", top = 1200f, left = 540f, size = 420f)
+
+            // 1. Dynamic settled dismissWithSpring: holds p == 1.0f through 1 awaitNextFrame, then launches CloseProfile cleanly
+            zoom.open(testAlbum("alb-dyn-stagger"), anchorA)
+            zoom.setHeroArtworkComposed(true)
+            zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
+            clock.advanceFrames(120)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+
+            zoom.activeDynamicArtworkProgress = 1f
+            zoom.activeDynamicFrameBitmap = fakeDynamicFrameBitmap()
+            zoom.dismissWithSpring()
+            assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
+            assertEquals("Frame 0 holds p=1.0f during capture+record", 1f, zoom.progress, 1e-5f)
+
+            // First vsync resumes awaitNextFrame() and enters CloseProfile at p=1.0f (zero spring progress eaten by Frame-0 stall!)
+            clock.advanceFrame(8L)
+            assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
+            assertEquals("After 1st frame awaitNextFrame stagger, spring starts cleanly at p=1.0f", 1f, zoom.progress, 1e-5f)
+
+            // Subsequent frames advance CloseProfile smoothly to completion
+            clock.advanceFrames(6, deltaMs = 8L)
+            assertTrue("CloseProfile advances after stagger frame (p=${zoom.progress})", zoom.progress < 0.99f)
+            clock.advanceFrames(150)
+            assertFalse(zoom.isActive)
+
+            // 2. Interruption during the 1-frame stagger (opening another album) cancels cleanly with zero race
+            zoom.open(testAlbum("alb-dyn-stagger"), anchorA)
+            zoom.setHeroArtworkComposed(true)
+            zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
+            clock.advanceFrames(120)
+            zoom.activeDynamicArtworkProgress = 1f
+            zoom.activeDynamicFrameBitmap = fakeDynamicFrameBitmap()
+            zoom.dismissWithSpring()
+            assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
+
+            zoom.open(testAlbum("alb-next"), anchorB)
+            assertEquals("alb-next", zoom.activeAlbum?.id)
+            assertEquals(JellyZoomPhase.OPENING, zoom.phase)
+            assertEquals(0f, zoom.progress, 1e-5f)
+            clock.advanceFrames(120)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+            assertEquals("alb-next", zoom.activeAlbum?.id)
+            assertEquals(1f, zoom.progress, 1e-4f)
+
+            // 3. Static settled dismissWithSpring (activeDynamicArtworkProgress == 0f): starts spring on first vsync without extra stagger
+            zoom.dismissImmediately()
+            zoom.open(testAlbum("alb-static-nostagger"), anchorA)
+            zoom.setHeroArtworkComposed(true)
+            zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
+            clock.advanceFrames(120)
+            zoom.dismissWithSpring()
+            clock.advanceFrames(2, deltaMs = 8L)
+            assertTrue("Static close starts moving immediately without stagger (p=${zoom.progress})", zoom.progress < 1f)
+            clock.advanceFrames(140)
+            assertFalse(zoom.isActive)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `WP-2 resolveCurrentFrame isDynamicFullBleedOverride and refineZoomFrameForHost dynamic drag-dismiss skip static hero tightening`() {
+        val clock = ManualFrameClock()
+        val (zoom, scope) = createController(clock)
+        zoom.densityPxPerDp = 2.625f
+        try {
+            // 1. Hot-cache OPENING Frame 0: isDynamicFullBleedOverride=true activates full-bleed geometry before SideEffect publishes bitmap
+            val leftAnchor = testAnchor("grid_hot_open", top = 1500f, left = 81f, size = 440f)
+            zoom.open(testAlbum("alb-hot"), leftAnchor)
+            clock.advanceFrames(5) // mid-OPENING, activeDynamicArtworkProgress still 0f
+            val staticOpen = zoom.resolveCurrentFrame(isDynamicFullBleedOverride = false)!!
+            val dynamicOpen = zoom.resolveCurrentFrame(isDynamicFullBleedOverride = true)!!
+            assertTrue(
+                "Dynamic override uses 0.45+0.55*p height curve (smaller early height than 0.58+0.42*p static)",
+                dynamicOpen.containerRect.height < staticOpen.containerRect.height,
+            )
+
+            // 2. refineZoomFrameForHost with isDynamicFullBleed=true skips static 67.7% releaseHeroRect container rewrite
+            val fullRect = Rect(0f, 0f, 1080f, 2340f)
+            val heroRect = Rect(175f, 330f, 906f, 1061f)
+            val originRect = Rect(97f, 210f, 983f, 2129f)
+            val baseDragClose = JellyZoomTransitionMath.computeFrame(
+                rawProgress = 0.70f, offsetPx = Offset(120f, -180f), phase = JellyZoomPhase.CLOSING,
+                sourceArtworkRect = leftAnchor.boundsInRoot, fullViewportRect = fullRect, targetHeroArtworkRect = heroRect,
+                sourceCornerDp = 12f, screenCornerRadiusPx = 108f, densityPxPerDp = 2.625f,
+                closingOriginRect = originRect, closingOriginCornerPx = 96f, isDynamicFullBleed = true,
+            )
+            val dynamicRefined = refineZoomFrameForHost(
+                baseFrame = baseDragClose, phase = JellyZoomPhase.CLOSING, rawProgress = 0.70f, offsetPx = Offset(120f, -180f),
+                sourceRect = leftAnchor.boundsInRoot, heroRect = heroRect, fullRect = fullRect,
+                closingOriginRect = originRect, closingOriginCornerPx = 96f, sourceCornerDp = 12f, targetHeroCornerDp = 12f,
+                densityPxPerDp = 2.625f, settledHandoffLatched = false, isHandingOffToNavPush = false, isDynamicFullBleed = true,
+            )
+            val staticRefined = refineZoomFrameForHost(
+                baseFrame = baseDragClose, phase = JellyZoomPhase.CLOSING, rawProgress = 0.70f, offsetPx = Offset(120f, -180f),
+                sourceRect = leftAnchor.boundsInRoot, heroRect = heroRect, fullRect = fullRect,
+                closingOriginRect = originRect, closingOriginCornerPx = 96f, sourceCornerDp = 12f, targetHeroCornerDp = 12f,
+                densityPxPerDp = 2.625f, settledHandoffLatched = false, isHandingOffToNavPush = false, isDynamicFullBleed = false,
+            )
+            assertEquals("Dynamic drag-dismiss preserves full-bleed containerRect", baseDragClose.containerRect, dynamicRefined.containerRect)
+            assertEquals("Dynamic drag-dismiss preserves smooth containerCornerRadiusPx", baseDragClose.containerCornerRadiusPx, dynamicRefined.containerCornerRadiusPx, 1e-4f)
+            assertTrue("Static drag-dismiss still tightens containerRect around releaseHeroRect", staticRefined.containerRect != baseDragClose.containerRect)
         } finally {
             scope.cancel()
         }
