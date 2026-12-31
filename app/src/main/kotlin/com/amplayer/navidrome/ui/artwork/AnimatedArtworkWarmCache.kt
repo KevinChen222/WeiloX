@@ -100,12 +100,17 @@ class AnimatedArtworkWarmCache internal constructor(
 
     init { if (persistAsync) ioScope.launch { runSuspendCatching { ensureLoaded() } } }
 
-    /** Synchronous Frame-0 warm lookup. Pass [includePoster] = `false` for zero-I/O metadata checks. */
+    /**
+     * Synchronous Frame-0 warm lookup.
+     * Pass [includePoster] = `false` for metadata checks, or [loadPosterFromRamOnly] = `true` to
+     * reuse RAM posters without synchronous main-thread disk JPEG decoding (`BitmapFactory.decodeFile`).
+     */
     fun lookupCachedSync(
         album: Album,
         songs: List<Song>,
         prefs: AnimatedArtworkPrefsSnapshot,
         includePoster: Boolean = true,
+        loadPosterFromRamOnly: Boolean = false,
     ): WarmCachedArtwork? {
         if (!prefs.enabled) return null
         ensureLoaded()
@@ -124,12 +129,46 @@ class AnimatedArtworkWarmCache internal constructor(
                 candidate.localFileVerified = true
             }
         } else if (candidate.restoredFromDisk && !isVideoDiskCached(preferredUrl)) return null
-        val posterBitmap = if (includePoster) loadPosterSync(candidate.posterHash) else null
+        val posterBitmap = if (includePoster) loadPosterSync(candidate.posterHash, ramOnly = loadPosterFromRamOnly) else null
         synchronized(lock) { candidate.lastAccessMs = System.currentTimeMillis() }
         return WarmCachedArtwork(
             candidate.key, candidate.spec, candidate.edgeSample, candidate.edgeMargins,
             posterBitmap, candidate.pluginRevisionKey, candidate.videoAspectRatio,
         )
+    }
+
+    /**
+     * Strictly zero-side-effect read-only check for whether [album] has a warm-cached animated
+     * artwork entry already loaded in memory. Never loads disk index, never mutates `entries` LRU
+     * `accessOrder`, never modifies `lastAccessMs`, never evicts/invalidates, never decodes posters,
+     * never performs disk/network I/O, and never touches `SimpleCache` (`isVideoDiskCached`).
+     */
+    fun peekHasCachedReadOnly(
+        album: Album,
+        prefs: AnimatedArtworkPrefsSnapshot,
+    ): Boolean {
+        if (!prefs.enabled || !loadedFromDisk) return false
+        val ep = if (prefs.externalSourceEnabled) prefs.sanitizedExternalEndpointUrl else null
+        val prefix = "${album.serverId.value}|${album.id}|${ep.orEmpty()}|"
+        val exactKey = buildCacheKey(album, emptyList(), prefs)
+        return synchronized(lock) {
+            val expectedRev = if (album.serverId.isLocalFolderId) null else activePluginRevisions[album.serverId]
+            var matched: StoredEntry? = null
+            for (entry in entries.values) {
+                if (entry.key == exactKey) {
+                    matched = entry
+                    break
+                }
+                if (entry.key.startsWith(prefix)) {
+                    matched = entry
+                }
+            }
+            val candidate = matched ?: return@synchronized false
+            if (expectedRev != null && candidate.pluginRevisionKey != null && candidate.pluginRevisionKey != expectedRev) {
+                return@synchronized false
+            }
+            candidate.spec.preferredVideoUrl(preferTall = true) != null
+        }
     }
 
     /** Records a live/extracted frame into RAM and (when allowed) disk, detecting baked video borders. */
@@ -259,9 +298,13 @@ class AnimatedArtworkWarmCache internal constructor(
         return entries.values.lastOrNull { it.key.startsWith("${album.serverId.value}|${album.id}|${ep.orEmpty()}|") }
     }
 
-    private fun loadPosterSync(posterHash: String?): ImageBitmap? {
+    internal fun snapshotEntryOrderForTest(): List<Pair<String, Long>> =
+        synchronized(lock) { entries.values.map { it.key to it.lastAccessMs } }
+
+    private fun loadPosterSync(posterHash: String?, ramOnly: Boolean = false): ImageBitmap? {
         if (posterHash.isNullOrBlank()) return null
         synchronized(lock) { ramPosters[posterHash] }?.let { return it }
+        if (ramOnly) return null
         val file = File(postersDir, "$posterHash.jpg").takeIf { it.isFile } ?: return null
         return bitmapDecoder(file)?.also { img -> synchronized(lock) { ramPosters[posterHash] = img } }
     }

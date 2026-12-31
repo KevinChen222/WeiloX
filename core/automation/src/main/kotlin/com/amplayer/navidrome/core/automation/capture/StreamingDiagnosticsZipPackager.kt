@@ -188,6 +188,8 @@ class StreamingDiagnosticsZipPackager private constructor(
         val finalizedManifest = payload.manifest.copy(
             shotCount = shotRecords.size,
             hasVideo = videoRecord != null,
+            videoFile = videoRecord?.entryPath,
+            videoIndexFile = if (videoRecord?.indexFile != null) FILE_VIDEO_INDEX_JSONL else null,
             files = fileNames,
         )
         File(bundleDir, FILE_MANIFEST_JSON).writeText(AutomationJson.encodeToString(finalizedManifest), Charsets.UTF_8)

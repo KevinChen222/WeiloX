@@ -62,45 +62,45 @@ internal data class LiveAnimatedArtworkHandoffPayload(
  * live `TextureView` frame provider, edge sample, margins, and aspect ratio, and auto-unregisters
  * by identity [token] in `onDispose` so switching albums never leaks or wipes a newer screen.
  */
-class AnimatedArtworkLiveHandoffSlot {
+class AnimatedArtworkLiveHandoffSlot internal constructor(
+    private val clockMs: () -> Long = System::currentTimeMillis,
+) {
+    constructor() : this(System::currentTimeMillis)
+
     private val lock = Any()
     private var activeEntry: LiveAnimatedArtworkHandoffEntry? = null
+    private var cachedFrameAlbumKey: String? = null
+    private var cachedFrameBitmap: ImageBitmap? = null
+    private var cachedFrameAtMs: Long = 0L
 
     fun register(
-        token: Any,
-        albumKey: String,
-        mediaUrl: String?,
-        frameProvider: () -> ImageBitmap?,
-        edgeSample: AnimatedArtworkEdgeSample?,
-        edgeMargins: VideoEdgeMargins = VideoEdgeMargins(),
+        token: Any, albumKey: String, mediaUrl: String?, frameProvider: () -> ImageBitmap?,
+        edgeSample: AnimatedArtworkEdgeSample?, edgeMargins: VideoEdgeMargins = VideoEdgeMargins(),
         videoAspectRatio: Float? = null,
     ) {
         if (albumKey.isBlank()) return
         synchronized(lock) {
+            if (cachedFrameAlbumKey != albumKey) clearFrameCacheLocked()
             activeEntry = LiveAnimatedArtworkHandoffEntry(
-                token = token,
-                albumKey = albumKey,
-                mediaUrl = mediaUrl?.takeIf { it.isNotBlank() },
-                frameProvider = frameProvider,
-                edgeSample = edgeSample,
-                edgeMargins = edgeMargins,
-                videoAspectRatio = videoAspectRatio,
+                token, albumKey, mediaUrl?.takeIf { it.isNotBlank() }, frameProvider, edgeSample, edgeMargins, videoAspectRatio,
             )
         }
     }
 
     fun unregister(token: Any) {
         synchronized(lock) {
-            if (activeEntry?.token === token) {
-                activeEntry = null
-            }
+            if (activeEntry?.token === token) { activeEntry = null; clearFrameCacheLocked() }
         }
     }
 
     fun clear() {
-        synchronized(lock) {
-            activeEntry = null
-        }
+        synchronized(lock) { activeEntry = null; clearFrameCacheLocked() }
+    }
+
+    internal fun cacheCapturedFrame(albumKey: String, frame: ImageBitmap) {
+        if (albumKey.isBlank()) return
+        val now = clockMs()
+        synchronized(lock) { cachedFrameAlbumKey = albumKey; cachedFrameBitmap = frame; cachedFrameAtMs = now }
     }
 
     internal fun matchesAlbumOrMedia(albumKey: String?, mediaUrl: String? = null): Boolean {
@@ -109,40 +109,42 @@ class AnimatedArtworkLiveHandoffSlot {
     }
 
     internal fun peekFor(
-        albumKey: String?,
-        mediaUrl: String? = null,
-        captureFrame: Boolean = true,
+        albumKey: String?, mediaUrl: String? = null, captureFrame: Boolean = true,
     ): LiveAnimatedArtworkHandoffPayload? {
-        val entry = synchronized(lock) { activeEntry } ?: return null
-        if (!entryMatches(entry, albumKey, mediaUrl)) return null
-        val frame = if (captureFrame) {
-            try {
-                entry.frameProvider()
-            } catch (_: Throwable) {
-                null
+        val now = clockMs()
+        val (entry, freshCached) = synchronized(lock) {
+            val current = activeEntry ?: return null
+            if (!entryMatches(current, albumKey, mediaUrl)) return null
+            val hit = cachedFrameBitmap?.takeIf {
+                cachedFrameAlbumKey == current.albumKey && (now - cachedFrameAtMs) in 0L..FRAME_CACHE_TTL_MS
             }
-        } else {
-            null
+            current to hit
         }
+        val frame = freshCached ?: if (captureFrame) {
+            val captured = try { entry.frameProvider() } catch (_: Throwable) { null }
+            if (captured != null) {
+                val capturedAt = clockMs()
+                synchronized(lock) {
+                    if (activeEntry?.albumKey == entry.albumKey) {
+                        cachedFrameAlbumKey = entry.albumKey; cachedFrameBitmap = captured; cachedFrameAtMs = capturedAt
+                    }
+                }
+            }
+            captured
+        } else null
         return LiveAnimatedArtworkHandoffPayload(
-            albumKey = entry.albumKey,
-            mediaUrl = entry.mediaUrl,
-            frameBitmap = frame,
-            edgeSample = entry.edgeSample,
-            edgeMargins = entry.edgeMargins,
-            videoAspectRatio = entry.videoAspectRatio,
+            entry.albumKey, entry.mediaUrl, frame, entry.edgeSample, entry.edgeMargins, entry.videoAspectRatio,
         )
     }
 
-    private fun entryMatches(
-        entry: LiveAnimatedArtworkHandoffEntry,
-        albumKey: String?,
-        mediaUrl: String?,
-    ): Boolean {
-        if (!albumKey.isNullOrBlank()) {
-            return entry.albumKey == albumKey
-        }
-        return !mediaUrl.isNullOrBlank() && entry.mediaUrl != null && entry.mediaUrl == mediaUrl
+    private fun clearFrameCacheLocked() { cachedFrameAlbumKey = null; cachedFrameBitmap = null; cachedFrameAtMs = 0L }
+
+    private fun entryMatches(entry: LiveAnimatedArtworkHandoffEntry, albumKey: String?, mediaUrl: String?): Boolean =
+        if (!albumKey.isNullOrBlank()) entry.albumKey == albumKey
+        else !mediaUrl.isNullOrBlank() && entry.mediaUrl != null && entry.mediaUrl == mediaUrl
+
+    companion object {
+        const val FRAME_CACHE_TTL_MS: Long = 350L
     }
 }
 
@@ -341,7 +343,7 @@ internal fun AnimatedArtworkRuntime.peekActiveDynamicSnapshotForSongSync(
     playerHandoff = playerHandoff,
     liveHandoff = liveHandoff,
     decoderState = videoPool.state.value,
-    warmLookup = { includePoster -> lookupCachedForSongSync(song, prefs, includePoster = includePoster) },
+    warmLookup = { includePoster -> lookupCachedForSongSync(song, prefs, includePoster = includePoster, loadPosterFromRamOnly = true) },
     fallbackStaticEdgeProvider = { fallbackStaticBitmap?.let(::extractEdgeSampleFromBitmap) },
     viewportAspectRatio = viewportAspectRatio,
 )

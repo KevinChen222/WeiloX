@@ -43,6 +43,17 @@ internal object AppUiAutomationDetailAndServerSupport {
         "cancel",
     )
 
+    private val AUTO_SCROLL_ELIGIBLE_ACTIONS = CLICK_FAMILY_ACTIONS + setOf(
+        "read",
+        "enable",
+        "disable",
+        "toggle",
+        "set",
+        UiNavActions.SET_SLIDER,
+        UiNavActions.SET_OPTION,
+        "locate",
+    )
+
     private val ALBUM_HERO_TOP_TARGETS = setOf(
         "library.album.detail.play",
         "library.album.detail.shuffle",
@@ -279,27 +290,27 @@ internal object AppUiAutomationDetailAndServerSupport {
         serverSwitchBacking: ServerSwitchBackingState? = null,
         serverSwitchScrollToItem: (suspend (LazyListState, Int) -> Unit)? = null,
     ): AutoScrollActionPrep {
-        if (normalizedAction !in CLICK_FAMILY_ACTIONS) return AutoScrollActionPrep.Proceed()
-        if (normalizedId == "servers.manage.switch_source") {
+        if (normalizedAction !in AUTO_SCROLL_ELIGIBLE_ACTIONS) return AutoScrollActionPrep.Proceed()
+        if (normalizedId == "servers.manage.switch_source" && normalizedAction in CLICK_FAMILY_ACTIONS) {
             val backing = serverSwitchBacking ?: bindings?.serverSessionViewModel?.let {
                 ServerSwitchBackingState(it.servers.value, it.activeServer.value)
             }
             if (backing != null || bindings != null) {
                 return prepareServerSwitchTarget(
-                    registry = registry,
-                    scrollExecutor = scrollExecutor,
-                    bindings = bindings,
-                    backing = backing,
-                    params = params,
-                    viewportHeight = viewportHeight,
-                    scrollToItemOverride = serverSwitchScrollToItem,
+                    registry, scrollExecutor, bindings, backing, params, viewportHeight, serverSwitchScrollToItem,
                 )
             }
             return AutoScrollActionPrep.Proceed()
         }
         if (bindings == null) return AutoScrollActionPrep.Proceed()
+        if (AppUiAutomationTargetPrepSupport.wakeAutoHidingPlayerControlsIfNeeded(
+                registry, bindings, normalizedId, params, currentMatches,
+            )
+        ) {
+            return AutoScrollActionPrep.Proceed()
+        }
         val visibleMatch = currentMatches.firstOrNull { isTargetVisible(it, viewportHeight) }
-        if (currentMatches.size == 1 && visibleMatch != null) return AutoScrollActionPrep.Proceed()
+        if (currentMatches.isNotEmpty() && visibleMatch != null) return AutoScrollActionPrep.Proceed()
 
         when {
             normalizedId == "library.album.detail.track" || normalizedId == "library.album.detail.track_more" -> {
@@ -308,18 +319,19 @@ internal object AppUiAutomationDetailAndServerSupport {
                     withFrameNanos { }
                 }
             }
-
             normalizedId in ALBUM_HERO_TOP_TARGETS -> {
                 val container = registry.findScrollContainer("library.album.detail")
                     ?: registry.findScrollContainer("album.detail")
                 container?.listState?.scrollToItem(0, 0)
                 withFrameNanos { }
             }
-
             normalizedId in PLAYLIST_HERO_TOP_TARGETS -> {
                 registry.findScrollContainer("library.playlist.detail")?.listState?.scrollToItem(0, 0)
                 withFrameNanos { }
             }
+            else -> AppUiAutomationTargetPrepSupport.tryGenericAutoScrollForTarget(
+                registry, scrollExecutor, bindings, normalizedId, params,
+            )
         }
         return AutoScrollActionPrep.Proceed()
     }

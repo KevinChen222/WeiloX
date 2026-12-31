@@ -47,6 +47,7 @@ import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkMeltGr
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionPhase
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
+import com.amplayer.navidrome.core.designsystem.diagnostics.ActiveBackdropOwner
 import com.amplayer.navidrome.core.designsystem.theme.AlbumBackdropPalette
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler
 import com.amplayer.navidrome.core.designsystem.theme.HctColorMath
@@ -297,58 +298,58 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
             isAlbumDetailStageClearedOffScreen(latestScrollOffsetPxProvider(), heroStageHeightPx)
         }
     }
+    val albumKey = requestKey?.removeSuffix(":${AnimatedArtworkOwner.ALBUM.wireKey}")
     val enteringNowPlayingPreemption = nowPlayingExpanded && !prevNowPlayingExpanded[0]
     val justLostLiveDecoder = prevDecoderLive[0] && !pageState.isDecoderFirstFrameLive
     val enteringClosing = !prevIsClosing[0] && isClosing
+    val cachedHandoffFrame = if (enteringNowPlayingPreemption && retainedFrozenFrame == null && pageState.cachedPosterBitmap == null && albumKey != null) {
+        runtime.liveHandoff.peekFor(albumKey = albumKey, captureFrame = false)?.frameBitmap
+    } else null
+    val hasPreexistingFrame = retainedFrozenFrame != null || pageState.cachedPosterBitmap != null || cachedHandoffFrame != null
     val needsImmediateCapture = !stageClearedOffScreen && snapshot.shouldRenderDynamicLayer && (
-        (enteringNowPlayingPreemption && (pageState.isDecoderFirstFrameLive || prevDecoderLive[0])) ||
-            (justLostLiveDecoder && retainedFrozenFrame == null && pageState.cachedPosterBitmap == null) ||
+        (enteringNowPlayingPreemption && !hasPreexistingFrame && (pageState.isDecoderFirstFrameLive || prevDecoderLive[0])) ||
+            (justLostLiveDecoder && !hasPreexistingFrame) ||
             (enteringClosing && pageState.isDecoderFirstFrameLive) ||
             ((isDragging || isClosing) && zoomController.activeDynamicFrameBitmap == null && pageState.isDecoderFirstFrameLive)
         )
     val immediateCaptured = if (needsImmediateCapture) captureLiveTextureNow() else null
     val activeFrozenFrame = immediateCaptured
         ?: zoomController?.activeDynamicFrameBitmap?.takeIf { isClosing }
-        ?: retainedFrozenFrame
-        ?: pageState.cachedPosterBitmap
+        ?: cachedHandoffFrame ?: retainedFrozenFrame ?: pageState.cachedPosterBitmap
 
     val hasRenderableDynamicFrame = pageState.isDecoderFirstFrameLive || activeFrozenFrame != null
     val publishedBlend = resolvePublishedDynamicArtworkBlend(
-        stageClearedOffScreen = stageClearedOffScreen,
-        isCachedHit = pageState.isCachedHit,
-        hasRenderableDynamicFrame = hasRenderableDynamicFrame,
-        isOpening = isOpening,
-        backgroundBlendProgress = snapshot.backgroundBlendProgress,
+        stageClearedOffScreen, pageState.isCachedHit, hasRenderableDynamicFrame, isOpening, snapshot.backgroundBlendProgress,
     )
     val isSettledWithLiveDecoder = zoomPhase == JellyZoomPhase.SETTLED && pageState.isDecoderFirstFrameLive
+    SyncAnimatedArtworkFluidTelemetry(
+        ActiveBackdropOwner.ALBUM, albumKey, resolveAnimatedBackdropSeedArgb(pageState.edgeSample, meltSpec?.stableBackdropColor),
+        pageState.edgeSample?.isAchromatic ?: false, snapshot.shouldRenderDynamicLayer && !stageClearedOffScreen && !nowPlayingExpanded,
+    )
 
     SideEffect {
-        if (immediateCaptured != null) retainedFrozenFrame = immediateCaptured
+        if (immediateCaptured != null) {
+            retainedFrozenFrame = immediateCaptured
+            if (albumKey != null) runtime.liveHandoff.cacheCapturedFrame(albumKey, immediateCaptured)
+        } else if (cachedHandoffFrame != null && retainedFrozenFrame == null) {
+            retainedFrozenFrame = cachedHandoffFrame
+        }
         prevDecoderLive[0] = pageState.isDecoderFirstFrameLive
         prevNowPlayingExpanded[0] = nowPlayingExpanded
         prevIsClosing[0] = isClosing
-        val albumKey = requestKey?.removeSuffix(":${AnimatedArtworkOwner.ALBUM.wireKey}")
         if (albumKey != null && hasRenderableDynamicFrame && !isClosing) {
             val liveDecoder = pageState.isDecoderFirstFrameLive
             val fallbackFrame = activeFrozenFrame
             runtime.liveHandoff.register(
-                token = liveHandoffToken,
-                albumKey = albumKey,
-                mediaUrl = pageState.spec?.preferredVideoUrl(preferTall = true),
-                frameProvider = { if (liveDecoder) captureLiveTextureNow() ?: fallbackFrame else fallbackFrame },
-                edgeSample = pageState.edgeSample,
-                edgeMargins = pageState.edgeMargins,
-                videoAspectRatio = pageState.videoAspectRatio,
+                liveHandoffToken, albumKey, pageState.spec?.preferredVideoUrl(preferTall = true),
+                { if (liveDecoder) captureLiveTextureNow() ?: fallbackFrame else fallbackFrame },
+                pageState.edgeSample, pageState.edgeMargins, pageState.videoAspectRatio,
             )
-        } else {
-            runtime.liveHandoff.unregister(liveHandoffToken)
-        }
+        } else runtime.liveHandoff.unregister(liveHandoffToken)
         if (zoomController != null) {
             if (stageClearedOffScreen) {
-                zoomController.activeDynamicArtworkProgress = 0f
-                zoomController.activeDynamicBackdropColor = null
-                zoomController.activeDynamicFrameBitmap = null
-                zoomController.activeDynamicEdgeMargins = VideoEdgeMargins()
+                zoomController.activeDynamicArtworkProgress = 0f; zoomController.activeDynamicBackdropColor = null
+                zoomController.activeDynamicFrameBitmap = null; zoomController.activeDynamicEdgeMargins = VideoEdgeMargins()
             } else {
                 zoomController.activeDynamicArtworkProgress = publishedBlend
                 zoomController.activeDynamicBackdropColor = if (publishedBlend > 0.002f) meltSpec?.stableBackdropColor else null
@@ -357,9 +358,7 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
                     isSettledWithLiveDecoder -> if (zoomController.activeDynamicFrameBitmap != null) zoomController.activeDynamicFrameBitmap = null
                     publishedBlend > 0.02f && (isInFlightOrDragging || pageState.isCachedHit) -> {
                         val resolved = immediateCaptured ?: zoomController.activeDynamicFrameBitmap ?: activeFrozenFrame
-                        if (resolved != null && zoomController.activeDynamicFrameBitmap !== resolved) {
-                            zoomController.activeDynamicFrameBitmap = resolved
-                        }
+                        if (resolved != null && zoomController.activeDynamicFrameBitmap !== resolved) zoomController.activeDynamicFrameBitmap = resolved
                     }
                 }
             }

@@ -32,7 +32,7 @@ internal class BrowseNavigator(
 
     fun pushRoute(route: BrowseRoute) {
         val zoom = albumZoomController
-        if (zoom != null && (zoom.phase == JellyZoomPhase.CLOSING || zoom.isHandingOffToNavPush)) {
+        if (zoom != null && shouldDismissZoomOnPush(zoom, route)) {
             zoom.dismissImmediately()
         }
         navState.pushRoute(route, onSyncRoute = syncRoute)
@@ -205,6 +205,19 @@ internal fun isSameActiveZoomedPodcast(
     if (!zoom.isBlockingBackNavigation) return false
     val active = zoom.activePodcast ?: return false
     return active.serverId == serverId && active.id == podcastId
+}
+
+internal fun shouldDismissZoomOnPush(
+    zoom: AlbumZoomController,
+    route: BrowseRoute,
+): Boolean {
+    if (zoom.phase == JellyZoomPhase.CLOSING || zoom.isHandingOffToNavPush) return true
+    if (!zoom.isBlockingBackNavigation) return false
+    return when (route) {
+        is BrowseRoute.AlbumDetail -> !isSameActiveZoomedAlbum(zoom, route.serverId, route.albumId)
+        is BrowseRoute.PodcastDetail -> !isSameActiveZoomedPodcast(zoom, route.serverId, route.podcastId)
+        else -> true
+    }
 }
 
 @Composable

@@ -291,6 +291,7 @@ object AnimatedArtworkDiagnosticsBridge {
     private var cacheHit: Boolean = false
     private var visualDynamicActive: Boolean = false
     private var nowPlayingExpanded: Boolean = false
+    private var pendingCrossOwnerHandoff: Boolean = false
     private val events = ArrayDeque<AnimatedArtworkDiagnosticEvent>(MAX_RECENT_EVENTS)
 
     fun setNowPlayingExpanded(expanded: Boolean) {
@@ -324,6 +325,7 @@ object AnimatedArtworkDiagnosticsBridge {
             ) {
                 return
             }
+            val prevOwner = this.owner
             val prevPhase = this.phase
             this.owner = owner
             this.phase = phase
@@ -346,13 +348,33 @@ object AnimatedArtworkDiagnosticsBridge {
             } else if (isClearedState) {
                 this.visualDynamicActive = false
             }
-            if (safeReason != null) {
+            val preserveOccludedReason = this.nowPlayingExpanded &&
+                this.lastPauseReason == AnimatedArtworkVideoPoolPolicy.REASON_OCCLUDED_BY_NOW_PLAYING &&
+                safeReason == AnimatedArtworkVideoPoolPolicy.REASON_NO_ASSET &&
+                owner == AnimatedArtworkOwner.NONE &&
+                phase == AnimatedArtworkPlaybackPhase.IDLE
+            if (safeReason != null && !preserveOccludedReason) {
                 this.lastPauseReason = safeReason
             } else if (phase == AnimatedArtworkPlaybackPhase.PLAYING) {
                 this.lastPauseReason = null
             }
-            if (phase == AnimatedArtworkPlaybackPhase.HANDOFF && prevPhase != AnimatedArtworkPlaybackPhase.HANDOFF) {
+            val isActiveVisualPhase = phase == AnimatedArtworkPlaybackPhase.HANDOFF ||
+                phase == AnimatedArtworkPlaybackPhase.PLAYING
+            val isCrossOwnerSwitch = prevOwner != AnimatedArtworkOwner.NONE &&
+                owner != AnimatedArtworkOwner.NONE &&
+                prevOwner != owner
+            val isColdHandoffEdge = phase == AnimatedArtworkPlaybackPhase.HANDOFF &&
+                prevPhase != AnimatedArtworkPlaybackPhase.HANDOFF
+            val isLiveHandoffEvent = eventName == "live_handoff"
+            val isCrossOwnerTakeover = isActiveVisualPhase &&
+                (isCrossOwnerSwitch || (pendingCrossOwnerHandoff && owner != AnimatedArtworkOwner.NONE))
+            if (isColdHandoffEdge || isLiveHandoffEvent || isCrossOwnerTakeover) {
                 totalHandoffs++
+                pendingCrossOwnerHandoff = false
+            } else if (isCrossOwnerSwitch && phase == AnimatedArtworkPlaybackPhase.LOADING) {
+                pendingCrossOwnerHandoff = true
+            } else if (isClearedState) {
+                pendingCrossOwnerHandoff = false
             }
             if (phase == AnimatedArtworkPlaybackPhase.ERROR && prevPhase != AnimatedArtworkPlaybackPhase.ERROR) {
                 totalErrors++
@@ -402,6 +424,7 @@ object AnimatedArtworkDiagnosticsBridge {
             cacheHit = false
             visualDynamicActive = false
             nowPlayingExpanded = false
+            pendingCrossOwnerHandoff = false
             events.clear()
         }
     }

@@ -1472,7 +1472,7 @@ class AlbumZoomController(
                 }
                 runClosingSpringsWithEarlySettle(
                     myEpoch = myEpoch,
-                    initialVelocity = clampedVel,
+                    initialVelocity = JellyZoomTransitionMath.dampenClosingReleaseVelocity(clampedVel.x, clampedVel.y, startOffsetY, dp),
                 )
             }
         } else {

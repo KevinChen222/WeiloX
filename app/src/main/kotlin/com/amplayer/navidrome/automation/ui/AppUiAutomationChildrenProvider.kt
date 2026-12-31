@@ -23,6 +23,7 @@ internal class AppUiAutomationChildrenProvider(
     private val registry: UiAutomationRegistry? = null,
     private val libraryRepository: LibraryRepository? = null,
     private val sourceRegistry: SourceRegistry? = null,
+    private val animatedArtworkCacheHintProvider: ((Album) -> Boolean)? = null,
 ) {
     private data class ChildrenSourceResult(
         val loading: Boolean,
@@ -246,17 +247,7 @@ internal class AppUiAutomationChildrenProvider(
         } else {
             emptyList<Album>() to null
         }
-        val items = albums.mapIndexed { idx, album ->
-            UiChildItem(
-                id = album.id,
-                entryId = album.id,
-                title = album.title,
-                subtitle = album.displayArtist.takeIf { it.isNotBlank() },
-                occurrence = 1,
-                targetId = "library.album.detail",
-                params = mapOf("albumId" to album.id, "index" to idx.toString()),
-            )
-        }
+        val items = buildAlbumChildItems(albums, animatedArtworkCacheHintProvider)
         return ChildrenSourceResult(
             loading = false,
             items = items,
@@ -469,5 +460,25 @@ internal class AppUiAutomationChildrenProvider(
 
         suspend fun queryRoomSongCount(repo: LibraryRepository?, server: ServerConfig): Int? =
             repo?.let { runSuspendCatching { it.observeSongCount(server.id).first() }.getOrNull() }
+
+        internal fun buildAlbumChildItems(
+            albums: List<Album>,
+            animatedArtworkCacheHintProvider: ((Album) -> Boolean)? = null,
+        ): List<UiChildItem> = albums.mapIndexed { idx, album ->
+            val hasCached = animatedArtworkCacheHintProvider?.invoke(album) ?: false
+            UiChildItem(
+                id = album.id,
+                entryId = album.id,
+                title = album.title,
+                subtitle = album.displayArtist.takeIf { it.isNotBlank() },
+                occurrence = 1,
+                targetId = "library.album.detail",
+                params = mapOf(
+                    "albumId" to album.id,
+                    "index" to idx.toString(),
+                    "hasCachedAnimatedArtwork" to hasCached.toString(),
+                ),
+            )
+        }
     }
 }

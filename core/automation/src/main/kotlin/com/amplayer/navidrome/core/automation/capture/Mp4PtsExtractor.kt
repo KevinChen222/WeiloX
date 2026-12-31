@@ -29,6 +29,7 @@ data class Mp4TrackExtraction(
     val height: Int,
     val durationMs: Long,
     val samples: List<Mp4SampleTimestamp>,
+    val basePtsUs: Long = 0L,
 )
 
 /**
@@ -77,6 +78,7 @@ data class VideoIndexSummaryRecord(
     val syncUncertain: Boolean,
     val syncErrorMs: Long,
     val syncMarkerEnabled: Boolean = false,
+    val syncFailureReason: String? = null,
 ) {
     companion object {
         const val KIND_SUMMARY: String = "summary"
@@ -93,13 +95,18 @@ data class VideoStepIndexRecord(
     val action: String,
     val tStartMs: Long,
     val tEndMs: Long,
-    val frameRange: VideoFrameRange,
+    val frameRange: VideoFrameRange? = null,
+    val coverageStatus: String = COVERAGE_COVERED,
+    val frameCount: Int = 0,
     val syncMethod: String,
     val syncUncertain: Boolean,
     val syncErrorMs: Long,
 ) {
     companion object {
         const val KIND_STEP: String = "step"
+        const val COVERAGE_COVERED: String = "covered"
+        const val COVERAGE_PARTIAL: String = "partial"
+        const val COVERAGE_OUT_OF_RANGE: String = "out_of_range"
     }
 }
 
@@ -216,6 +223,7 @@ object AndroidMediaExtractorMp4PtsExtractor : Mp4PtsExtractor {
                     height = height,
                     durationMs = durationMs,
                     samples = samples,
+                    basePtsUs = basePtsUs ?: 0L,
                 ),
             )
         } catch (err: IOException) {

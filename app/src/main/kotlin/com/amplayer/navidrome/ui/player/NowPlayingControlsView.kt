@@ -280,7 +280,7 @@ internal fun NowPlayingControlsView(
     }
 
     Column(
-        modifier = modifier,
+        modifier = modifier.automationTarget("player.controls", AutomationTargetType.CUSTOM, interactive = false),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(modifier = Modifier.height(if (config.compactSpacing) 4.dp else 16.dp))
@@ -612,7 +612,7 @@ internal fun NowPlayingPlaybackConsole(
             backdropShadowLuminance = appearance.backdropShadowLuminance,
         )
     }
-    Column(modifier = modifier.fillMaxWidth().automationTarget("player.controls", AutomationTargetType.CUSTOM, interactive = false)) {
+    Column(modifier = modifier.fillMaxWidth()) {
         NowPlayingProgressSection(
             currentSong = currentSong,
             playbackState = playbackState,

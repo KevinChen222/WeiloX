@@ -429,7 +429,10 @@ class VideoCaptureAndPtsAlignerTest {
         assertEquals(VideoCaptureCoordinator.SYNC_METHOD_COARSE_WINDOW, firstStep.syncMethod)
         assertTrue(firstStep.syncUncertain)
         assertTrue(firstStep.syncErrorMs > 0L)
-        assertTrue(firstStep.frameRange.endFrame >= firstStep.frameRange.startFrame)
+        assertEquals(VideoStepIndexRecord.COVERAGE_COVERED, firstStep.coverageStatus)
+        assertNotNull(firstStep.frameRange)
+        assertTrue(firstStep.frameRange!!.endFrame >= firstStep.frameRange!!.startFrame)
+        assertTrue(firstStep.frameCount > 0)
 
         val zipDisk = File(tempFolder.root, "vid-e2e-1.zip").apply { writeBytes(zipBytes) }
         ZipFile(zipDisk).use { zf ->
@@ -448,6 +451,8 @@ class VideoCaptureAndPtsAlignerTest {
             entries[StreamingDiagnosticsZipPackager.FILE_MANIFEST_JSON]!!.toString(Charsets.UTF_8),
         )
         assertTrue(manifest.hasVideo)
+        assertEquals(StreamingDiagnosticsZipPackager.FILE_SCREEN_MP4, manifest.videoFile)
+        assertEquals(StreamingDiagnosticsZipPackager.FILE_VIDEO_INDEX_JSONL, manifest.videoIndexFile)
         assertFalse(manifest.videoRedactedDropped)
     }
 
@@ -472,6 +477,80 @@ class VideoCaptureAndPtsAlignerTest {
         assertEquals(VideoCaptureCoordinator.SYNC_METHOD_SYNC_MARKER, dto.syncMethod)
         assertFalse(dto.syncUncertain)
         assertTrue(dto.syncErrorMs in 1L..20L)
+    }
+
+    @Test
+    fun `calibrated coarse_window handles prepare-to-start gap and VideoPtsAligner reports honest out_of_range and partial`() {
+        val track = sampleTrack(durationMs = 1_200L, count = 76).track
+        val steps = listOf(
+            com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsStepEntry(
+                0, "pre_roll", "home", "home", tStartMs = 2_000L, tEndMs = 2_300L, durationMs = 300L,
+            ),
+            com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsStepEntry(
+                1, "act:click", "home", "player.controls", tStartMs = 2_300L, tEndMs = 2_500L, durationMs = 200L,
+            ),
+            com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsStepEntry(
+                2, "post_roll", "player.controls", "player.controls", tStartMs = 2_500L, tEndMs = 3_000L, durationMs = 500L,
+            ),
+        )
+        val (summary, jsonl) = VideoPtsAligner.buildVideoIndex(
+            requestId = "vid-cal-1",
+            track = track,
+            alignmentWindow = VideoAlignmentWindow(
+                steps = steps,
+                sessionDurationMs = 3_000L,
+                runStartedAtRelativeMs = 2_000L,
+                doneSignaledAtRelativeMs = 3_000L,
+            ),
+            syncMarkerEnabled = true,
+            syncVerificationResult = SyncMarkerVerificationResult.Failed(
+                SyncMarkerAlignmentAlgorithm.REASON_MARKER_NEVER_DETECTED,
+            ),
+        )
+        assertEquals(VideoCaptureCoordinator.SYNC_METHOD_COARSE_WINDOW, summary.syncMethod)
+        assertEquals(SyncMarkerAlignmentAlgorithm.REASON_MARKER_NEVER_DETECTED, summary.syncFailureReason)
+        val stepRecords = jsonl.lines().filter { "\"kind\":\"step\"" in it }
+            .map { VideoIndexJson.decodeFromString<VideoStepIndexRecord>(it) }
+        assertEquals(3, stepRecords.size)
+        for (rec in stepRecords) {
+            assertEquals(VideoStepIndexRecord.COVERAGE_COVERED, rec.coverageStatus)
+            assertNotNull(rec.frameRange)
+            assertTrue("Step ${rec.stepIndex} must not collapse to single last frame", rec.frameCount > 5)
+            assertTrue(rec.frameRange!!.startFrame < track.samples.lastIndex)
+        }
+
+        // Verify signed negative syncMarker offset plus honest partial and out_of_range (no last-frame clamp!).
+        val rangeSteps = listOf(
+            com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsStepEntry(
+                0, "before_video", "a", "a", tStartMs = 100L, tEndMs = 300L, durationMs = 200L,
+            ),
+            com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsStepEntry(
+                1, "partial_edge", "a", "b", tStartMs = 1_900L, tEndMs = 2_200L, durationMs = 300L,
+            ),
+            com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsStepEntry(
+                2, "after_video", "b", "c", tStartMs = 4_000L, tEndMs = 4_300L, durationMs = 300L,
+            ),
+        )
+        val (signedSummary, signedJsonl) = VideoPtsAligner.buildVideoIndex(
+            requestId = "vid-signed-1",
+            track = track,
+            alignmentWindow = VideoAlignmentWindow(steps = rangeSteps, sessionDurationMs = 4_300L),
+            syncMarkerEnabled = true,
+            syncVerificationResult = SyncMarkerVerificationResult.Verified(signedOffsetMs = -2_000L),
+        )
+        assertEquals(VideoCaptureCoordinator.SYNC_METHOD_SYNC_MARKER, signedSummary.syncMethod)
+        assertNull(signedSummary.syncFailureReason)
+        val mapped = signedJsonl.lines().filter { "\"kind\":\"step\"" in it }
+            .map { VideoIndexJson.decodeFromString<VideoStepIndexRecord>(it) }
+        assertEquals(VideoStepIndexRecord.COVERAGE_OUT_OF_RANGE, mapped[0].coverageStatus)
+        assertNull(mapped[0].frameRange)
+        assertEquals(0, mapped[0].frameCount)
+        assertEquals(VideoStepIndexRecord.COVERAGE_PARTIAL, mapped[1].coverageStatus)
+        assertNotNull(mapped[1].frameRange)
+        assertTrue(mapped[1].frameCount > 0)
+        assertEquals(VideoStepIndexRecord.COVERAGE_OUT_OF_RANGE, mapped[2].coverageStatus)
+        assertNull(mapped[2].frameRange)
+        assertEquals(0, mapped[2].frameCount)
     }
 
     @Test
@@ -500,6 +579,8 @@ class VideoCaptureAndPtsAlignerTest {
         val entries = readZipEntryNamesAndManifest(zipBytes.toByteArray())
         assertFalse(StreamingDiagnosticsZipPackager.FILE_SCREEN_MP4 in entries.first)
         assertFalse(entries.second.hasVideo)
+        assertNull(entries.second.videoFile)
+        assertNull(entries.second.videoIndexFile)
         assertTrue(entries.second.videoRedactedDropped)
         assertEquals(DiagnosticsCaptureStatuses.ABORTED_SENSITIVE, entries.second.captureStatus)
     }

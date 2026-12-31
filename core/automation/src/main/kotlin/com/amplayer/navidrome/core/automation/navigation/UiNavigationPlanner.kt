@@ -50,11 +50,12 @@ object UiNavigationPlanner {
     private val PLAYER_TARGETS: Set<String> = setOf(
         "player", "player.controls", "player.queue", "player.queue.current",
         "player.queue.item", "player.lyrics", "player.lyrics.share",
+        "player.subview.header.current", "player.subview.header.more",
     )
 
     private val SECTION_KEYS: Set<String> = setOf("sectionId", "sectionTitle", "title", "index", "align", "offsetDp")
     private val ITEM_KEYS: Set<String> = setOf(
-        "sectionId", "itemId", "trackId", "entryId", "occurrence", "title", "index", "align", "offsetDp",
+        "sectionId", "itemId", "trackId", "albumId", "entryId", "occurrence", "title", "index", "align", "offsetDp",
     )
 
     fun plan(
@@ -186,6 +187,10 @@ object UiNavigationPlanner {
                     b.add(STEP_SCROLL_TO_ITEM, target, target, itemSubset(args))
                 }
             }
+            "player.subview.header.current", "player.subview.header.more" -> {
+                if (s.isLyricsShareOpen) b.add(STEP_CLOSE_LYRICS_SHARE, "player.lyrics")
+                if (!s.isQueueOpen && !s.isLyricsOpen) b.add(STEP_OPEN_QUEUE, "player.queue", "player.queue")
+            }
             else -> UiNavigationPlannerOverlays.planExtendedPlayerTarget(s, target, b::add)
         }
     }
@@ -310,6 +315,7 @@ object UiNavigationPlanner {
                 }
             }
             target in LIBRARY_SIMPLE_SUBPAGES -> ensureLibrarySubpage(b, s, target)
+            target == "library.albums.item" -> { ensureLibrarySubpage(b, s, "library.albums"); b.add(STEP_SCROLL_TO_TARGET, target, target, itemSubset(args)) }
             target.startsWith("library.downloads.") -> { ensureLibrarySubpage(b, s, "library.downloads"); b.add(STEP_SCROLL_TO_TARGET, target, target, alignSubset(args)) }
             target == "library.starred.tab" -> { ensureLibrarySubpage(b, s, "library.starred"); b.add(STEP_SCROLL_TO_TARGET, target, target, alignSubset(args)) }
             target == "library.edit" || target.startsWith("library.row.") -> { ensureTabRoot(b, s, "library"); b.add(STEP_SCROLL_TO_TARGET, target, target, alignSubset(args)) }
@@ -422,7 +428,8 @@ object UiNavigationPlanner {
     private fun ensureLibrarySubpage(b: StepBuilder, s: UiHostSnapshot, subpage: String) {
         val cleanShell = !s.isPlayerExpanded && !s.isSettingsOpen && !s.isServersOpen && !s.isLicensesOpen
         if (cleanShell && (s.currentPage == subpage || (subpage == "library.downloads" && s.isDownloadsOpen))) return
-        if (s.currentTab != "library") {
+        val needsReset = s.currentTab != "library" || (!s.isDownloadsOpen && (!cleanShell || isDetailOrZoomOverlay(s)))
+        if (needsReset) {
             b.add(STEP_SELECT_TAB, "library", "library", mapOf("tab" to "library"))
         } else if (cleanShell && !s.isDownloadsOpen && s.currentPage.startsWith("library.") && s.currentPage != subpage) {
             b.add(STEP_NAVIGATE_BACK, "library", "navigation.back")
@@ -431,12 +438,16 @@ object UiNavigationPlanner {
     }
 
     private fun ensureTabRoot(b: StepBuilder, s: UiHostSnapshot, tab: String) {
-        if (s.currentTab != tab) {
+        val closedModal = s.isSettingsOpen || s.isServersOpen || s.isPlayerExpanded || s.isLicensesOpen
+        if (s.currentTab != tab || (!s.isDownloadsOpen && (closedModal || isDetailOrZoomOverlay(s)))) {
             b.add(STEP_SELECT_TAB, tab, tab, mapOf("tab" to tab))
-        } else if (s.currentPage != tab && !s.isSettingsOpen && !s.isServersOpen && !s.isPlayerExpanded && !s.isLicensesOpen && !s.isDownloadsOpen) {
+        } else if (s.currentPage != tab && !s.isDownloadsOpen) {
             b.add(STEP_NAVIGATE_BACK, tab, "navigation.back")
         }
     }
+
+    private fun isDetailOrZoomOverlay(s: UiHostSnapshot): Boolean =
+        s.currentPage.endsWith(".detail") || s.activeOverlay == "library.album.detail" || s.activeOverlay == "library.podcast.detail"
 
     private fun exitPlayerAndMenu(b: StepBuilder, s: UiHostSnapshot) {
         dismissUnrelatedMenu(b, s, null)

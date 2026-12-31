@@ -132,4 +132,102 @@ class ArtworkDiagnosticsBridgeTest {
         assertFalse(fluid.isAchromatic)
         assertEquals(2_300L, fluid.updatedMonoNanos)
     }
+
+    @Test
+    fun `active backdrop registry enforces PLAYER over ALBUM over FLUID priority and merges into snapshotFluid`() {
+        val fluidToken = Any()
+        val albumToken = Any()
+        val playerToken = Any()
+
+        // Register while gate is 0 (app running normally before diagnostics session starts)
+        ArtworkDiagnosticsBridge.registerActiveBackdropSeed(
+            owner = ActiveBackdropOwner.FLUID,
+            coverArtId = "cov-fluid",
+            seedArgb = 0xFF102030.toInt(),
+            pipeline = "agsl_shader",
+            isAchromatic = false,
+            token = fluidToken,
+            nowMonoNanos = 100L,
+        )
+        // Zero seedArgb is ignored; identical re-registration does not bump revision
+        ArtworkDiagnosticsBridge.registerActiveBackdropSeed(
+            owner = ActiveBackdropOwner.FLUID,
+            coverArtId = "cov-fluid",
+            seedArgb = 0,
+            pipeline = "agsl_shader",
+            token = fluidToken,
+            nowMonoNanos = 110L,
+        )
+        ArtworkDiagnosticsBridge.registerActiveBackdropSeed(
+            owner = ActiveBackdropOwner.FLUID,
+            coverArtId = "cov-fluid",
+            seedArgb = 0xFF102030.toInt(),
+            pipeline = "agsl_shader",
+            isAchromatic = false,
+            token = fluidToken,
+            nowMonoNanos = 120L,
+        )
+
+        DiagnosticsGate.enable(DiagnosticsGate.BIT_ARTWORK_FLUID)
+        val fluidSnap = ArtworkDiagnosticsBridge.snapshotFluid()
+        assertEquals(0xFF102030.toInt(), fluidSnap.seedArgb)
+        assertEquals("agsl_shader", fluidSnap.pipeline)
+        assertEquals("cov-fluid", fluidSnap.coverArtId)
+        assertEquals(1L, fluidSnap.paletteRevision)
+
+        // ALBUM overrides FLUID
+        ArtworkDiagnosticsBridge.registerActiveBackdropSeed(
+            owner = ActiveBackdropOwner.ALBUM,
+            coverArtId = "cov-album",
+            seedArgb = 0xFF204060.toInt(),
+            pipeline = ArtworkDiagnosticsBridge.PIPELINE_ANIMATED_MELT_BACKDROP,
+            isAchromatic = false,
+            token = albumToken,
+            nowMonoNanos = 200L,
+        )
+        val albumSnap = ArtworkDiagnosticsBridge.snapshotFluid()
+        assertEquals(0xFF204060.toInt(), albumSnap.seedArgb)
+        assertEquals(ArtworkDiagnosticsBridge.PIPELINE_ANIMATED_MELT_BACKDROP, albumSnap.pipeline)
+        assertEquals("cov-album", albumSnap.coverArtId)
+        assertEquals(2L, albumSnap.paletteRevision)
+
+        // PLAYER overrides ALBUM
+        ArtworkDiagnosticsBridge.registerActiveBackdropSeed(
+            owner = ActiveBackdropOwner.PLAYER,
+            coverArtId = "cov-player",
+            seedArgb = 0xFF445566.toInt(),
+            pipeline = ArtworkDiagnosticsBridge.PIPELINE_ANIMATED_MELT_BACKDROP,
+            isAchromatic = true,
+            token = playerToken,
+            nowMonoNanos = 300L,
+        )
+        val playerSnap = ArtworkDiagnosticsBridge.snapshotFluid()
+        assertEquals(0xFF445566.toInt(), playerSnap.seedArgb)
+        assertEquals(ArtworkDiagnosticsBridge.PIPELINE_ANIMATED_MELT_BACKDROP, playerSnap.pipeline)
+        assertEquals("cov-player", playerSnap.coverArtId)
+        assertTrue(playerSnap.isAchromatic)
+        assertEquals(3L, playerSnap.paletteRevision)
+
+        // Token-safe clear: stale token cannot clear PLAYER; matching token falls back to ALBUM
+        ArtworkDiagnosticsBridge.clearActiveBackdropSeed(ActiveBackdropOwner.PLAYER, Any())
+        assertEquals(0xFF445566.toInt(), ArtworkDiagnosticsBridge.snapshotFluid().seedArgb)
+        ArtworkDiagnosticsBridge.clearActiveBackdropSeed(ActiveBackdropOwner.PLAYER, playerToken)
+        assertEquals(0xFF204060.toInt(), ArtworkDiagnosticsBridge.snapshotFluid().seedArgb)
+
+        // Clearing ALBUM falls back to FLUID; newer gated palette record overrides older active slot
+        ArtworkDiagnosticsBridge.clearActiveBackdropSeed(ActiveBackdropOwner.ALBUM, albumToken)
+        assertEquals(0xFF102030.toInt(), ArtworkDiagnosticsBridge.snapshotFluid().seedArgb)
+        ArtworkDiagnosticsBridge.recordPaletteComputed(
+            coverArtId = "cov-gated",
+            seedArgb = 0xFF99AABB.toInt(),
+            isAchromatic = true,
+            nowMonoNanos = 500L,
+        )
+        val gatedNewerSnap = ArtworkDiagnosticsBridge.snapshotFluid()
+        assertEquals(0xFF99AABB.toInt(), gatedNewerSnap.seedArgb)
+        assertEquals("agsl_shader", gatedNewerSnap.pipeline)
+        assertEquals("cov-gated", gatedNewerSnap.coverArtId)
+        assertTrue(gatedNewerSnap.isAchromatic)
+        assertTrue(gatedNewerSnap.paletteRevision >= 1L)
+    }
 }

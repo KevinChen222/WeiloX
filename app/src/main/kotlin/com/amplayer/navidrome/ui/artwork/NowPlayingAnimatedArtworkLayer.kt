@@ -35,6 +35,7 @@ import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkFeathe
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkMeltGradientCanvas
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import com.amplayer.navidrome.core.designsystem.components.NowPlayingBaseMeltCanvas
+import com.amplayer.navidrome.core.designsystem.diagnostics.ActiveBackdropOwner
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Song
@@ -229,11 +230,10 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
     val albumKey = binding.album?.let(::buildAnimatedArtworkAlbumKey)
         ?: requestKey?.removeSuffix(":${AnimatedArtworkOwner.PLAYER.wireKey}")
     val liveHandoffSeed = remember(runtime, requestKey, albumKey, pageState.spec?.preferredVideoUrl(preferTall = true)) {
-        if (requestKey == null || frameHolder.frameFor(requestKey) != null) null
-        else runtime.liveHandoff.peekFor(
-            albumKey = albumKey,
-            mediaUrl = pageState.spec?.preferredVideoUrl(preferTall = true),
-            captureFrame = true,
+        if (requestKey == null) null
+        else resolveNowPlayingLiveHandoffSeed(
+            runtime.liveHandoff, albumKey, pageState.spec?.preferredVideoUrl(preferTall = true),
+            frameHolder.frameFor(requestKey) != null, pageState.cachedPosterBitmap != null,
         )
     }
     if (requestKey != null && liveHandoffSeed?.frameBitmap != null && frameHolder.frameFor(requestKey) == null) {
@@ -406,24 +406,20 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
             .onGloballyPositioned { coords -> if (coords.isAttached) layerWindowBounds = coords.boundsInWindow() },
     ) {
         val viewportAspect = if (maxHeight.value > 1f) maxWidth.value / maxHeight.value else 0.45f
-        val stageFraction = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(
-            videoAspectRatio = effectiveVideoAspectRatio,
-            viewportAspectRatio = viewportAspect,
-            isNowPlaying = true,
-        )
+        val stageFraction = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(effectiveVideoAspectRatio, viewportAspect, isNowPlaying = true)
         val meltSpec = remember(pageState.edgeSample, stageFraction, pageState.nowPlayingMeltSpec) {
             pageState.edgeSample?.let { AnimatedArtworkEdgeSampler.buildNowPlayingMeltSpec(it, stageFraction = stageFraction) }
                 ?: pageState.nowPlayingMeltSpec
         }
         val videoStageHeight = maxHeight * stageFraction
+        SyncAnimatedArtworkFluidTelemetry(
+            ActiveBackdropOwner.PLAYER, binding.album?.coverArtId ?: albumKey,
+            resolveAnimatedBackdropSeedArgb(pageState.edgeSample, meltSpec?.bottomAnchorColor),
+            pageState.edgeSample?.isAchromatic ?: false, shouldRenderDynamicLayer && !isSubViewBlocking,
+        )
 
         if (meltSpec != null && shouldRenderDynamicLayer) {
-            NowPlayingBaseMeltCanvas(
-                meltSpec = meltSpec,
-                stageFraction = stageFraction,
-                alphaProvider = meltAlphaProvider,
-                modifier = Modifier.fillMaxSize(),
-            )
+            NowPlayingBaseMeltCanvas(meltSpec, stageFraction, meltAlphaProvider, Modifier.fillMaxSize())
         }
 
         val stageTransformModifier = Modifier

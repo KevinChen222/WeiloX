@@ -103,7 +103,7 @@ internal fun NowPlayingCompactHeader(
     onOpenGoToMenu: ((Rect, String) -> Unit)? = null,
     goToMenuAnchorId: String = NOW_PLAYING_COMPACT_GOTO_ANCHOR_ID,
     onGoToAnchorBoundsChanged: ((Rect) -> Unit)? = null,
-    hideArtworkForMorph: Boolean = false,
+    hideArtworkForMorphProvider: () -> Boolean = { false },
     onArtworkBoundsChanged: ((Rect) -> Unit)? = null,
     expandProgress: () -> Float = { 1f },
     rootCoordinatesProvider: (() -> LayoutCoordinates?)? = null,
@@ -115,7 +115,7 @@ internal fun NowPlayingCompactHeader(
 
     Row(
         modifier = modifier.fillMaxWidth().testTag("now_playing_compact_header")
-            .uiAutomationTarget("player.queue.current", "card", currentSong?.title, currentSong?.id, enabled = currentSong != null, onClick = onReturnToControls)
+            .uiAutomationTarget(PLAYER_SUBVIEW_HEADER_CURRENT_TARGET_ID, "card", currentSong?.title, currentSong?.id, enabled = currentSong != null, onClick = onReturnToControls)
             .clickable(remember { MutableInteractionSource() }, null, onClick = onReturnToControls).padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -143,7 +143,7 @@ internal fun NowPlayingCompactHeader(
                             progress = expandProgress(),
                             hideForSubViewMorph = false,
                         )
-                    alpha = if (hideArtworkForMorph || !visibleForSheet) 0f else 1f
+                    alpha = if (hideArtworkForMorphProvider() || !visibleForSheet) 0f else 1f
                 },
         )
         Row(
@@ -272,7 +272,7 @@ internal fun CircularArtworkMenuTriggerButton(
     onOpenMenu: (Rect, String) -> Unit,
 ) {
     val onArtworkBlur = LocalLiquidGlassTuning.current.optics.onArtworkButton.blurRadius
-    val menuTargetId = if (testTag == "now_playing_compact_more") "player.lyrics.more" else "player.more"
+    val menuTargetId = if (testTag == "now_playing_compact_more") PLAYER_SUBVIEW_HEADER_MORE_TARGET_ID else "player.more"
     var triggerBounds by remember { mutableStateOf(Rect.Zero) }
     Box(
         modifier = Modifier.size(NOW_PLAYING_CIRCLE_BUTTON_SIZE).testTag(testTag)
@@ -474,21 +474,21 @@ internal fun WidePanelPill(
     selected: Boolean,
     testTag: String,
     onClick: () -> Unit,
+    automationTargetId: String? = null,
 ) {
     val onArtworkOptics = LocalLiquidGlassTuning.current.optics.onArtworkButton
+    val autoMod = if (automationTargetId != null) {
+        Modifier.automationTarget(automationTargetId, AutomationTargetType.BUTTON, label = label, selected = selected, onClick = onClick)
+    } else Modifier
     LiquidGlassButton(
-        onClick = onClick,
-        shape = AmShapes.Pill,
+        onClick = onClick, shape = AmShapes.Pill,
         style = if (selected) LiquidGlassStyle.PROMINENT_LIGHT else LiquidGlassStyle.ON_ARTWORK,
         tintColor = if (selected) Color.White else Color.White.copy(alpha = 0.14f),
-        blurRadius = onArtworkOptics.blurRadius,
-        refractionHeight = onArtworkOptics.refractionHeight,
-        refractionAmount = onArtworkOptics.refractionAmount,
-        allowVerticalScrollYield = false,
-        contentDescription = label,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+        blurRadius = onArtworkOptics.blurRadius, refractionHeight = onArtworkOptics.refractionHeight,
+        refractionAmount = onArtworkOptics.refractionAmount, allowVerticalScrollYield = false,
+        contentDescription = label, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
         minHeight = 32.dp,
-        modifier = Modifier.testTag(testTag),
+        modifier = Modifier.testTag(testTag).then(autoMod),
     ) {
         Text(
             text = label,

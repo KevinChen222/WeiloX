@@ -118,10 +118,16 @@ internal object UiTargetCatalogExtendedTargets {
         t("player.lyrics_button", "player", "Full-screen player lyrics mode toggle button", actions = ACT_READ_CLICK, via = listOf("player")),
         t("player.queue_button", "player", "Full-screen player Up Next queue mode toggle button", actions = ACT_READ_CLICK, via = listOf("player")),
 
+        // P0 Sub-view compact header (canonical IDs; legacy aliases: player.queue.current / player.lyrics.more)
+        t("player.subview.header.current", "player", "Compact Now Playing header track card returning to controls",
+            params = ALIGN_PARAMS, actions = listOf("read", UiNavActions.CLICK, UiNavActions.SCROLL), via = listOf("player", "player.queue", "player.lyrics")),
+        t("player.subview.header.more", "player", "Compact Now Playing header more menu trigger",
+            actions = ACT_READ_CLICK, via = listOf("player", "player.queue", "player.lyrics")),
+
         // P0 Lyrics & LyricsControlsSheet
         t("player.lyrics.canvas", "player", "Live lyrics viewport (click toggles immersive chrome; scroll browses)",
             actions = ACT_CLICK_SCROLL, via = listOf("player", "player.lyrics"), type = "custom"),
-        t("player.lyrics.more", "player", "More menu trigger inside lyrics view", actions = ACT_CLICK, via = listOf("player", "player.lyrics")),
+        t("player.lyrics.more", "player", "Legacy alias for player.subview.header.more inside lyrics view", actions = ACT_CLICK, via = listOf("player", "player.lyrics")),
         t("player.lyrics.controls_sheet", "player", "Lyrics controls modal sheet overlay",
             params = DISMISS_PARAMS, actions = ACT_OVERLAY, via = listOf("player", "player.lyrics"), type = "dialog"),
         t("player.lyrics.offset_minus", "player", "Decrease lyrics timing offset (-0.1s)", actions = ACT_CLICK, via = listOf("player.lyrics.controls_sheet")),
@@ -315,6 +321,8 @@ internal object UiTargetCatalogExtendedTargets {
         cov("nowplaying.lyrics.toggle_translation", "player.lyrics.toggle_translation", "Lyrics floating/bottom translation toggle"),
         cov("nowplaying.lyrics.toggle_romanization", "player.lyrics.toggle_romanization", "Lyrics floating/bottom romanization toggle"),
         cov("nowplaying.lyrics.share.sheet", "player.lyrics.share.sheet", "Lyrics share card modal overlay and controls"),
+        cov("nowplaying.subview.header.current", "player.subview.header.current", "Compact sub-view header track card returning to controls"),
+        cov("nowplaying.subview.header.more", "player.subview.header.more", "Compact sub-view header more menu trigger"),
     )
 
     fun resolveUnreachableReason(

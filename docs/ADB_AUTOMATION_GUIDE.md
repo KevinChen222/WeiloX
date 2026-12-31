@@ -20,7 +20,7 @@ ADB 自动化（`WeiloDebugContentProvider`，Authority `com.amplayer.navidrome.
 | 端点 | 所需权限范围 | 行为说明 |
 | :--- | :--- | :--- |
 | `/v1/capabilities` | 无（合法 UID 即可） | 上报 `sessionActive`、`sessionId`、`remainingDurationMs`、`grantedScopes`、支持的端点/方法、`mcpBridgeEnabled`、`diagnosticsGateMask` 以及已注册的诊断源/扩展。 |
-| `/v1/state` | `ui_read_nav` | 上报会话状态、生命周期标志、`currentRoute`、`activeServerId`、`playbackState`、播放/歌词/弹层顶层字段（含 **`lyricsOffsetMs`、`lyricsBlurEnabled`、`lyricsImmersive`、`lyricsShowTranslation`、`lyricsShowRomanization`、`lyricsHasTranslation`、`lyricsHasRomanization`、`lyricsHasFurigana`**）与 `hostExtras`（含 `serverKind`、`installedPluginCount`、`queueSize`、`offlineMode`、`uiRevision`、`artistPageStyle`、`activeOverlay`、`updateDialogKind`、动态封面 **`animatedArtworkOwner` / `animatedArtworkState` / `animatedArtworkActiveDecoders` / `animatedArtworkCacheHit` / `animatedArtworkVisualActive` / `animatedArtworkPauseReason`**、`usbExclusiveState`、`scrobbleHistorySyncEnabled` 与密文缓存配额）。 |
+| `/v1/state` | `ui_read_nav` | 上报会话状态、生命周期标志、`currentRoute`、`activeServerId`、`playbackState`、播放/歌词/弹层顶层字段（含 **`lyricsOffsetMs`、`lyricsBlurEnabled`、`lyricsImmersive`、`lyricsShowTranslation`、`lyricsShowRomanization`、`lyricsHasTranslation`、`lyricsHasRomanization`、`lyricsHasFurigana`**）与 `hostExtras`（含 `serverKind`、`installedPluginCount`、`queueSize`、`offlineMode`、`uiRevision`、`artistPageStyle`、`activeOverlay`、`updateDialogKind`、外观与动效只读基线 **`themeMode` / `animatedArtworkEnabled` / `animatedArtworkWifiOnly` / `animatedArtworkExternalEnabled` / `effectiveReduceMotion`**、动态封面 **`animatedArtworkOwner` / `animatedArtworkState` / `animatedArtworkActiveDecoders` / `animatedArtworkCacheHit` / `animatedArtworkVisualActive` / `animatedArtworkPauseReason`**、`usbExclusiveState`、`scrobbleHistorySyncEnabled` 与密文缓存配额）。 |
 | `/v1/requests` | 活跃会话 + 任意范围 | 列出近期追踪的自动化请求（可选 `?limit=<n>`）。 |
 | `/v1/result/<id>` | 活跃会话 + 任意范围 | 返回 `<id>` 的已完成 JSON 结果（可选 `?waitMs=<ms>`）。进行中返回 `202`（`result_not_ready`），不存在返回 `404`（`request_not_found`）。 |
 | `/v1/diagnostics/sources` | `diagnostics` | 返回 `activeGateMask` 与全部 14 项内置 `@IntoSet DiagnosticsSource` 元数据（含 `plugin.http_cache`）。 |
@@ -30,11 +30,11 @@ ADB 自动化（`WeiloDebugContentProvider`，Authority `com.amplayer.navidrome.
 | `/v1/done/<id>` | `screenrecord` | 面向 `video` 模式的阻塞式纯文本 LF 完成信号（`done\n` 或 `aborted:<reason>\n`）。 |
 | `/v1/artifacts/<requestId>` | `diagnostics`、`screenshots` 或 `screenrecord` | 通过 Provider 管道流式输出已落定的二进制 ZIP（`application/zip`）（`adb -s <SERIAL> exec-out ... > diag.zip`）。 |
 | `/v1/shots/<requestId>/<node>`（`content write`，`w`） | `screenshots` | 接收对应正整数 `<node>` 的原始 PNG 截图流（`screencap -p`）。 |
-| `/v1/recording/<id>`（`content write`，`w`） | `screenrecord` | 一次性二进制 MP4 上传流（`<= 100 MiB`；绝不接受本地文件路径）。 |
+| `/v1/recording/<id>`（`content write`，`w`） | `screenrecord` | 一次性二进制 MP4 上传流（`<= 100 MiB`；绝不接受本地文件路径），打包为 ZIP 根目录 `screen.mp4` 并写入 `manifest.json.videoFile`。 |
 | `/v1/targets` | `ui_read_nav` | 列出规范 UI 目标及其当前可达性（不可达时返回 `unreachableReason`），支持 `?q=<filter>&cursor=<c>&limit=<n>`，涵盖首页/资料库/搜索/设置/开源许可/播放页/迷你播放器/队列/歌词与 `LyricsControlsSheet`/信号路径/工具箱/本地优先引导/音源管理与多实例插件详情。 |
 | `/v1/targets/<targetId>` | `ui_read_nav` | 返回单个目标的完整参数规范、支持的动作以及实时可用状态（含 `unreachableReason` 与 `activeOverlay`）。 |
-| `/v1/visible` | `ui_read_nav` | 返回当前可见目标（含 `home`/`search`/`library`/弹层内元素）与已打开的上下文菜单项，附带 `boundsDp`、`occluded`（弹层覆盖时底层标为 `true`）、`activeOverlay`、`entryId`、`occurrence` 与 `menuOwner`。 |
-| `/v1/children/<parentId>` | `ui_read_nav` | 动态子项的分页只读列表（含 `totalCount`、`cachedCount`、`isPartial` 远端未全量加载提示），支持 `plugin.library.section(.item)`、`library.{playlists,playlist.track,albums,artists,songs}`、`player.queue.item`（含 `index`/`isCurrent`）与 `settings.licenses`。 |
+| `/v1/visible` | `ui_read_nav` | 返回当前可见目标（含 `home`/`search`/`library`/`library.albums.item`/弹层内元素）与已打开的上下文菜单项，附带 `boundsDp`、`occluded`（Zoom 详情页或弹层覆盖时底层标为 `true`）、`activeOverlay`、`entryId`、`occurrence` 与 `menuOwner`。 |
+| `/v1/children/<parentId>` | `ui_read_nav` | 动态子项的分页只读列表（含 `totalCount`、`cachedCount`、`isPartial` 远端未全量加载提示），支持 `plugin.library.section(.item)`、`library.{playlists,playlist.track,albums,artists,songs}`（其中 `library.albums` 附带零副作用只读 `hasCachedAnimatedArtwork` 提示）、`player.queue.item`（含 `index`/`isCurrent`）与 `settings.licenses`。 |
 | `/v1/actions` | `ui_read_nav` | 返回内置 `AutomationTargetType` 默认动作集及已注册的 `@IntoSet AutomationActionAdapter`。 |
 | `/v1/tools` | 活跃会话 + 任意范围 | 列出自描述业务工具（`id`、`description`、`parametersSchema`、`returnSchema`、`requiredScopes`、`sideEffectLevel`、`sourcePluginId`）。 |
 
@@ -49,8 +49,8 @@ ADB 自动化（`WeiloDebugContentProvider`，Authority `com.amplayer.navidrome.
 | `act` | `ui_act`（+ 采集所需范围） | 对 `--arg <targetId>`（缺 `--arg` 时兼容回退读取 `--extra target:s:...` 或 `--extra targetId:s:...`，但**强烈推荐始终使用 `--arg <targetId>`**）分发 `click`、`long_click`、`toggle`/`enable`/`disable`、`set_option`、`set_slider`、`input_text`、`submit`、`scroll`、`dismiss`（含 `act --arg player --extra action:s:dismiss` 语义收起全屏播放页）与 `back`；支持附加 `capture:s:trace\|shots\|video`、`preRollMs`、`postRollMs`。 |
 | `plan` | `ui_read_nav` | 计算到达 `--arg <targetId>` 的确定性正常路径步骤序列，不修改 UI 状态。 |
 | `goto` | `ui_read_nav`（+ 采集范围） | 按正常路径导航至 `--arg <targetId>` 并等待稳定（`actionExecuted = false`），支持 `align`、`offsetDp`、`stickyState`、`entryId`、`occurrence` 及单次诊断参数。 |
-| `prepare` | 对应采集范围 | 准备诊断采集会话（`--extra capture:s:trace\|shots\|video`，可选 `sources`、`checkpoints`、`preRollMs`、`postRollMs`、`syncMarker`、`requestId`）。 |
-| `start` | 已准备好的活跃会话 | 执行已准备好的诊断会话（`--arg <requestId>`），提交 ZIP 归档包并返回 `summary` 与 `artifactUri`。 |
+| `prepare` | 对应采集范围 | 准备诊断采集会话（`--extra capture:s:trace\|shots\|video`，可选 `sources`、`checkpoints`、`preRollMs`、`postRollMs`、`syncMarker`、`requestId`）。活跃冲突返回 `409 diagnostics_session_already_active`；已中止或已终结且无已提交写变更的旧 `requestId` 会自动清理旧会话与临时目录并允许重新准备（含已提交写变更返回 `409 request_conflict`）。 |
+| `start` | 已准备好的活跃会话 | 执行已准备好的诊断会话（`--arg <requestId>`），提交 ZIP 归档包并返回 `summary` 与 `artifactUri`；重复/非法状态精确返回 `409 diagnostics_session_already_started`（运行中）、`409 diagnostics_session_aborted`（已中止）或 `409 diagnostics_session_finalized`（已终结）。 |
 | `wait` | `ui_read_nav`（诊断条件另需 `diagnostics`） | 在 `timeoutMs` 内轮询，直至满足 UI 条件（`visible`/`gone`/`enabled`/`settled`/`page`/`menu_open`/`menu_closed`/`checked`/`selected`）或**播放/诊断条件**（`playback_state`、`position_gte_ms`、`scrobble_delivered_gte`、`scrobble_pending_eq`、`drm_prewarm_hits_gte`，支持 `serverId`/`pluginId` 过滤）。 |
 | `assert` | `ui_read_nav`（诊断条件另需 `diagnostics`） | 校验 `--arg <targetId>` 的属性预期（`visible`、`enabled`、`checked`、`selected`、`occluded`、`settled`、`label`、`page`、`menuOwner`、`entryId`、`stickyPinned`）及上述播放/诊断条件。 |
 | `invoke` | 工具 `requiredScopes` | 调用宿主审计工具（`--arg <toolId>`、`--extra requestId:s:<id>`）。在 ADB 与回环 MCP 上一致暴露全部 **26 项内置工具**：6 项歌单工具、13 项 `plugin.*` 工具、4 项 `scrobble.*`/`runtime.playback.scrobble_e2e`、`playback.control`、`source.activate` 与 `diagnostics.snapshot`。 |
@@ -157,10 +157,10 @@ adb -s "$SERIAL" shell content call --uri content://com.amplayer.navidrome.debug
 
 | 区域 | 规范 `targetId` | 说明与保护策略 |
 | :--- | :--- | :--- |
-| **首页与详情页** | `home.hero.card`、`home.section.item`、`library.album.detail`（兼容别名 `album.detail`）、`library.album.detail.{back,share,more,play,shuffle,artist,track,track_more}`、`library.playlist.detail.{play,shuffle}` | 首页卡片走真实点击/Zoom 导航；专辑详情上报吸顶遥测（`albumDetailFirstVisibleIndex`、`albumDetailTopBarPinned`、`stickyPinned`）；`track`/`track_more` 支持 `songId`/`trackId`/`title`/`index` 自动滚入可视区后点击 |
+| **首页与详情页** | `home.hero.card`、`home.section.item`、`library.albums.item`（网格/列表专辑卡片，走真实 Zoom 锚点展开）、`library.album.detail`（兼容别名 `album.detail`；在 `library.albums` 传入 `title` 时可自动定位点击对应 `library.albums.item`）、`library.album.detail.{back,share,more,play,shuffle,artist,track,track_more}`、`library.playlist.detail.{play,shuffle}` | 首页与专辑卡片走真实点击/Zoom 导航；专辑详情上报吸顶遥测（`albumDetailFirstVisibleIndex`、`albumDetailTopBarPinned`、`stickyPinned`）；`track`/`track_more` 支持 `songId`/`trackId`/`title`/`index` 自动滚入可视区后点击 |
 | **引导与音源管理** | `onboarding.{root,local_folder,import_plugin,add_plugin_instance,restore_backup,saved_source,plugin_import.file,plugin_import.url}`、`servers.manage.{list,add_source,source_row,switch_source,shares}`、`servers.quick_switcher.{trigger,panel,item}`、`servers.shares.{sheet,refresh,item,copy,send,delete}`、`servers.plugin.{section,add_instance,item,detail.*}` | `servers.quick_switcher.item` 暴露于 `/v1/visible`（支持 `entryId`/`serverId`/`title`）；`servers.manage.switch_source` 自动 `scrollToItem` 定位后再切源；鉴权/凭据/删除/卸载/迁移操作标记 `protectedFromMutation = true` |
-| **播放页与歌词** | `player.collapse`（或 `act player --extra action:s:dismiss`）、`player.{play_pause,previous,next,seek_bar,favorite,more,signal_path,toolbox,lyrics_button,queue_button}`、`mini_player.{root,artwork,play_pause,next}`、`player.lyrics.{canvas,more,toggle_translation,toggle_romanization,controls_sheet,offset_minus,offset_value,offset_plus,blur_toggle,keep_screen_on_toggle,refetch,share_button,controls_close}`、`player.lyrics.share.{sheet,close,selector,line,theme,toggle_translation,save_gallery,system_send,status}` | `player.collapse` / `player` `dismiss` 走真实收起过渡动效；`toggle_translation`/`toggle_romanization` 支持 `read`/`click`/`toggle`/`enable`/`disable` 并同步 `/v1/state`；分享弹层支持 `dismiss`（`back`/`button`） |
-| **队列、菜单与设置** | `player.queue.{shuffle,repeat,autoplay,history,item}`、`player.menu.{lyrics_controls,share_lyrics,media_info,goto_album,goto_artist,add_to_playlist,cache,favorite,share}`、`library.playlist.track.more.*`、`player.signal_path.*`、`player.toolbox.*`、`settings.{about.licenses,licenses*,appearance.theme_mode,appearance.animated_artwork_*,personalization.artist_page_style,personalization.play_pause_fade*,audio.usb_*,playback.scrobble_history_sync,storage.encrypted_segment_cache_*,system.export_plugin_logs,system.background_keepalive}`、`library.{row.*,edit,starred.tab,downloads.*}`、`tab.{home,library,search}` | 实况着色器/歌词页切勿依赖 `uiautomator dump`，一律优先使用 `/v1/visible` + `/v1/state`；`usb_device_picker` 与 `animated_artwork_external_url` 标记 `protectedFromMutation = true` |
+| **播放页与歌词** | `player.collapse`（或 `act player --extra action:s:dismiss`）、`player.{play_pause,previous,next,seek_bar,favorite,more,signal_path,toolbox,lyrics_button,queue_button}`、`player.subview.header.{current,more}`（兼容旧别名 `player.queue.current`、`player.lyrics.more`）、`mini_player.{root,artwork,play_pause,next}`、`player.lyrics.{canvas,toggle_translation,toggle_romanization,controls_sheet,offset_minus,offset_value,offset_plus,blur_toggle,keep_screen_on_toggle,refetch,share_button,controls_close}`、`player.lyrics.share.{sheet,close,selector,line,theme,toggle_translation,save_gallery,system_send,status}` | `player.collapse` / `player` `dismiss` 走真实收起过渡动效；歌词专注模式 5 秒自动隐藏底栏后执行 `act` 会自动唤醒底栏控件再点击；`toggle_translation`/`toggle_romanization` 支持 `read`/`click`/`toggle`/`enable`/`disable` 并同步 `/v1/state`；分享弹层支持 `dismiss`（`back`/`button`） |
+| **队列、菜单与设置** | `player.queue.{shuffle,repeat,autoplay,history,item}`、`player.menu.{lyrics_controls,share_lyrics,media_info,goto_album,goto_artist,add_to_playlist,cache,favorite,share}`、`library.playlist.track.more.*`、`player.signal_path.*`、`player.toolbox.*`、`settings.{about.licenses,licenses*,appearance.theme_mode,appearance.animated_artwork_*,personalization.artist_page_style,personalization.play_pause_fade*,audio.usb_*,playback.scrobble_history_sync,storage.encrypted_segment_cache_*,system.export_plugin_logs,system.background_keepalive}`、`library.{row.*,edit,starred.tab,downloads.*}`、`tab.{home,library,search}` | 实况着色器/歌词页切勿依赖 `uiautomator dump`，一律优先使用 `/v1/visible` + `/v1/state`；设置项支持 `read`/`toggle`/`enable`/`disable`/`set`/`set_option` 屏外自动滚入；`usb_device_picker` 与 `animated_artwork_external_url` 标记 `protectedFromMutation = true` |
 
 ---
 
@@ -171,14 +171,14 @@ adb -s "$SERIAL" shell content call --uri content://com.amplayer.navidrome.debug
 > [!IMPORTANT]
 > **转场动效 / 共享元素 / 预测性返回验证铁律**：验证页面展开与收起动画、共享元素形变（shared-element morph / Mochi card-expand）或系统预测性返回（predictive back）时，**必须走真实用户交互路径**（通过 `act` 点击可见入口行与返回按钮，或直接注入真机触控 / 系统返回手势；`goto library.downloads` 在资料库行可见时亦优先走真实 `library.row.downloads` 点击以触发 `mochiCardExpandRegistry` 锚点捕获，而非直接跳过转场）。`goto` 主要用于静态落地页巡检、滚动状态定位或准备前置页面状态；实时着色器/歌词页不建议依赖 `uiautomator dump`。
 >
-> **采集增强说明**：`capture:trace|shots|video` 同时支持 `goto` 与任意 `act` 命令并在 `steps.jsonl` 中记录 `preRollMs`/`postRollMs`；`shots` 模式在 `summary.json` 中单独统计宿主截图等待期（`hostWaitDurationMs`、`hostWaitDroppedFrames`、`hostWaitGapEvents`）与真实 UI 掉帧（`uiDroppedFrames`）；`logs.jsonl` 以原生 JSON 对象输出 `snapshot` 字段（不再双重转义）。
+> **采集增强说明**：`capture:trace|shots|video` 同时支持 `goto` 与任意 `act` 命令并在 `steps.jsonl` 中记录 `preRollMs`/`postRollMs`；`summary.json` 统一上报有效执行期帧率与掉帧指标（`timedFrameCount`、`missedVsyncFrames`、`telemetryDroppedFrames`、`uiDroppedFrames = missedVsyncFrames + telemetryDroppedFrames`、`p50FrameMs`、`p95FrameMs`、`p99FrameMs`、`maxFrameMs`、`maxFrameIntervalMs`），并将 `prepare -> start` 准备期噪音隔离到 `preSessionMetrics`（不混入顶层 `jankyFrameCount` 与 `jank_burst_suspect`），同时提供 `preRollMetrics`/`actionMetrics`/`postRollMetrics` 分阶段指标；`shots` 模式额外单独统计宿主截图等待期（`hostWaitDurationMs`、`hostWaitDroppedFrames`、`hostWaitGapEvents`）；`logs.jsonl` 以原生 JSON 对象输出 `snapshot` 字段（不再双重转义）；`video` 模式在 `manifest.json` 中显式声明主视频路径 `videoFile: "screen.mp4"` 与 `videoIndexFile: "video-index.jsonl"`。
 
 | 模式 | 所需权限范围 | 摘要说明 |
 | :--- | :--- | :--- |
 | `off` | 无 | 默认模式。普通导航，无任何诊断开销。 |
 | `trace` | `diagnostics`（若导航则需 `ui_read_nav`） | 时钟锚点、`steps.jsonl`、增量编码的 `frames.jsonl`、脱敏 `logs.jsonl` 与 `summary.json`。 |
 | `shots` | `screenshots`（若导航则需 `ui_read_nav`） | `trace` + 经由 `/v1/shots/<requestId>/<node>` 流式回传的检查点同步 PNG 截图。 |
-| `video` | `screenrecord`（若导航则需 `ui_read_nav`） | `trace` + 经由 `/v1/recording/<id>` 上传并在 `video-index.jsonl` 中建立索引的 `screenrecord` MP4。进入敏感页面时自动中止并丢弃视频。 |
+| `video` | `screenrecord`（若导航则需 `ui_read_nav`） | `trace` + 经由 `/v1/recording/<id>` 上传为 `screen.mp4`（`manifest.json.videoFile = "screen.mp4"`）并在 `video-index.jsonl` 中建立索引的 `screenrecord` MP4（支持 `--extra syncMarker:s:true` 120Hz 角落标记自动对齐）。进入敏感页面时自动中止并丢弃视频（`videoFile = null`）。 |
 
 ### 按源选择性采集示例
 
@@ -225,6 +225,8 @@ adb -s "$SERIAL" exec-out "content read --uri content://com.amplayer.navidrome.d
 ### C. `video` 采集（`prepare` -> `ready` -> `screenrecord` + `/v1/done` + `SIGINT` + `/v1/recording` -> 拉取 ZIP）
 
 > **隐私警告（`screenrecord` 权限范围）**：`screenrecord` 会录制整个可见 Android 屏幕，务必保留 `trap` 发送 `SIGINT` 并清理临时目录。
+>
+> **Windows PowerShell 注意事项**：在 PowerShell 中向 `adb -s $SERIAL shell` 传入多行设备端 sh 脚本时，**务必使用单引号 here-string `@' ... '@`**（不要用双引号 `@" ... "@`），防止 PowerShell 提前展开设备端变量（如 `$d`、`$rec`、`$$`、`$sp`、`$DONE_LINE`），并通过 `$script.Replace('__REQ_ID__', $REQ_ID)` 注入请求 ID；同时将 `\r\n` 规范为 `\n` 后再传给 `adb shell`。ZIP 内主录屏路径统一为根目录 **`screen.mp4`**（同步记录于 `manifest.json.videoFile`）。
 
 ```bash
 REQ_ID="video-lib-001"

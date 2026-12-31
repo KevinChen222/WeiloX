@@ -84,4 +84,29 @@ class BrowseNavigatorTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `shouldDismissZoomOnPush dismisses active zoom for non-same-source routes and keeps same detail`() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val zoom = AlbumZoomController(
+                scope = scope,
+                awaitNextFrame = { CompletableDeferred<Unit>().await() },
+            )
+            assertFalse(shouldDismissZoomOnPush(zoom, BrowseRoute.LibrarySub(com.amplayer.navidrome.ui.LibrarySubPage.ALL_ALBUMS)))
+
+            zoom.open(
+                album = Album(id = "alb-1", serverId = srv1, title = "Album 1", displayArtist = "Artist 1"),
+                anchor = anchor,
+            )
+
+            assertFalse(shouldDismissZoomOnPush(zoom, BrowseRoute.AlbumDetail(srv1, "alb-1")))
+            assertTrue(shouldDismissZoomOnPush(zoom, BrowseRoute.AlbumDetail(srv1, "alb-2")))
+            assertTrue(shouldDismissZoomOnPush(zoom, BrowseRoute.LibrarySub(com.amplayer.navidrome.ui.LibrarySubPage.ALL_ALBUMS)))
+            assertTrue(shouldDismissZoomOnPush(zoom, BrowseRoute.ArtistDetail(srv1, "art-1", "Artist 1")))
+            assertTrue(shouldDismissZoomOnPush(zoom, BrowseRoute.TabRoot))
+        } finally {
+            scope.cancel()
+        }
+    }
 }

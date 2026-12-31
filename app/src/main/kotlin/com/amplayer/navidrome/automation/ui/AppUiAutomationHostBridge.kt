@@ -20,8 +20,11 @@ import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.SourceRegistry
+import com.amplayer.navidrome.data.AnimatedArtworkPreferencesRepository
+import com.amplayer.navidrome.data.AnimatedArtworkPrefsSnapshot
 import com.amplayer.navidrome.data.ArtistPageStyle
 import com.amplayer.navidrome.ui.LibrarySubPage
+import com.amplayer.navidrome.ui.artwork.AnimatedArtworkWarmCache
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import com.amplayer.navidrome.ui.server.LegacyMigrationUiBridge
 import java.util.Locale
@@ -44,6 +47,8 @@ class AppUiAutomationHostBridge internal constructor(
     private val sourceRegistry: SourceRegistry? = null,
     private val legacyMigrationBridge: LegacyMigrationUiBridge? = null,
     private val libraryRepository: LibraryRepository? = null,
+    private val animatedArtworkWarmCache: AnimatedArtworkWarmCache? = null,
+    private val animatedArtworkPreferences: AnimatedArtworkPreferencesRepository? = null,
 ) : UiAutomationHostBridge {
 
     @Inject
@@ -56,16 +61,24 @@ class AppUiAutomationHostBridge internal constructor(
         optionalSourceRegistry: Optional<SourceRegistry>,
         optionalLegacyMigrationBridge: Optional<LegacyMigrationUiBridge>,
         libraryRepository: LibraryRepository,
+        animatedArtworkWarmCache: AnimatedArtworkWarmCache,
+        animatedArtworkPreferences: AnimatedArtworkPreferencesRepository,
     ) : this(
         registry, playbackController, targetRegistry, stepHandlers, AndroidUiDispatcher.Main,
         optionalPluginManager.orElse(null), optionalSourceRegistry.orElse(null),
         optionalLegacyMigrationBridge.orElse(null), libraryRepository,
+        animatedArtworkWarmCache, animatedArtworkPreferences,
     )
 
     private val stepExecutor = AppUiAutomationStepExecutor(registry, playbackController, stepHandlers, uiDispatcher, sourceRegistry, libraryRepository)
     private val scrollExecutor = AppUiAutomationScrollExecutor(registry, playbackController)
     private val actionExecutor = AppUiAutomationActionExecutor(registry, targetRegistry, playbackController, stepExecutor, scrollExecutor, uiDispatcher)
-    private val childrenProvider = AppUiAutomationChildrenProvider(playbackController, registry, libraryRepository, sourceRegistry)
+    private val childrenProvider = AppUiAutomationChildrenProvider(
+        playbackController, registry, libraryRepository, sourceRegistry,
+        animatedArtworkWarmCache?.let { cache ->
+            { album -> cache.peekHasCachedReadOnly(album, animatedArtworkPreferences?.latestSnapshot ?: AnimatedArtworkPrefsSnapshot()) }
+        },
+    )
 
     override fun currentSnapshot(): UiHostSnapshot {
         val bindings = registry.bindings ?: return UiHostSnapshot(
@@ -288,15 +301,11 @@ class AppUiAutomationHostBridge internal constructor(
         }
         val activeOverlay = resolveActiveOverlayId(bindings, registry)
         val (settledNow, settleReasonNow) = resolveSettleState(bindings)
-        val matchingRegistered = filterRegisteredTargets(registry.findTargetsById(normalizedId), params)
+        val resolvedId = AppUiAutomationTargetPrepSupport.resolveAliasTargetId(registry, bindings, normalizedId)
+        val matchingRegistered = filterRegisteredTargets(registry.findTargetsById(resolvedId), params)
         if (matchingRegistered.size > 1) {
             val candidates = matchingRegistered.mapIndexed { idx, target ->
-                UiCandidateItem(
-                    entryId = target.entryId,
-                    occurrence = target.occurrence ?: (idx + 1),
-                    title = target.label ?: target.dataId ?: target.targetId,
-                    index = idx,
-                )
+                UiCandidateItem(target.entryId, target.occurrence ?: (idx + 1), target.label ?: target.dataId ?: target.targetId, index = idx)
             }
             return UiTargetInspection(
                 found = true, visible = true, candidates = candidates,
@@ -310,28 +319,18 @@ class AppUiAutomationHostBridge internal constructor(
                 (viewportHeight <= 0f || (rect.bottom > 0f && rect.top < viewportHeight))
             val occluded = isTargetOccludedByOverlay(target.targetId, bindings, registry)
             return UiTargetInspection(
-                found = true,
-                visible = visible,
-                enabled = target.enabled,
-                checked = target.checked,
-                selected = target.selected,
-                occluded = occluded,
-                settled = settledNow,
-                settleReason = settleReasonNow,
-                activeOverlay = activeOverlay,
-                label = target.label,
-                entryId = target.entryId,
-                boundsDp = rect?.toUiRectDp(density),
+                found = true, visible = visible, enabled = target.enabled, checked = target.checked,
+                selected = target.selected, occluded = occluded, settled = settledNow,
+                settleReason = settleReasonNow, activeOverlay = activeOverlay, label = target.label,
+                entryId = target.entryId, boundsDp = rect?.toUiRectDp(density),
                 properties = target.value?.let { mapOf("value" to it) }.orEmpty(),
             )
         }
-
         if (activeOverlay == normalizedId) {
             val sheetRect = registry.findTargetsById("$normalizedId.sheet").firstOrNull()?.boundsPx
             return UiTargetInspection(
                 found = true, visible = true, enabled = true, settled = settledNow,
-                settleReason = settleReasonNow, activeOverlay = activeOverlay,
-                boundsDp = sheetRect?.toUiRectDp(density),
+                settleReason = settleReasonNow, activeOverlay = activeOverlay, boundsDp = sheetRect?.toUiRectDp(density),
             )
         }
         val pageInfo = resolveHostPage(bindings)
@@ -363,17 +362,12 @@ class AppUiAutomationHostBridge internal constructor(
         actionExecutor.executeAction(targetId, action, params)
     }
 
-    private fun inspectLibraryStickyHeader(
-        bindings: AppShellAutomationBindings,
-        density: Float,
-    ): UiTargetInspection {
+    private fun inspectLibraryStickyHeader(bindings: AppShellAutomationBindings, density: Float): UiTargetInspection {
         val (settledNow, settleReasonNow) = resolveSettleState(bindings)
         return buildLibraryStickyHeaderInspection(
             container = registry.findScrollContainer("library"),
             registered = registry.findTargetsById("library.header.title").firstOrNull(),
-            density = density,
-            settled = settledNow,
-            settleReason = settleReasonNow,
+            density = density, settled = settledNow, settleReason = settleReasonNow,
             activeOverlay = resolveActiveOverlayId(bindings, registry),
         )
     }
@@ -388,30 +382,24 @@ class AppUiAutomationHostBridge internal constructor(
         val item = menu.visibleMenuItems.firstOrNull { it.id == actionId }
             ?: return UiTargetInspection(found = false, visible = false, menuOwner = menu.activeAnchorId, settled = menu.isSettledOpen)
         return UiTargetInspection(
-            found = true,
-            visible = menu.isSettledOpen,
-            enabled = item.enabled,
-            settled = menu.isSettledOpen,
-            label = item.label,
-            menuOwner = menu.activeAnchorId,
-            boundsDp = item.boundsPx?.toUiRectDp(density),
+            found = true, visible = menu.isSettledOpen, enabled = item.enabled, settled = menu.isSettledOpen,
+            label = item.label, menuOwner = menu.activeAnchorId, boundsDp = item.boundsPx?.toUiRectDp(density),
         )
     }
 
-    private fun filterRegisteredTargets(
-        all: List<RegisteredUiTarget>,
-        params: Map<String, String>,
-    ): List<RegisteredUiTarget> = AppUiAutomationDetailAndServerSupport.filterTargetsWithParams(all, params)
+    private fun filterRegisteredTargets(all: List<RegisteredUiTarget>, params: Map<String, String>): List<RegisteredUiTarget> =
+        AppUiAutomationDetailAndServerSupport.filterTargetsWithParams(all, params)
 
     private fun isUiTransitionSettled(bindings: AppShellAutomationBindings): Boolean {
         val player = bindings.playerSheetState
         val playerSettled = !player.isDragging && (!player.isVisible || player.isSettledExpanded)
+        val subViewSettled = !bindings.nowPlayingUiController.isSubViewTransitioning
         val modalSettled = bindings.navState.modalOverlay == bindings.navState.renderedModalOverlay &&
             bindings.isModalSettledProvider()
         val menu = resolveActiveContextMenu(bindings)
         val menuSettled = menu == null || !menu.isVisible || menu.isSettledOpen
         val zoomSettled = bindings.albumZoomController?.isTransitioning != true
-        return playerSettled && modalSettled && menuSettled && zoomSettled
+        return playerSettled && subViewSettled && modalSettled && menuSettled && zoomSettled
     }
 
     private fun resolveSettleState(bindings: AppShellAutomationBindings): Pair<Boolean, String> = when {
@@ -420,8 +408,7 @@ class AppUiAutomationHostBridge internal constructor(
         else -> true to "settled"
     }
 
-    private fun isHostSettled(bindings: AppShellAutomationBindings): Boolean =
-        isUiTransitionSettled(bindings)
+    private fun isHostSettled(bindings: AppShellAutomationBindings): Boolean = isUiTransitionSettled(bindings)
 
     private fun isActiveRouteLoading(bindings: AppShellAutomationBindings): Boolean {
         if (AppUiAutomationDetailAndServerSupport.isZoomedDetailLoading(bindings)) return true
@@ -433,8 +420,7 @@ class AppUiAutomationHostBridge internal constructor(
                 (route.serverId.isPluginId && vm.observePluginArtistSections(route.serverId, route.artistId).value is com.amplayer.navidrome.ui.browse.PluginArtistSectionsLoadState.Loading)
             is BrowseRoute.PodcastDetail -> vm.observePodcastRouteState(route.serverId, route.podcastId).value.isLoading
             is BrowseRoute.LibrarySub -> when (val sub = route.page) {
-                is LibrarySubPage.CUSTOM_SECTION ->
-                    vm.pluginLibraryState.value.customSections[sub.sectionId]?.isLoading == true
+                is LibrarySubPage.CUSTOM_SECTION -> vm.pluginLibraryState.value.customSections[sub.sectionId]?.isLoading == true
                 else -> false
             }
             else -> false
@@ -445,9 +431,7 @@ class AppUiAutomationHostBridge internal constructor(
         private const val METADATA_SETTLE_GRACE_MS: Long = 300L
 
         val IOS27_ONLY_ARTIST_TARGET_IDS: Set<String> = setOf(
-            "library.artist.detail.share",
-            "library.artist.detail.info",
-            "library.artist.detail.latest_release",
+            "library.artist.detail.share", "library.artist.detail.info", "library.artist.detail.latest_release",
         )
 
         fun resolveUnavailableArtistStyleTargets(artistPageStyle: ArtistPageStyle): Set<String> =
@@ -484,6 +468,7 @@ class AppUiAutomationHostBridge internal constructor(
             "player", "player.collapse", "player.controls", "player.play_pause", "player.previous", "player.next",
             "player.seek_bar", "player.favorite", "player.more", "player.signal_path", "player.toolbox",
             "player.lyrics_button", "player.queue_button", "player.queue", "player.queue.current",
+            "player.subview.header.current", "player.subview.header.more",
             "player.queue.item", "player.queue.shuffle", "player.queue.repeat", "player.queue.autoplay",
             "player.queue.history", "player.lyrics", "player.lyrics.canvas", "player.lyrics.more",
             "player.lyrics.toggle_translation", "player.lyrics.toggle_romanization", "player.lyrics.controls_sheet",

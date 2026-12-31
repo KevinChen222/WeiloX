@@ -92,20 +92,19 @@ internal fun NowPlayingPortraitStage(
     var lastMeasuredLyricsScrubberTopInRoot by remember { mutableStateOf<Float?>(null) }
 
     val canMorphArtwork = controlsHeroRect != null && chromeState.compactHeaderArtRect != null
+    val hasDynamicArtworkProvider: () -> Boolean = remember(animatedHandoffProvider) {
+        { (animatedHandoffProvider?.invoke() ?: 0f) > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD }
+    }
     val isMorphingArtworkProvider: () -> Boolean = remember(detailProgress, canMorphArtwork) {
         { canMorphArtwork && NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(detailProgress.value) }
     }
-    val hideCompactArtworkForMorph by remember(detailProgress, canMorphArtwork, chromeState.compactHeaderArtRect, animatedHandoffProvider) {
-        derivedStateOf {
-            val hasDynamic = (animatedHandoffProvider?.invoke() ?: 0f) > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD
-            (canMorphArtwork || (hasDynamic && chromeState.compactHeaderArtRect != null)) &&
-                NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(detailProgress.value)
-        }
+    val hideCompactArtworkForMorphProvider: () -> Boolean = remember(detailProgress, canMorphArtwork, chromeState.compactHeaderArtRect, hasDynamicArtworkProvider) {
+        { (canMorphArtwork || (hasDynamicArtworkProvider() && chromeState.compactHeaderArtRect != null)) && NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(detailProgress.value) }
     }
-    val isMorphMounted by remember(detailProgress, canMorphArtwork, chromeState.subView) {
+    val isMorphMounted by remember(detailProgress, canMorphArtwork, chromeState.subView, hasDynamicArtworkProvider) {
         derivedStateOf {
-            canMorphArtwork && NowPlayingSubViewCoverShadowMath.shouldMountMorphLayers(
-                detailProgress.value, chromeState.subView == NowPlayingSubView.CONTROLS, detailProgress.isRunning,
+            NowPlayingSubViewStagingPolicy.shouldMountStaticMorphLayers(
+                canMorphArtwork, hasDynamicArtworkProvider(), detailProgress.value, chromeState.subView == NowPlayingSubView.CONTROLS, detailProgress.isRunning,
             )
         }
     }
@@ -113,6 +112,7 @@ internal fun NowPlayingPortraitStage(
     val showDetailLayer by remember(detailProgress, chromeState.subView) { derivedStateOf { detailProgress.value > 0.00002f || chromeState.subView != NowPlayingSubView.CONTROLS } }
     val isSubViewMorphing by remember(detailProgress) { derivedStateOf { detailProgress.isRunning || detailProgress.value < 0.99f } }
     val isClosingDetailToControls = chromeState.subView == NowPlayingSubView.CONTROLS
+    val isDetailPanelMounted = rememberPortraitDetailPanelMounted(showDetailLayer, isClosingDetailToControls, detailProgress, hasDynamicArtworkProvider)
     val coverProgressProvider: () -> Float = remember(detailProgress) {
         { NowPlayingSubViewCoverShadowMath.coverProgressFromDetailProgress(detailProgress.value) }
     }
@@ -219,7 +219,7 @@ internal fun NowPlayingPortraitStage(
                     onOpenGoToMenu = { bounds, anchorId -> stageActions.onOpenGoToMenu(bounds, true, anchorId) },
                     goToMenuAnchorId = NOW_PLAYING_COMPACT_GOTO_ANCHOR_ID,
                     onGoToAnchorBoundsChanged = stageActions.onCompactGoToAnchorRectChanged,
-                    hideArtworkForMorph = hideCompactArtworkForMorph,
+                    hideArtworkForMorphProvider = hideCompactArtworkForMorphProvider,
                     expandProgress = expandProgress,
                     rootCoordinatesProvider = rootCoordinatesProvider,
                     onArtworkBoundsChanged = { rect ->
@@ -235,130 +235,130 @@ internal fun NowPlayingPortraitStage(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                NowPlayingDetailPanelStack(
-                    targetPanel = chromeState.activeDetailTargetPanel,
-                    detailProgressProvider = detailPanelProgressProvider,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .graphicsLayer {
-                            val progress = detailProgress.value.coerceIn(0f, 1f)
-                            val detailAlpha = computeDetailPanelContentAlpha(progress, animatedHandoffProvider?.invoke() ?: 0f, isClosingDetailToControls)
-                            val t1 = computeRevealStage1(revealProvider())
-                            alpha = detailAlpha * PlayerSheetMotionMath.smoothstep(t1)
-                            translationY = (1f - progress) * 72.dp.toPx() +
-                                (1f - PlayerSheetMotionMath.easeOutCubic(t1)) * 14.dp.toPx()
+                if (isDetailPanelMounted) {
+                    NowPlayingDetailPanelStack(
+                        targetPanel = chromeState.activeDetailTargetPanel,
+                        detailProgressProvider = detailPanelProgressProvider,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                val progress = detailProgress.value.coerceIn(0f, 1f)
+                                val detailAlpha = computeDetailPanelContentAlpha(progress, animatedHandoffProvider?.invoke() ?: 0f, isClosingDetailToControls)
+                                val t1 = computeRevealStage1(revealProvider())
+                                alpha = detailAlpha * PlayerSheetMotionMath.smoothstep(t1)
+                                translationY = (1f - progress) * 72.dp.toPx() +
+                                    (1f - PlayerSheetMotionMath.easeOutCubic(t1)) * 14.dp.toPx()
+                            },
+                        queueContent = {
+                            renderQueuePanel(
+                                Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = NOW_PLAYING_HORIZONTAL_PADDING)
+                                    .padding(bottom = consoleMetrics.reservedHeight),
+                            )
                         },
-                    queueContent = {
-                        renderQueuePanel(
-                            Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = NOW_PLAYING_HORIZONTAL_PADDING)
-                                .padding(bottom = consoleMetrics.reservedHeight),
-                        )
-                    },
-                    lyricsContent = {
-                        // Full-height Lyrics viewport behind the bottom controls overlay so
-                        // hiding/revealing controls never shifts the active lyric line's Y.
-                        // Use pointerInput (not clickable) so child semantics/testTags
-                        // inside AppleMusicLyricsView are never merged or hidden.
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .onGloballyPositioned { coords ->
-                                    lyricsViewportTopInRoot = coords.positionInRoot().y
-                                }
-                                .pointerInput(lyricsControlsState) {
-                                    detectTapGestures(
-                                        onTap = {
-                                            if (!lyricsControlsState.controlsVisible) {
-                                                lyricsControlsState.show()
-                                            }
-                                        },
-                                    )
-                                },
-                        ) {
-                            val portraitControlsFadeRange: (Float) -> ClosedFloatingPointRange<Float> =
-                                { viewportHeightPx ->
-                                    val fallbackTopPx = (viewportHeightPx - with(density) { consoleMetrics.reservedHeight.toPx() })
-                                        .coerceAtLeast(0f)
-                                    val measuredTopPx =
-                                        if (lyricsViewportTopInRoot != null && lastMeasuredLyricsScrubberTopInRoot != null) {
-                                            (lastMeasuredLyricsScrubberTopInRoot!! - lyricsViewportTopInRoot!!)
-                                                .coerceIn(0f, viewportHeightPx)
-                                        } else {
-                                            fallbackTopPx
-                                        }
-                                    val entryTranslationYPx =
-                                        (1f - detailProgress.value.coerceIn(0f, 1f)) *
-                                            with(density) { 72.dp.toPx() }
-                                    LyricsControlsAutoHideMath.appleMusicLyricsControlsFadeRange(
-                                        viewportHeight = viewportHeightPx,
-                                        shift = controlsFadeShiftProvider(),
-                                        translationY = entryTranslationYPx,
-                                        controlsTop = measuredTopPx,
-                                    )
-                                }
-                            val currentSong = mediaState.currentSong
-                            if (currentSong != null && shouldShowPodcastShowNotes(currentSong, mediaState.lyricsState)) {
-                                NowPlayingPodcastShowNotesView(
-                                    song = currentSong,
-                                    topPadding = 22.dp,
-                                    bottomPadding = consoleMetrics.reservedHeight + 56.dp,
-                                    topFadeHeight = 20.dp,
-                                    bottomFadeHeight = 48.dp,
-                                    controlsFadeRange = portraitControlsFadeRange,
-                                    onLowerHalfTap = { lyricsControlsState.onLowerHalfTap() },
-                                    onUserVerticalPreScroll = { deltaY ->
-                                        lyricsControlsState.onUserVerticalPreScroll(deltaY)
-                                    },
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            } else {
-                                NowPlayingLyricsSlot(
-                                    lyricsState = resolvePortraitMorphLyricsState(mediaState.lyricsState, chromeState.isMorphSettled, isSubViewMorphing),
-                                    isPlaying = mediaState.playbackState.isPlaying,
-                                    positionProvider = positionProvider,
-                                    isExpandedLayout = false,
-                                    showInternalBottomControls = false,
-                                    isActive = resolvePortraitLyricsSlotActive(chromeState.isExpanded, chromeState.isMorphSettled, chromeState.subView, isSubViewMorphing),
-                                    lyricTopOffset = 102.dp,
-                                    topFadeHeight = 72.dp,
-                                    bottomFadeHeight = 48.dp,
-                                    controlsFadeRange = portraitControlsFadeRange,
-                                    onLowerHalfTap = { lyricsControlsState.onLowerHalfTap() },
-                                    onUserVerticalPreScroll = { deltaY ->
-                                        lyricsControlsState.onUserVerticalPreScroll(deltaY)
-                                    },
-                                    onActiveLineIndexChanged = stageActions.onActiveLyricsLineIndexChanged,
-                                    showFloatingActionButtons = true,
-                                    floatingActionBottomPadding = consoleMetrics.reservedHeight + 18.dp,
-                                    floatingActionHorizontalPadding = NOW_PLAYING_HORIZONTAL_PADDING,
-                                    emptyPlaceholderBottomPadding = consoleMetrics.reservedHeight,
-                                    floatingControlsAlphaProvider = {
-                                        LyricsControlsAutoHideMath.resolveFloatingControlsAlpha(
-                                            controlsFadeShiftProvider(),
+                        lyricsContent = {
+                            // Full-height Lyrics viewport behind the bottom controls overlay so
+                            // hiding/revealing controls never shifts the active lyric line's Y.
+                            // Use pointerInput (not clickable) so child semantics/testTags
+                            // inside AppleMusicLyricsView are never merged or hidden.
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .onGloballyPositioned { coords ->
+                                        lyricsViewportTopInRoot = coords.positionInRoot().y
+                                    }
+                                    .pointerInput(lyricsControlsState) {
+                                        detectTapGestures(
+                                            onTap = {
+                                                if (!lyricsControlsState.controlsVisible) {
+                                                    lyricsControlsState.show()
+                                                }
+                                            },
                                         )
                                     },
-                                    onSeekTo = transportActions.onSeekTo,
-                                    onToggleTranslation = {
-                                        lyricsControlsState.show(); stageActions.onLyricsControlsInteraction(); lyricsActions.onToggleTranslation()
-                                    },
-                                    onToggleRomanization = {
-                                        lyricsControlsState.show(); stageActions.onLyricsControlsInteraction(); lyricsActions.onToggleRomanization()
-                                    },
-                                    onAdjustOffsetMs = lyricsActions.onAdjustOffsetMs,
-                                    onResetOffsetMs = lyricsActions.onResetOffsetMs,
-                                    onRetryFetch = lyricsActions.onRetryFetch,
-                                    onOpenShareSheet = stageActions.onOpenShareSheet,
-                                    preferredHighRefreshRateHz = chromeState.preferredHighRefreshRateHz,
-                                    onHighRefreshMotionChanged = stageActions.onLyricsHighRefreshMotionChanged,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
+                            ) {
+                                val portraitControlsFadeRange: (Float) -> ClosedFloatingPointRange<Float> =
+                                    { viewportHeightPx ->
+                                        val fallbackTopPx = (viewportHeightPx - with(density) { consoleMetrics.reservedHeight.toPx() })
+                                            .coerceAtLeast(0f)
+                                        val measuredTopPx =
+                                            if (lyricsViewportTopInRoot != null && lastMeasuredLyricsScrubberTopInRoot != null) {
+                                                (lastMeasuredLyricsScrubberTopInRoot!! - lyricsViewportTopInRoot!!)
+                                                    .coerceIn(0f, viewportHeightPx)
+                                            } else {
+                                                fallbackTopPx
+                                            }
+                                        val entryTranslationYPx =
+                                            (1f - detailProgress.value.coerceIn(0f, 1f)) *
+                                                with(density) { 72.dp.toPx() }
+                                        LyricsControlsAutoHideMath.appleMusicLyricsControlsFadeRange(
+                                            viewportHeight = viewportHeightPx,
+                                            shift = controlsFadeShiftProvider(),
+                                            translationY = entryTranslationYPx,
+                                            controlsTop = measuredTopPx,
+                                        )
+                                    }
+                                val currentSong = mediaState.currentSong
+                                if (currentSong != null && shouldShowPodcastShowNotes(currentSong, mediaState.lyricsState)) {
+                                    NowPlayingPodcastShowNotesView(
+                                        song = currentSong,
+                                        topPadding = 22.dp,
+                                        bottomPadding = consoleMetrics.reservedHeight + 56.dp,
+                                        topFadeHeight = 20.dp,
+                                        bottomFadeHeight = 48.dp,
+                                        controlsFadeRange = portraitControlsFadeRange,
+                                        onLowerHalfTap = { lyricsControlsState.onLowerHalfTap() },
+                                        onUserVerticalPreScroll = { deltaY ->
+                                            lyricsControlsState.onUserVerticalPreScroll(deltaY)
+                                        },
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    NowPlayingLyricsSlot(
+                                        lyricsState = resolvePortraitMorphLyricsState(mediaState.lyricsState, chromeState.isMorphSettled, isSubViewMorphing),
+                                        isPlaying = mediaState.playbackState.isPlaying,
+                                        positionProvider = positionProvider,
+                                        isExpandedLayout = false,
+                                        showInternalBottomControls = false,
+                                        isActive = resolvePortraitLyricsSlotActive(chromeState.isExpanded, chromeState.isMorphSettled, chromeState.subView, isSubViewMorphing),
+                                        lyricTopOffset = 102.dp,
+                                        topFadeHeight = 72.dp,
+                                        bottomFadeHeight = 48.dp,
+                                        controlsFadeRange = portraitControlsFadeRange,
+                                        onLowerHalfTap = { lyricsControlsState.onLowerHalfTap() },
+                                        onUserVerticalPreScroll = { deltaY -> lyricsControlsState.onUserVerticalPreScroll(deltaY) },
+                                        onActiveLineIndexChanged = stageActions.onActiveLyricsLineIndexChanged,
+                                        showFloatingActionButtons = true,
+                                        floatingActionBottomPadding = consoleMetrics.reservedHeight + 18.dp,
+                                        floatingActionHorizontalPadding = NOW_PLAYING_HORIZONTAL_PADDING,
+                                        emptyPlaceholderBottomPadding = consoleMetrics.reservedHeight,
+                                        floatingControlsAlphaProvider = {
+                                            LyricsControlsAutoHideMath.resolveFloatingControlsAlpha(controlsFadeShiftProvider())
+                                        },
+                                        onSeekTo = transportActions.onSeekTo,
+                                        onToggleTranslation = {
+                                            lyricsControlsState.show(); stageActions.onLyricsControlsInteraction(); lyricsActions.onToggleTranslation()
+                                        },
+                                        onToggleRomanization = {
+                                            lyricsControlsState.show(); stageActions.onLyricsControlsInteraction(); lyricsActions.onToggleRomanization()
+                                        },
+                                        onAdjustOffsetMs = lyricsActions.onAdjustOffsetMs,
+                                        onResetOffsetMs = lyricsActions.onResetOffsetMs,
+                                        onRetryFetch = lyricsActions.onRetryFetch,
+                                        onOpenShareSheet = stageActions.onOpenShareSheet,
+                                        preferredHighRefreshRateHz = chromeState.preferredHighRefreshRateHz,
+                                        onHighRefreshMotionChanged = stageActions.onLyricsHighRefreshMotionChanged,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
                             }
-                        }
-                    },
-                )
+                        },
+                    )
+                } else {
+                    Spacer(modifier = Modifier.weight(1f).fillMaxWidth())
+                }
             }
         }
 

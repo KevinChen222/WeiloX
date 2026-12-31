@@ -48,6 +48,7 @@ import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransi
 import com.amplayer.navidrome.core.designsystem.components.NowPlayingBaseMeltCanvas
 import com.amplayer.navidrome.core.designsystem.components.TallCardMorphDirection
 import com.amplayer.navidrome.core.designsystem.components.TallCardMorphFrame
+import com.amplayer.navidrome.core.designsystem.components.TallCardMorphProfile
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.LocalNowPlayingLiveCoverPainterHolder
 import com.amplayer.navidrome.core.designsystem.cover.NowPlayingLiveCoverPainterHolder
@@ -84,6 +85,7 @@ private class TallCardFrameMemo {
             activeStartCornerDp = AnimatedArtworkTallCardMorphMath.DEFAULT_ACTIVE_START_CORNER_DP,
             endCornerDp = NowPlayingSubViewCoverShadowMath.COMPACT_CORNER_DP,
             endBorderAlpha = NowPlayingSubViewCoverShadowMath.COMPACT_BORDER_ALPHA,
+            profile = TallCardMorphProfile.NowPlayingSubView,
         ).also {
             lastDpBits = bits; lastDirection = direction; lastStartRect = startRect; lastEndRect = endRect; lastFrame = it
         }
@@ -113,9 +115,10 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
     modifier: Modifier = Modifier,
     isMorphSettled: Boolean = true,
 ) {
+    val runtime = binding.runtime ?: return
     val pageState = binding.pageState
     val frameHolder = binding.frameHolder
-    if (isWideLayout || binding.runtime == null || !pageState.transition.hasAsset) return
+    if (isWideLayout || !pageState.transition.hasAsset) return
     val canMorph = compactHeaderArtRect != null
 
     val shouldMount by remember(detailProgress, canMorph, isTargetControls, isMorphSettled, pageState.handoffProgressProvider) {
@@ -158,6 +161,12 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
         null
     }
     val morphFrameBitmap = frameHolder.frameFor(pageState.transition.requestKey) ?: pageState.cachedPosterBitmap
+    val warmVideoAspectRatio = remember(runtime, pageState.transition.requestKey, binding.album, binding.songs) {
+        binding.album?.let {
+            runtime.lookupCachedSync(it, binding.songs, includePoster = false)?.videoAspectRatio
+        }
+    }
+    val effectiveVideoAspectRatio = pageState.videoAspectRatio ?: warmVideoAspectRatio
     val morphDirection = if (isTargetControls) {
         TallCardMorphDirection.EXPAND_TO_FULL_BLEED
     } else {
@@ -170,7 +179,7 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
         val rootH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
         val viewportAspect = if (maxHeight.value > 1f) maxWidth.value / maxHeight.value else 0.45f
         val stageFraction = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(
-            videoAspectRatio = pageState.videoAspectRatio,
+            videoAspectRatio = effectiveVideoAspectRatio,
             viewportAspectRatio = viewportAspect,
             isNowPlaying = true,
         )
@@ -195,6 +204,12 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
             startRect = fullScreenRect,
             endRect = compactRectLocal,
         )
+
+        val meltTailAlphaProvider: () -> Float = {
+            val dp = detailProgress.value.coerceIn(0f, 1f)
+            val blend = pageState.handoffProgressProvider()
+            if (isOverlayActive(dp, blend)) evaluateFrame(dp).meltTailAlpha else 0f
+        }
 
         // 1. Unified G2 rounded tall card containing top trimmed artwork stage + full melt tail.
         Box(
@@ -238,7 +253,7 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
                     NowPlayingBaseMeltCanvas(
                         meltSpec = meltSpec,
                         stageFraction = stageFraction,
-                        alphaProvider = { 1f },
+                        alphaProvider = meltTailAlphaProvider,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -249,7 +264,7 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
                         featherBottomFraction = AnimatedArtworkEdgeSampler.NOW_PLAYING_FEATHER_BOTTOM_FRACTION,
                         alphaProvider = { 1f },
                         edgeMargins = pageState.edgeMargins,
-                        videoAspectRatio = pageState.videoAspectRatio,
+                        videoAspectRatio = effectiveVideoAspectRatio,
                         modifier = stageModifier,
                     )
                 } else if (resolvedPainter != null) {
@@ -275,7 +290,7 @@ internal fun NowPlayingAnimatedSubViewMorphOverlay(
                     AnimatedArtworkMeltGradientCanvas(
                         centerStops = meltSpec.centerStops, leftStops = meltSpec.leftSideStops,
                         rightStops = meltSpec.rightSideStops, hasHorizontalHueSplit = meltSpec.hasHorizontalHueSplit,
-                        topScrimStops = meltSpec.topScrimStops, alphaProvider = { 1f }, modifier = Modifier.fillMaxSize(),
+                        topScrimStops = meltSpec.topScrimStops, alphaProvider = meltTailAlphaProvider, modifier = Modifier.fillMaxSize(),
                     )
                 }
             }

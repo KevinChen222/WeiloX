@@ -107,6 +107,10 @@ internal class ActiveDiagnosticsSession(
     var logSeq: Long = 0L,
     var committedBasePayload: DiagnosticsBundlePayload? = null,
     var sessionDurationMs: Long = 0L,
+    var runStartedAtRelativeMs: Long? = null,
+    var syncMarkerActivatedRelativeMs: Long? = null,
+    var syncMarkerDeactivatedRelativeMs: Long? = null,
+    var doneSignaledAtRelativeMs: Long? = null,
 )
 
 internal object DiagnosticsSessionSupport {
@@ -414,6 +418,7 @@ internal object DiagnosticsSessionSupport {
             metricsCallbacksDropped = session.ringBuffer.metricsCallbacksDroppedCount(),
             shotCount = storedShots.size,
             shotWaitWindows = session.shotCoordinator?.snapshotWaitWindows().orEmpty(),
+            runStartedAtRelativeMs = synchronized(lock) { session.runStartedAtRelativeMs },
         )
         val manifest = DiagnosticsManifest(
             requestId = requestId,
@@ -435,6 +440,8 @@ internal object DiagnosticsSessionSupport {
             logCount = logsSnapshot.size,
             shotCount = storedShots.size,
             hasVideo = storedVideo != null,
+            videoFile = storedVideo?.fileName,
+            videoIndexFile = if (storedVideo?.videoIndexJsonl != null) StreamingDiagnosticsZipPackager.FILE_VIDEO_INDEX_JSONL else null,
             videoRedactedDropped = videoRedactedDropped,
             errorCode = navResult?.errorCode,
             message = navResult?.message,

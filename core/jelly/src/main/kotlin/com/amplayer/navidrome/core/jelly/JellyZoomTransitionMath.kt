@@ -83,13 +83,12 @@ object JellyZoomTransitionMath {
     )
 
     /**
-     * Near-critically-damped 2D fling-return spring for `(offsetX, offsetY)` when dismissing via
-     * cover drag/fling: preserves initial outward fling momentum along a smooth curved arc, then
-     * decelerates cleanly straight into the source tile with zero reverse-overshoot wobble.
+     * Critically damped 2D fling-return spring for `(offsetX, offsetY)` when dismissing via
+     * cover drag/fling: preserves curved horizontal momentum while curbing downward tail dip.
      */
     val FlingReturnOffsetProfile = JellySpringProfile(
-        dampingRatio = 0.95f,
-        stiffness = 160f,
+        dampingRatio = 1.0f,
+        stiffness = 215f,
         visibilityThreshold = 0.5f,
     )
 
@@ -121,6 +120,8 @@ object JellyZoomTransitionMath {
     const val DRAG_DISMISS_DISTANCE_DP: Float = 82f
     const val DRAG_DISMISS_VELOCITY_DP_PER_SEC: Float = 460f
     const val MAX_FLING_VELOCITY_DP_PER_SEC: Float = 3600f
+    const val DOWNWARD_CLOSING_VELOCITY_DAMPING: Float = 0.45f
+    const val MAX_DOWNWARD_CLOSING_VELOCITY_DP_PER_SEC: Float = 900f
 
     /**
      * Derives the interior ancestor clip viewport (in host coordinates) when [sourceVisibleRect] is
@@ -319,6 +320,24 @@ object JellyZoomTransitionMath {
     }
 
     /**
+     * Applies directional damping to downward release velocity when the card is already below
+     * its source anchor (`startOffsetY > 0 && vy > 0`), preventing fast pull-down releases from
+     * overshooting into bottom navigation chrome while preserving horizontal/return arcs.
+     */
+    fun dampenClosingReleaseVelocity(
+        vx: Float,
+        vy: Float,
+        startOffsetY: Float,
+        densityPxPerDp: Float = 1f,
+    ): Offset {
+        val safeVx = if (vx.isFinite()) vx else 0f; val safeVy = if (vy.isFinite()) vy else 0f
+        val safeStartY = if (startOffsetY.isFinite()) startOffsetY else 0f
+        if (safeStartY <= 0f || safeVy <= 0f) return Offset(safeVx, safeVy)
+        val maxDown = MAX_DOWNWARD_CLOSING_VELOCITY_DP_PER_SEC * densityPxPerDp.coerceAtLeast(1f)
+        return Offset(safeVx, (safeVy * DOWNWARD_CLOSING_VELOCITY_DAMPING).coerceAtMost(maxDown))
+    }
+
+    /**
      * Computes exact single-frame geometry and alphas for the zooming Album card and its shared
      * square artwork.
      */
@@ -383,30 +402,17 @@ object JellyZoomTransitionMath {
             normalArtworkRect = null
             val cardW = (fullW * p).coerceAtLeast(srcW)
             val cardH = (fullH * p).coerceAtLeast(srcH)
-            val cardCX = fullCX + dx
-            val cardCY = fullCY + dy
-            containerRect = Rect(
-                left = cardCX - cardW * 0.5f,
-                top = cardCY - cardH * 0.5f,
-                right = cardCX + cardW * 0.5f,
-                bottom = cardCY + cardH * 0.5f,
-            )
+            val cardCX = fullCX + dx; val cardCY = fullCY + dy
+            containerRect = Rect(cardCX - cardW * 0.5f, cardCY - cardH * 0.5f, cardCX + cardW * 0.5f, cardCY + cardH * 0.5f)
         } else if (dragDismissOrigin != null) {
             normalArtworkRect = null
-            val widthT = p
-            val heightT = p * p
+            val widthT = p; val heightT = p * p
             val cardW = lerp(srcW, dragDismissOrigin.width.coerceAtLeast(1f), widthT).coerceAtLeast(1f)
             val cardH = lerp(srcH, dragDismissOrigin.height.coerceAtLeast(1f), heightT).coerceAtLeast(1f)
             // offsetPx starts at (origin.center - srcCenter) with live finger velocity so both
             // position (C0) and velocity (C1) are 100% continuous across finger lift.
-            val cardCX = srcCX + dx
-            val cardCY = srcCY + dy
-            containerRect = Rect(
-                left = cardCX - cardW * 0.5f,
-                top = cardCY - cardH * 0.5f,
-                right = cardCX + cardW * 0.5f,
-                bottom = cardCY + cardH * 0.5f,
-            )
+            val cardCX = srcCX + dx; val cardCY = srcCY + dy
+            containerRect = Rect(cardCX - cardW * 0.5f, cardCY - cardH * 0.5f, cardCX + cardW * 0.5f, cardCY + cardH * 0.5f)
         } else if (useTightContainerShell) {
             // Normal settled close (and mid-close reversal back to OPENING): collapse/expand the
             // card shell tightly around the moving cover via marginT = smoothstep(p) * p so outer
@@ -415,12 +421,7 @@ object JellyZoomTransitionMath {
             val artTop = lerp(sourceArtworkRect.top, targetHeroArtworkRect.top, normalHeightT) + dy
             val artR = lerp(sourceArtworkRect.right, targetHeroArtworkRect.right, normalHeightT) + dx
             val artB = lerp(sourceArtworkRect.bottom, targetHeroArtworkRect.bottom, normalHeightT) + dy
-            val artRect = Rect(
-                left = artL,
-                top = artTop,
-                right = maxOf(artR, artL + 1f),
-                bottom = maxOf(artB, artTop + 1f),
-            )
+            val artRect = Rect(artL, artTop, maxOf(artR, artL + 1f), maxOf(artB, artTop + 1f))
             normalArtworkRect = artRect
 
             val marginT = JellyPhysics.smoothstep(p) * p
@@ -443,8 +444,7 @@ object JellyZoomTransitionMath {
             val widthT = p
             val cardW = lerp(srcW, fullW, widthT).coerceAtLeast(1f)
             val cardH = lerp(srcH, fullH, normalHeightT).coerceAtLeast(1f)
-            val cardCX = lerp(srcCX, fullCX, widthT) + dx
-            val cardCY = lerp(srcCY, fullCY, normalHeightT) + dy
+            val cardCX = lerp(srcCX, fullCX, widthT) + dx; val cardCY = lerp(srcCY, fullCY, normalHeightT) + dy
             containerRect = Rect(
                 left = cardCX - cardW * 0.5f,
                 top = cardCY - cardH * 0.5f,

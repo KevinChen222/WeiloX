@@ -52,6 +52,21 @@ class LibraryAutomationContributor @Inject constructor() :
             type = AutomationTargetType.LIST.wireName,
         ),
         UiTargetDescriptor(
+            id = TARGET_LIBRARY_ALBUMS_ITEM,
+            category = "library",
+            description = "Album card or list row inside Library Albums",
+            params = listOf(
+                UiTargetParamSpec("albumId", "string", description = "Album ID"),
+                UiTargetParamSpec("title", "string", description = "Album title"),
+                UiTargetParamSpec("entryId", "string", description = "Server-scoped album entry ID (<serverId>:<albumId>)"),
+                UiTargetParamSpec("occurrence", "int", description = "1-based occurrence among duplicate titles"),
+                UiTargetParamSpec("index", "int", description = "0-based fallback visual index"),
+            ),
+            supportedActions = listOf(UiNavActions.CLICK, UiNavActions.LONG_CLICK, "read", "locate", UiNavActions.SCROLL),
+            supportedVia = listOf("library.albums"),
+            type = AutomationTargetType.ALBUM_CARD.wireName,
+        ),
+        UiTargetDescriptor(
             id = "library.playlist.track.more.cache",
             category = "library",
             description = "Cache or download menu item inside a playlist track more menu",

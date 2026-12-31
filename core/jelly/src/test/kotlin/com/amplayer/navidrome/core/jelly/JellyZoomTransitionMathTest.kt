@@ -1142,4 +1142,84 @@ class JellyZoomTransitionMathTest {
         assertTrue(frame.artworkRect.width.isFinite())
         assertTrue(frame.detailContentAlpha.isFinite())
     }
+
+    @Test
+    fun `FlingReturnOffsetProfile is critically damped and dampenClosingReleaseVelocity curbs downward overshoot`() {
+        assertEquals(1.0f, JellyZoomTransitionMath.FlingReturnOffsetProfile.dampingRatio, 1e-5f)
+        assertEquals(215f, JellyZoomTransitionMath.FlingReturnOffsetProfile.stiffness, 1e-3f)
+
+        // Card already below source (startOffsetY > 0) with downward fling (vy > 0):
+        // horizontal vx preserved, downward vy damped by 0.45x and capped at 900 dp/s.
+        val mildDown = JellyZoomTransitionMath.dampenClosingReleaseVelocity(
+            vx = 650f,
+            vy = 4000f,
+            startOffsetY = 240f,
+            densityPxPerDp = density,
+        )
+        assertEquals(650f, mildDown.x, 1e-4f)
+        assertEquals(1800f, mildDown.y, 1e-4f)
+
+        val fastDown = JellyZoomTransitionMath.dampenClosingReleaseVelocity(
+            vx = -900f,
+            vy = 10800f,
+            startOffsetY = 300f,
+            densityPxPerDp = density,
+        )
+        assertEquals(-900f, fastDown.x, 1e-4f)
+        assertEquals(900f * density, fastDown.y, 1e-4f)
+
+        // 3-arg default overload (density = 1f) also damps and caps cleanly
+        val defaultDensityDown = JellyZoomTransitionMath.dampenClosingReleaseVelocity(
+            vx = 300f,
+            vy = 5000f,
+            startOffsetY = 120f,
+        )
+        assertEquals(300f, defaultDensityDown.x, 1e-4f)
+        assertEquals(900f, defaultDensityDown.y, 1e-4f)
+
+        // Card above source (startOffsetY <= 0) or moving upward toward source (vy <= 0): untouched
+        assertEquals(
+            Offset(420f, 3600f),
+            JellyZoomTransitionMath.dampenClosingReleaseVelocity(420f, 3600f, -120f, density),
+        )
+        assertEquals(
+            Offset(420f, -2400f),
+            JellyZoomTransitionMath.dampenClosingReleaseVelocity(420f, -2400f, 180f, density),
+        )
+
+        // Non-finite inputs sanitize to 0f
+        assertEquals(
+            Offset.Zero,
+            JellyZoomTransitionMath.dampenClosingReleaseVelocity(Float.NaN, Float.POSITIVE_INFINITY, Float.NaN, density),
+        )
+
+        // Simulated 120Hz critically damped trajectory confirms dampened release curbs downward dip
+        val startY = 300f // 100dp below source
+        val rawTrajectory = JellyPhysics.simulateSpringTrajectory(
+            start = startY,
+            target = 0f,
+            profile = JellyZoomTransitionMath.FlingReturnOffsetProfile,
+            initialVelocity = 9000f,
+            durationSeconds = 0.60f,
+            fps = 120,
+        )
+        val dampedTrajectory = JellyPhysics.simulateSpringTrajectory(
+            start = startY,
+            target = 0f,
+            profile = JellyZoomTransitionMath.FlingReturnOffsetProfile,
+            initialVelocity = fastDown.y,
+            durationSeconds = 0.60f,
+            fps = 120,
+        )
+        val rawOvershoot = (rawTrajectory.maxOrNull() ?: startY) - startY
+        val dampedOvershoot = (dampedTrajectory.maxOrNull() ?: startY) - startY
+        assertTrue(
+            "Dampened downward overshoot ($dampedOvershoot px) must be sharply smaller than raw ($rawOvershoot px)",
+            dampedOvershoot < rawOvershoot * 0.35f && dampedOvershoot < 45f,
+        )
+        assertTrue(
+            "Critically damped return must not reverse-overshoot below 0 (min=${dampedTrajectory.minOrNull()})",
+            (dampedTrajectory.minOrNull() ?: 0f) >= -0.5f,
+        )
+    }
 }

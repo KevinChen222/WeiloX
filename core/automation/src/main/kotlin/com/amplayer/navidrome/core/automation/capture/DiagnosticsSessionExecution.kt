@@ -11,6 +11,7 @@ import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsFrameSource
 import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsPrepareResponse
 import com.amplayer.navidrome.core.automation.protocol.AutomationErrorCodes
 import com.amplayer.navidrome.core.automation.protocol.AutomationRequestRegistry
+import com.amplayer.navidrome.core.automation.protocol.MutationStatus
 import com.amplayer.navidrome.core.automation.session.AdbAutomationScope
 import com.amplayer.navidrome.core.automation.session.AdbAutomationSessionManager
 import com.amplayer.navidrome.core.automation.session.AutomationLifecycleGuard
@@ -22,6 +23,7 @@ import com.amplayer.navidrome.core.automation.transport.AdbCallerGuard
 import com.amplayer.navidrome.core.automation.transport.DebugProviderResponses
 import com.amplayer.navidrome.core.automation.transport.RequestIdValidationResult
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
+import java.io.File
 import java.util.Locale
 
 internal object DiagnosticsSessionExecution {
@@ -187,7 +189,16 @@ internal object DiagnosticsSessionExecution {
         val base = synchronized(lock) { session.committedBasePayload } ?: return
         val updated = when (outcome) {
             is VideoIngestResult.Accepted -> base.copy(
-                manifest = base.manifest.copy(hasVideo = true, videoRedactedDropped = false),
+                manifest = base.manifest.copy(
+                    hasVideo = true,
+                    videoFile = outcome.asset.fileName,
+                    videoIndexFile = if (outcome.asset.videoIndexJsonl != null) {
+                        StreamingDiagnosticsZipPackager.FILE_VIDEO_INDEX_JSONL
+                    } else {
+                        null
+                    },
+                    videoRedactedDropped = false,
+                ),
                 video = outcome.asset,
             )
             is VideoIngestResult.Rejected -> if (outcome.redactedDropped) {
@@ -195,6 +206,8 @@ internal object DiagnosticsSessionExecution {
                     manifest = base.manifest.copy(
                         captureStatus = DiagnosticsCaptureStatuses.ABORTED_SENSITIVE,
                         hasVideo = false,
+                        videoFile = null,
+                        videoIndexFile = null,
                         videoRedactedDropped = true,
                     ),
                     video = null,
@@ -210,11 +223,134 @@ internal object DiagnosticsSessionExecution {
         session.stagingDir?.let(zipPackager::cleanupTempSessionDir)
     }
 
-    fun isDuplicateRequest(
+    data class PrepareConflictCheckResult(
+        val denied: DiagnosticsPrepareOutcome.Denied? = null,
+        val staleStagingDirToDelete: File? = null,
+    )
+
+    fun resolvePrepareConflictOrCleanup(
         requestId: String,
-        sessions: Map<String, ActiveDiagnosticsSession>,
+        sessions: MutableMap<String, ActiveDiagnosticsSession>,
+        unavailableReasons: MutableMap<String, String>,
         requestRegistry: AutomationRequestRegistry,
-    ): Boolean = requestId in sessions || requestRegistry.getSummary(requestId) != null
+    ): PrepareConflictCheckResult {
+        val existing = sessions[requestId]
+        val regSummary = requestRegistry.getSummary(requestId)
+        val committedMutation = regSummary?.mutationStatus == MutationStatus.COMMITTED ||
+            regSummary?.mutationStatus == MutationStatus.COMMITTED_PRESERVED
+        if (existing != null) {
+            val isActive = existing.stage != DiagnosticsSessionStage.FINALIZED && existing.abortStatus == null
+            if (isActive) {
+                return PrepareConflictCheckResult(
+                    denied = DiagnosticsPrepareOutcome.Denied(
+                        DebugProviderResponses.HTTP_CONFLICT,
+                        DiagnosticsErrorCodes.SESSION_ALREADY_ACTIVE,
+                        "Diagnostics session '$requestId' is already active",
+                        requestId,
+                    ),
+                )
+            }
+            if (committedMutation) {
+                return PrepareConflictCheckResult(
+                    denied = DiagnosticsPrepareOutcome.Denied(
+                        DebugProviderResponses.HTTP_CONFLICT,
+                        AutomationErrorCodes.REQUEST_CONFLICT,
+                        "Duplicate requestId '$requestId' with committed mutation",
+                        requestId,
+                    ),
+                )
+            }
+            if (regSummary != null && !requestRegistry.releaseNonCommittedTerminal(requestId)) {
+                return PrepareConflictCheckResult(
+                    denied = DiagnosticsPrepareOutcome.Denied(
+                        DebugProviderResponses.HTTP_CONFLICT,
+                        AutomationErrorCodes.REQUEST_CONFLICT,
+                        "Duplicate active requestId '$requestId'",
+                        requestId,
+                    ),
+                )
+            }
+            sessions.remove(requestId)
+            unavailableReasons.remove(requestId)
+            return PrepareConflictCheckResult(staleStagingDirToDelete = existing.stagingDir)
+        }
+        if (regSummary != null) {
+            return PrepareConflictCheckResult(
+                denied = DiagnosticsPrepareOutcome.Denied(
+                    DebugProviderResponses.HTTP_CONFLICT,
+                    AutomationErrorCodes.REQUEST_CONFLICT,
+                    "Duplicate requestId '$requestId'",
+                    requestId,
+                ),
+            )
+        }
+        return PrepareConflictCheckResult()
+    }
+
+    fun resolveStartDenied(
+        requestId: String,
+        found: ActiveDiagnosticsSession?,
+    ): DiagnosticsStartOutcome.Denied? {
+        if (found == null) {
+            return DiagnosticsStartOutcome.Denied(
+                DebugProviderResponses.HTTP_NOT_FOUND,
+                DiagnosticsErrorCodes.SESSION_NOT_FOUND,
+                "No prepared diagnostics session found for '$requestId'",
+                requestId,
+            )
+        }
+        if (found.abortStatus != null) {
+            return DiagnosticsStartOutcome.Denied(
+                DebugProviderResponses.HTTP_CONFLICT,
+                DiagnosticsErrorCodes.SESSION_ABORTED,
+                "Diagnostics session '$requestId' was aborted (${found.abortStatus})",
+                requestId,
+            )
+        }
+        return when (found.stage) {
+            DiagnosticsSessionStage.PREPARED -> null
+            DiagnosticsSessionStage.RUNNING -> DiagnosticsStartOutcome.Denied(
+                DebugProviderResponses.HTTP_CONFLICT,
+                DiagnosticsErrorCodes.SESSION_ALREADY_STARTED,
+                "Diagnostics session '$requestId' has already started",
+                requestId,
+            )
+            DiagnosticsSessionStage.FINALIZED -> DiagnosticsStartOutcome.Denied(
+                DebugProviderResponses.HTTP_CONFLICT,
+                DiagnosticsErrorCodes.SESSION_FINALIZED,
+                "Diagnostics session '$requestId' is already finalized",
+                requestId,
+            )
+        }
+    }
+
+    fun markSessionStarted(session: ActiveDiagnosticsSession) {
+        val startRelMs = session.clockAnchor.relativeMs()
+        session.runStartedAtRelativeMs = startRelMs
+        if (session.captureMode == DiagnosticsCaptureMode.VIDEO && session.syncMarkerEnabled) {
+            session.syncMarkerActivatedRelativeMs = startRelMs
+        }
+        session.stage = DiagnosticsSessionStage.RUNNING
+    }
+
+    fun markSessionEnded(session: ActiveDiagnosticsSession): Long {
+        val relMs = session.clockAnchor.relativeMs()
+        if (session.doneSignaledAtRelativeMs == null) session.doneSignaledAtRelativeMs = relMs
+        if (session.syncMarkerActivatedRelativeMs != null && session.syncMarkerDeactivatedRelativeMs == null) {
+            session.syncMarkerDeactivatedRelativeMs = relMs
+        }
+        return relMs
+    }
+
+    fun buildVideoAlignmentWindow(session: ActiveDiagnosticsSession): VideoAlignmentWindow =
+        VideoAlignmentWindow(
+            steps = session.steps.toList(),
+            sessionDurationMs = session.sessionDurationMs,
+            runStartedAtRelativeMs = session.runStartedAtRelativeMs,
+            syncMarkerActivatedRelativeMs = session.syncMarkerActivatedRelativeMs,
+            syncMarkerDeactivatedRelativeMs = session.syncMarkerDeactivatedRelativeMs,
+            doneSignaledAtRelativeMs = session.doneSignaledAtRelativeMs,
+        )
 
     fun parseRequestedSourceIds(extras: Map<String, String>): Set<String>? {
         val raw = extras["sources"]?.trim()?.takeIf { it.isNotEmpty() } ?: return null

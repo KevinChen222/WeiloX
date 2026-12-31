@@ -79,6 +79,9 @@ abstract class AutomationModule {
     @BindsOptionalOf
     abstract fun bindOptionalAgentPlaylistBackend(): AgentPlaylistBackend
 
+    @BindsOptionalOf
+    abstract fun bindOptionalSyncMarkerAlignmentVerifier(): com.amplayer.navidrome.core.automation.capture.SyncMarkerAlignmentVerifier
+
     @Multibinds
     abstract fun bindDiagnosticsSources(): Set<DiagnosticsSource>
 

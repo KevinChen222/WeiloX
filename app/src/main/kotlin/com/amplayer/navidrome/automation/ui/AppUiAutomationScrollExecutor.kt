@@ -350,7 +350,8 @@ internal class AppUiAutomationScrollExecutor(
         bindings.nowPlayingUiController.openQueue()
         registry.findScrollContainer("player.queue")?.listState?.scrollToItem(index = 0, scrollOffset = 0)
         withFrameNanos { }
-        val bounds = registry.findTargetsById("player.queue.current").firstOrNull()
+        val bounds = (registry.findTargetsById("player.subview.header.current").firstOrNull()
+            ?: registry.findTargetsById("player.queue.current").firstOrNull())
             ?.boundsPx?.toUiRectDp(bindings.densityProvider())
         return ok(bindings, actualAlignErrorDp = 0f, boundsDp = bounds)
     }

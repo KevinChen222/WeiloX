@@ -186,7 +186,93 @@ class AnimatedArtworkTallCardMorphMathTest {
                 val f = AnimatedArtworkTallCardMorphMath.evaluate(p, dir, startRect, endRect)
                 assertTrue("max(tall=${f.tallCardAlpha}, square=${f.squareArtworkAlpha}) must stay >= 0.55 at p=$p ($dir)", maxOf(f.tallCardAlpha, f.squareArtworkAlpha) >= 0.55f)
                 assertTrue(f.tallCardAlpha in 0f..1f && f.squareArtworkAlpha in 0f..1f && f.fullBleedChromeAlpha in 0f..1f)
+                assertEquals(1f, f.meltTailAlpha, 1e-5f)
             }
+        }
+    }
+
+    @Test
+    fun `NowPlayingSubView collapse accelerates bottom contraction fades meltTail early and completes handoff cleanly`() {
+        val profile = TallCardMorphProfile.NowPlayingSubView
+
+        val at0 = AnimatedArtworkTallCardMorphMath.evaluate(0f, TallCardMorphDirection.COLLAPSE_TO_SQUARE, startRect, endRect, profile = profile)
+        assertEquals(startRect, at0.cardRect)
+        assertEquals(1f, at0.meltTailAlpha, 1e-5f)
+
+        val at12 = AnimatedArtworkTallCardMorphMath.evaluate(0.12f, TallCardMorphDirection.COLLAPSE_TO_SQUARE, startRect, endRect, profile = profile)
+        assertEquals(1f, at12.meltTailAlpha, 1e-5f)
+
+        // At p = 0.50, bottomP = 1 - 0.25 = 0.75 (>75% bottom contraction) and meltTail is almost gone
+        val at50 = AnimatedArtworkTallCardMorphMath.evaluate(0.50f, TallCardMorphDirection.COLLAPSE_TO_SQUARE, startRect, endRect, profile = profile)
+        val defaultAt50 = AnimatedArtworkTallCardMorphMath.evaluate(0.50f, TallCardMorphDirection.COLLAPSE_TO_SQUARE, startRect, endRect)
+        assertTrue(
+            "NowPlayingSubView bottom (${at50.cardRect.bottom}) must contract far ahead of linear (${defaultAt50.cardRect.bottom})",
+            at50.cardRect.bottom < defaultAt50.cardRect.bottom - 400f,
+        )
+        assertTrue("Bottom must remain >= top + width", at50.cardRect.bottom >= at50.cardRect.top + at50.cardRect.width - 1e-3f)
+        assertTrue("meltTailAlpha at 0.50 should be nearly faded (${at50.meltTailAlpha})", at50.meltTailAlpha in 0f..0.05f)
+
+        // By p = 0.54 meltTail is completely faded; by p = 0.62 (lyrics reveal start) card is nearly 1:1 square
+        val at54 = AnimatedArtworkTallCardMorphMath.evaluate(0.54f, TallCardMorphDirection.COLLAPSE_TO_SQUARE, startRect, endRect, profile = profile)
+        assertEquals(0f, at54.meltTailAlpha, 1e-5f)
+
+        val at62 = AnimatedArtworkTallCardMorphMath.evaluate(0.62f, TallCardMorphDirection.COLLAPSE_TO_SQUARE, startRect, endRect, profile = profile)
+        val aspectAt62 = at62.cardRect.height / at62.cardRect.width
+        assertTrue("Card should be nearly square by p=0.62 before lyrics fade in (aspect=$aspectAt62)", aspectAt62 <= 1.08f)
+        assertEquals(0f, at62.meltTailAlpha, 1e-5f)
+
+        // Shifted handoff windows: square in [0.48, 0.78], tall out [0.56, 0.84]
+        val at48 = AnimatedArtworkTallCardMorphMath.evaluate(0.48f, TallCardMorphDirection.COLLAPSE_TO_SQUARE, startRect, endRect, profile = profile)
+        assertEquals(0f, at48.squareArtworkAlpha, 1e-5f)
+        assertEquals(1f, at48.tallCardAlpha, 1e-5f)
+
+        val at78 = AnimatedArtworkTallCardMorphMath.evaluate(0.78f, TallCardMorphDirection.COLLAPSE_TO_SQUARE, startRect, endRect, profile = profile)
+        assertEquals(1f, at78.squareArtworkAlpha, 1e-5f)
+
+        val at84 = AnimatedArtworkTallCardMorphMath.evaluate(0.84f, TallCardMorphDirection.COLLAPSE_TO_SQUARE, startRect, endRect, profile = profile)
+        assertEquals(0f, at84.tallCardAlpha, 1e-5f)
+        assertEquals(1f, at84.squareArtworkAlpha, 1e-5f)
+
+        // Full sweep invariants: bottom >= top + width and zero transparency dip
+        for (step in 0..100) {
+            val p = step / 100f
+            val f = AnimatedArtworkTallCardMorphMath.evaluate(p, TallCardMorphDirection.COLLAPSE_TO_SQUARE, startRect, endRect, profile = profile)
+            assertTrue("bottom >= top + width at p=$p", f.cardRect.bottom >= f.cardRect.top + f.cardRect.width - 1e-3f)
+            assertTrue("max alpha >= 0.55 at p=$p", maxOf(f.tallCardAlpha, f.squareArtworkAlpha) >= 0.55f)
+        }
+    }
+
+    @Test
+    fun `NowPlayingSubView expand performs early one-way handoff with zero dual-layer ghosting below 0_74`() {
+        val profile = TallCardMorphProfile.NowPlayingSubView
+
+        val at98 = AnimatedArtworkTallCardMorphMath.evaluate(0.98f, TallCardMorphDirection.EXPAND_TO_FULL_BLEED, startRect, endRect, profile = profile)
+        assertEquals(0f, at98.tallCardAlpha, 1e-5f)
+        assertEquals(1f, at98.squareArtworkAlpha, 1e-5f)
+        assertEquals(1f, at98.meltTailAlpha, 1e-5f)
+
+        val at84 = AnimatedArtworkTallCardMorphMath.evaluate(0.84f, TallCardMorphDirection.EXPAND_TO_FULL_BLEED, startRect, endRect, profile = profile)
+        assertEquals(1f, at84.tallCardAlpha, 1e-5f)
+        assertTrue("Square should still be fading out over opaque tall card at 0.84", at84.squareArtworkAlpha in 0.45f..0.70f)
+
+        val at74 = AnimatedArtworkTallCardMorphMath.evaluate(0.74f, TallCardMorphDirection.EXPAND_TO_FULL_BLEED, startRect, endRect, profile = profile)
+        assertEquals(1f, at74.tallCardAlpha, 1e-5f)
+        assertEquals(0f, at74.squareArtworkAlpha, 1e-5f)
+
+        // Strictly zero dual-layer ghosting across the entire remaining expansion [0.00, 0.74]
+        for (step in 0..74) {
+            val p = step / 100f
+            val f = AnimatedArtworkTallCardMorphMath.evaluate(p, TallCardMorphDirection.EXPAND_TO_FULL_BLEED, startRect, endRect, profile = profile)
+            assertEquals("tallCardAlpha must stay 1f for p=$p", 1f, f.tallCardAlpha, 1e-5f)
+            assertEquals("squareArtworkAlpha must be 0f for p=$p", 0f, f.squareArtworkAlpha, 1e-5f)
+            assertEquals("meltTailAlpha stays 1f during expand at p=$p", 1f, f.meltTailAlpha, 1e-5f)
+        }
+
+        // No transparency dip anywhere on expand [0, 1]
+        for (step in 0..100) {
+            val p = step / 100f
+            val f = AnimatedArtworkTallCardMorphMath.evaluate(p, TallCardMorphDirection.EXPAND_TO_FULL_BLEED, startRect, endRect, profile = profile)
+            assertTrue("max alpha >= 0.80 at p=$p", maxOf(f.tallCardAlpha, f.squareArtworkAlpha) >= 0.80f)
         }
     }
 }

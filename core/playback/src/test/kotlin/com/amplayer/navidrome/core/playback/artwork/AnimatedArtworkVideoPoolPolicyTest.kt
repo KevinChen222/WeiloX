@@ -920,4 +920,159 @@ class AnimatedArtworkVideoPoolPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun `diagnostics bridge increments totalHandoffs on cold handoff, live_handoff, and cross-owner takeover without double counting`() {
+        // 1. Cold HANDOFF edge increments totalHandoffs once
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.ALBUM,
+            phase = AnimatedArtworkPlaybackPhase.HANDOFF,
+            activeDecoders = 1,
+            firstFrameRendered = false,
+        )
+        assertEquals(1, AnimatedArtworkDiagnosticsBridge.snapshot().totalHandoffs)
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.ALBUM,
+            phase = AnimatedArtworkPlaybackPhase.PLAYING,
+            activeDecoders = 1,
+            firstFrameRendered = true,
+            eventName = "first_frame_rendered",
+        )
+        assertEquals(1, AnimatedArtworkDiagnosticsBridge.snapshot().totalHandoffs)
+
+        // 2. Live handoff (hot-swap ALBUM -> PLAYER) increments once even when followed by first_frame_rendered & UI PLAYING
+        AnimatedArtworkDiagnosticsBridge.setNowPlayingExpanded(true)
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.ALBUM,
+            phase = AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK,
+            activeDecoders = 0,
+            firstFrameRendered = false,
+            pauseReason = AnimatedArtworkVideoPoolPolicy.REASON_OCCLUDED_BY_NOW_PLAYING,
+            eventName = "owner_paused",
+        )
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.PLAYER,
+            phase = AnimatedArtworkPlaybackPhase.HANDOFF,
+            activeDecoders = 1,
+            firstFrameRendered = false,
+            eventName = "live_handoff",
+        )
+        assertEquals(2, AnimatedArtworkDiagnosticsBridge.snapshot().totalHandoffs)
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.PLAYER,
+            phase = AnimatedArtworkPlaybackPhase.PLAYING,
+            activeDecoders = 1,
+            firstFrameRendered = true,
+            eventName = "first_frame_rendered",
+        )
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.PLAYER,
+            phase = AnimatedArtworkPlaybackPhase.PLAYING,
+            activeDecoders = 1,
+            firstFrameRendered = true,
+        )
+        assertEquals(2, AnimatedArtworkDiagnosticsBridge.snapshot().totalHandoffs)
+
+        // 3. Direct cross-owner takeover (PLAYER -> ALBUM straight to PLAYING) increments once
+        AnimatedArtworkDiagnosticsBridge.setNowPlayingExpanded(false)
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.ALBUM,
+            phase = AnimatedArtworkPlaybackPhase.PLAYING,
+            activeDecoders = 1,
+            firstFrameRendered = true,
+        )
+        assertEquals(3, AnimatedArtworkDiagnosticsBridge.snapshot().totalHandoffs)
+
+        // 4. Two-step cold cross-owner takeover (ALBUM PAUSED -> PLAYER LOADING owner_acquired -> PLAYER PLAYING) increments once
+        AnimatedArtworkDiagnosticsBridge.setNowPlayingExpanded(true)
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.ALBUM,
+            phase = AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK,
+            activeDecoders = 0,
+            firstFrameRendered = false,
+            pauseReason = AnimatedArtworkVideoPoolPolicy.REASON_OCCLUDED_BY_NOW_PLAYING,
+        )
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.PLAYER,
+            phase = AnimatedArtworkPlaybackPhase.LOADING,
+            activeDecoders = 0,
+            firstFrameRendered = false,
+            eventName = "owner_acquired",
+        )
+        assertEquals(3, AnimatedArtworkDiagnosticsBridge.snapshot().totalHandoffs)
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.PLAYER,
+            phase = AnimatedArtworkPlaybackPhase.PLAYING,
+            activeDecoders = 1,
+            firstFrameRendered = true,
+            eventName = "first_frame_rendered",
+        )
+        assertEquals(4, AnimatedArtworkDiagnosticsBridge.snapshot().totalHandoffs)
+
+        // 5. Failed cross-owner takeover (LOADING -> ERROR) must NOT increment totalHandoffs
+        AnimatedArtworkDiagnosticsBridge.setNowPlayingExpanded(false)
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.ALBUM,
+            phase = AnimatedArtworkPlaybackPhase.LOADING,
+            activeDecoders = 0,
+            firstFrameRendered = false,
+            eventName = "owner_acquired",
+        )
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.ALBUM,
+            phase = AnimatedArtworkPlaybackPhase.ERROR,
+            activeDecoders = 0,
+            firstFrameRendered = false,
+            pauseReason = "ERROR_CODE_IO",
+            eventName = "decode_error",
+        )
+        assertEquals(4, AnimatedArtworkDiagnosticsBridge.snapshot().totalHandoffs)
+        val eventNames = AnimatedArtworkDiagnosticsBridge.snapshot().recentEvents.map { it.event }
+        assertTrue(eventNames.contains("live_handoff"))
+        assertTrue(eventNames.contains("owner_acquired"))
+        assertTrue(eventNames.contains("first_frame_rendered"))
+    }
+
+    @Test
+    fun `static player idle no_asset preserves album occluded_by_now_playing pause reason while expanded`() {
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.ALBUM,
+            phase = AnimatedArtworkPlaybackPhase.PLAYING,
+            activeDecoders = 1,
+            firstFrameRendered = true,
+        )
+        AnimatedArtworkDiagnosticsBridge.setNowPlayingExpanded(true)
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.ALBUM,
+            phase = AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK,
+            activeDecoders = 0,
+            firstFrameRendered = false,
+            pauseReason = AnimatedArtworkVideoPoolPolicy.REASON_OCCLUDED_BY_NOW_PLAYING,
+            eventName = "owner_paused",
+        )
+        // Expanded static PLAYER publishes NONE/IDLE with no_asset -> must keep occluded_by_now_playing
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.NONE,
+            phase = AnimatedArtworkPlaybackPhase.IDLE,
+            activeDecoders = 0,
+            firstFrameRendered = false,
+            pauseReason = AnimatedArtworkVideoPoolPolicy.REASON_NO_ASSET,
+        )
+        val occludedSnap = AnimatedArtworkDiagnosticsBridge.snapshot()
+        assertEquals(AnimatedArtworkOwner.NONE, occludedSnap.owner)
+        assertEquals(AnimatedArtworkPlaybackPhase.IDLE, occludedSnap.phase)
+        assertEquals(AnimatedArtworkVideoPoolPolicy.REASON_OCCLUDED_BY_NOW_PLAYING, occludedSnap.lastPauseReason)
+
+        // Without prior occluded_by_now_playing, no_asset is still recorded normally
+        AnimatedArtworkDiagnosticsBridge.resetForTesting()
+        AnimatedArtworkDiagnosticsBridge.setNowPlayingExpanded(true)
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.NONE,
+            phase = AnimatedArtworkPlaybackPhase.IDLE,
+            activeDecoders = 0,
+            firstFrameRendered = false,
+            pauseReason = AnimatedArtworkVideoPoolPolicy.REASON_NO_ASSET,
+        )
+        assertEquals(AnimatedArtworkVideoPoolPolicy.REASON_NO_ASSET, AnimatedArtworkDiagnosticsBridge.snapshot().lastPauseReason)
+    }
 }

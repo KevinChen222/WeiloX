@@ -467,4 +467,93 @@ class UiNavigationPlannerTest {
         assertEquals(listOf(UiNavigationPlanner.STEP_COLLAPSE_PLAYER), dismissPlayer.map { it.action })
         assertEquals("player", dismissPlayer.single().targetId)
     }
+
+    @Test
+    fun `registers library albums item and canonical player subview header targets and resets detail or modal stacks`() {
+        for (id in listOf("library.albums.item", "player.subview.header.current", "player.subview.header.more")) {
+            assertNotNull("Expected target '$id' in catalog", UiTargetCatalogSpec.findTarget(id))
+            assertTrue(
+                "Expected target '$id' in feature coverage manifest",
+                UiFeatureCoverageManifest.entries.any { it.targetId == id },
+            )
+        }
+
+        val albumItemDesc = requireNotNull(UiTargetCatalogSpec.findTarget("library.albums.item"))
+        assertEquals(listOf("library.albums"), albumItemDesc.supportedVia)
+        assertTrue(listOf(UiNavActions.CLICK, UiNavActions.LONG_CLICK, "read", "locate").all { it in albumItemDesc.supportedActions })
+
+        // Issue #76 #6: goto library.albums from library.album.detail (both library tab and home zoom overlay)
+        val fromLibraryAlbumDetail = UiNavigationPlanner.plan(
+            UiHostSnapshot(
+                currentPage = "library.album.detail",
+                currentTab = "library",
+                currentEntityId = "alb-1",
+                activeOverlay = "library.album.detail",
+            ),
+            "library.albums",
+        )
+        assertTrue(fromLibraryAlbumDetail.reachable)
+        assertEquals(
+            listOf(UiNavigationPlanner.STEP_SELECT_TAB, UiNavigationPlanner.STEP_OPEN_SUBPAGE),
+            fromLibraryAlbumDetail.steps.map { it.action },
+        )
+        assertEquals("library", fromLibraryAlbumDetail.steps[0].params["tab"])
+        assertEquals("library.albums", fromLibraryAlbumDetail.steps[1].params["subPage"])
+
+        val fromHomeZoomToHome = UiNavigationPlanner.plan(
+            UiHostSnapshot(
+                currentPage = "library.album.detail",
+                currentTab = "home",
+                currentEntityId = "alb-1",
+                activeOverlay = "library.album.detail",
+            ),
+            "home",
+        )
+        assertTrue(fromHomeZoomToHome.reachable)
+        assertEquals(listOf(UiNavigationPlanner.STEP_SELECT_TAB), fromHomeZoomToHome.steps.map { it.action })
+        assertEquals("home", fromHomeZoomToHome.steps.single().params["tab"])
+
+        // Closing player/settings modal on same tab still resets underlying detail stack cleanly
+        val fromPlayerOnLibraryToAlbums = UiNavigationPlanner.plan(
+            UiHostSnapshot(
+                currentPage = "player.controls",
+                currentTab = "library",
+                isPlayerExpanded = true,
+            ),
+            "library.albums",
+        )
+        assertTrue(fromPlayerOnLibraryToAlbums.reachable)
+        assertEquals(
+            listOf(
+                UiNavigationPlanner.STEP_COLLAPSE_PLAYER,
+                UiNavigationPlanner.STEP_SELECT_TAB,
+                UiNavigationPlanner.STEP_OPEN_SUBPAGE,
+            ),
+            fromPlayerOnLibraryToAlbums.steps.map { it.action },
+        )
+
+        val toAlbumItem = UiNavigationPlanner.plan(
+            UiHostSnapshot(currentPage = "home", currentTab = "home"),
+            "library.albums.item",
+            args = mapOf("albumId" to "alb-9", "title" to "Rumours"),
+        )
+        assertTrue(toAlbumItem.reachable)
+        assertEquals(
+            listOf(
+                UiNavigationPlanner.STEP_SELECT_TAB,
+                UiNavigationPlanner.STEP_OPEN_SUBPAGE,
+                UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+            ),
+            toAlbumItem.steps.map { it.action },
+        )
+        assertEquals("alb-9", toAlbumItem.steps.last().params["albumId"])
+
+        // Canonical compact header targets reuse active Lyrics or Queue subview without switching away
+        val headerInLyrics = UiNavigationPlanner.plan(
+            UiHostSnapshot(currentPage = "player.lyrics", currentTab = "home", isPlayerExpanded = true, isLyricsOpen = true),
+            "player.subview.header.more",
+        )
+        assertTrue(headerInLyrics.reachable)
+        assertTrue(headerInLyrics.steps.isEmpty())
+    }
 }

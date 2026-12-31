@@ -68,6 +68,8 @@ import com.amplayer.navidrome.ui.common.EntityPreviewTriggerBounds
 import com.amplayer.navidrome.ui.common.captureEntityPreviewTriggerBounds
 import com.amplayer.navidrome.ui.common.pillLabelRes
 import com.amplayer.navidrome.ui.common.toPreviewCard
+import com.amplayer.navidrome.ui.library.buildLibraryAlbumLongClickAction
+import com.amplayer.navidrome.ui.library.libraryAlbumCardAutomationTarget
 import com.amplayer.navidrome.ui.local.LocalFolderBrowserLogic
 import com.amplayer.navidrome.ui.local.LocalTechFilterBar
 import com.amplayer.navidrome.ui.local.LocalTechSongRow
@@ -673,14 +675,9 @@ internal fun LibraryListAlbumRow(
     val openAlbumFromPreview: (Rect) -> Boolean = { liveArtworkBounds ->
         val anchor = boundsRef.toAnchor(sourceKey = sourceKey, cornerRadiusDp = AmArtworkRadii.ListThumbDp)
             ?.withFloatingPreviewOpening(liveArtworkBounds, AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP)
-        if (onOpenAlbumWithAnchor != null && anchor != null) {
-            onOpenAlbumWithAnchor(album, anchor)
-            true
-        } else {
-            onOpenAlbum(album)
-            false
-        }
+        if (onOpenAlbumWithAnchor != null && anchor != null) { onOpenAlbumWithAnchor(album, anchor); true } else { onOpenAlbum(album); false }
     }
+    val onAlbumLongClick = buildLibraryAlbumLongClickAction(boundsRef, anticipationState, false, onLongPress, openAlbumTile, openAlbumFromPreview)
     val subtitle = remember(album.displayArtist, album.year, album.songCount) { formatLibraryListAlbumSubtitle(album) }
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -688,6 +685,7 @@ internal fun LibraryListAlbumRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("library_album_list_row_${album.id}")
+                .libraryAlbumCardAutomationTarget(album = album, occurrence = 1, onOpen = { openAlbumTile(album) }, onLongClick = onAlbumLongClick)
                 .amContextMenuAnchorTrigger(
                     onTap = { openAlbumTile(album) },
                     anchorId = sourceKey,
@@ -748,9 +746,7 @@ internal fun LibraryListAlbumRow(
                 onClickLabel = moreActionsLabel,
             )
         }
-        if (showDivider) {
-            AmHairlineDivider(startIndent = 72.dp)
-        }
+        if (showDivider) AmHairlineDivider(startIndent = 72.dp)
     }
 }
 
@@ -774,17 +770,13 @@ internal fun LibraryGridAlbumCard(
     val openAlbumFromPreview: (Rect) -> Boolean = { liveArtworkBounds ->
         val anchor = boundsRef.toAnchor(sourceKey = sourceKey, cornerRadiusDp = AmArtworkRadii.GridCardDp)
             ?.withFloatingPreviewOpening(liveArtworkBounds, AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP)
-        if (onOpenAlbumWithAnchor != null && anchor != null) {
-            onOpenAlbumWithAnchor(album, anchor)
-            true
-        } else {
-            onOpenAlbum(album)
-            false
-        }
+        if (onOpenAlbumWithAnchor != null && anchor != null) { onOpenAlbumWithAnchor(album, anchor); true } else { onOpenAlbum(album); false }
     }
+    val onAlbumLongClick = buildLibraryAlbumLongClickAction(boundsRef, anticipationState, true, onLongPress, openAlbumTile, openAlbumFromPreview)
     Column(
         modifier = modifier
             .testTag("library_album_card_${album.id}")
+            .libraryAlbumCardAutomationTarget(album = album, occurrence = 1, onOpen = { openAlbumTile(album) }, onLongClick = onAlbumLongClick)
             .amContextMenuAnchorTrigger(
                 onTap = { openAlbumTile(album) },
                 anchorId = sourceKey,
