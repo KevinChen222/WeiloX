@@ -140,6 +140,11 @@ internal class AnimatedArtworkFrozenOverlayView(
         }
     }
 
+    fun hasValidBitmap(): Boolean {
+        val bmp = frozenBitmap ?: return false
+        return !bmp.isRecycled && bmp.width > 0 && bmp.height > 0
+    }
+
     fun configureTransform(videoAspectRatio: Float?, edgeMargins: VideoEdgeMargins) {
         if (this.videoAspectRatio == videoAspectRatio && this.edgeMargins == edgeMargins) return
         this.videoAspectRatio = videoAspectRatio

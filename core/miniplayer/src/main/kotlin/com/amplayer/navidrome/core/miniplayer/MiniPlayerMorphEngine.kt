@@ -91,8 +91,8 @@ object MiniPlayerMorphEngine {
     /** Progress at or below which the morph vessel's exterior shadow reaches full `1f` parity before landing. */
     const val VESSEL_SHADOW_FULL_PROGRESS: Float = 0.04f
 
-    /** Expanded sheet stays open on release only when dragged down less than ~12% (`p > 0.88f`). */
-    const val EXPANDED_KEEP_THRESHOLD: Float = 0.88f
+    /** Expanded sheet stays open on slow release when dragged down less than ~27% screen height (`p > 0.65f`). */
+    const val EXPANDED_KEEP_THRESHOLD: Float = 0.65f
 
     /** Collapsed MiniPlayer expands on release once dragged upward past ~14% (`p > 0.14f`). */
     const val COLLAPSED_EXPAND_THRESHOLD: Float = 0.14f

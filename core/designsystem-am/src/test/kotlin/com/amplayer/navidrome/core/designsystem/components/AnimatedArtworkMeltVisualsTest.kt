@@ -131,4 +131,23 @@ class AnimatedArtworkMeltVisualsTest {
         assertEquals(0f, invalid.translateX, 1e-6f)
         assertEquals(0f, invalid.translateY, 1e-6f)
     }
+
+    @Test
+    fun `buildInverseFeatherBackingStopColors matches 1 minus FEATHER_STOP_ALPHAS and preserves RGB`() {
+        val backingRgb = 0x585185
+        val backingArgb = (0xFF shl 24) or backingRgb
+        val stops = buildInverseFeatherBackingStopColors(backingArgb)
+        val featherAlphas = com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler.FEATHER_STOP_ALPHAS
+        assertEquals(featherAlphas.size, stops.size)
+        for (i in featherAlphas.indices) {
+            val expectedAlpha = ((1f - featherAlphas[i]) * 255f + 0.5f).toInt().coerceIn(0, 255)
+            val actualAlpha = (stops[i] ushr 24) and 0xFF
+            val actualRgb = stops[i] and 0x00FFFFFF
+            assertEquals("Inverse alpha mismatch at stop $i", expectedAlpha, actualAlpha)
+            assertEquals("RGB mismatch at stop $i", backingRgb, actualRgb)
+        }
+        // Top of feather band is 0% backing (100% bitmap); bottom >= 0.95 is 100% opaque backing.
+        assertEquals(0, (stops.first() ushr 24) and 0xFF)
+        assertEquals(255, (stops.last() ushr 24) and 0xFF)
+    }
 }

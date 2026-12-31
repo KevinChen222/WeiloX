@@ -29,6 +29,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -497,14 +498,12 @@ fun AlbumDetailScreen(
                     },
                     isDarkTheme = isDarkTheme, isOledMode = colors.isOled, modifier = backingVisibilityModifier,
                 ) {}
-                val artworkScrollOffsetProvider = rememberAlbumDetailScrollOffsetProvider(
-                    listState = listState, albumKey = albumEntityKey, fallbackHeroHeightPx = viewportHeightPx * 0.65f,
-                )
+                val artworkScrollOffsetProvider = rememberAlbumDetailScrollOffsetProvider(listState, albumEntityKey, viewportHeightPx * 0.65f)
+                val staticCoverFallback = remember(ambient.bitmap?.bitmap) { ambient.bitmap?.bitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }?.let { runCatching { it.asImageBitmap() }.getOrNull() } }
                 AlbumDetailAnimatedArtworkBackdropLayer(
-                    runtime = animatedArtworkRuntime, pageState = animatedArtworkState,
-                    viewportWidth = this@BoxWithConstraints.maxWidth, viewportHeight = this@BoxWithConstraints.maxHeight,
-                    scrollOffsetPxProvider = artworkScrollOffsetProvider, zoomController = zoomController,
-                    modifier = backingVisibilityModifier,
+                    runtime = animatedArtworkRuntime, pageState = animatedArtworkState, viewportWidth = this@BoxWithConstraints.maxWidth,
+                    viewportHeight = this@BoxWithConstraints.maxHeight, scrollOffsetPxProvider = artworkScrollOffsetProvider,
+                    zoomController = zoomController, modifier = backingVisibilityModifier, staticCoverFallback = staticCoverFallback,
                 )
 
                 // Layer B: Scrolling Hero + Action Bar + Track List

@@ -56,7 +56,7 @@
 - **典型 UI 目标注册约定**：
   - **专辑与歌单详情**：统一注册 `library.album.detail.{back,share,more,play,shuffle,artist,track,track_more}` 与 `library.playlist.detail.{play,shuffle}`；首页 Hero 卡片注册 `home.hero.card` 并与 `home.section.item` 走真实点击/Zoom 导航，严禁静默空转。
   - **歌词开关与分享歌词弹层**：歌词页悬浮/底栏开关挂载 `player.lyrics.toggle_{translation,romanization}`（支持 `read`/`click`/`toggle`/`enable`/`disable`，并在 `/v1/state` 同步暴露 `lyricsShow*`/`lyricsHas*`）；分享歌词弹层统一挂载 `player.lyrics.share.{sheet,close,selector,line,theme,toggle_translation,save_gallery,system_send,status}` 与 `dismiss`（`back`/`button`），明确区别于 `player.lyrics.controls_sheet`（歌词设置弹层）。
-  - **全屏播放页语义收起与快捷切源**：全屏播放页挂载 `player.collapse` 并支持 `act --arg player --extra action:s:dismiss` 触发真实收起过渡动效（可联动 `capture:s:video`）；快捷切源弹层为每个音源项暴露 `servers.quick_switcher.item`（支持 `entryId`/`serverId`/`title`）。
+  - **全屏播放页语义收起、快捷切源与预测性返回**：全屏播放页挂载 `player.collapse` 并支持 `act --arg player --extra action:s:dismiss` 触发真实收起过渡动效（可联动 `capture:s:video`）；快捷切源弹层为每个音源项暴露 `servers.quick_switcher.item`（支持 `entryId`/`serverId`/`title`）；任何接入 `BackHandler` / `PredictiveBackHandler` 的路由或全屏页均可通过 `act --arg ui.viewport --extra action:s:edge_back`（`edge` / `peakProgress` / `releaseMode=commit|cancel`）经 `ComponentActivity.onBackPressedDispatcher` 闭环验证（不依赖会被 Android 14–17 `InputDispatcher` 拦截的 `drag(startXFrac=0.01)`，且内置根页防退出守卫与 `dagger.Lazy` 懒加载）。
 
 ### 3.4 准确的条件 `reachable` 与实时 `/v1/state` 可观测性
 - 将实时的 `enabled`、`checked`、`selected`、`entryId` 与 `occurrence` 传入 `automationTarget`。

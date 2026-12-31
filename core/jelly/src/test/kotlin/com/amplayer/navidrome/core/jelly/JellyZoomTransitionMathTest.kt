@@ -303,13 +303,15 @@ class JellyZoomTransitionMathTest {
 
     @Test
     fun `dismiss decision accepts downward or sideways drag or fast fling and rejects pure upward flick`() {
+        // Horizontal drag exceeding 120dp default threshold commits at low velocity
         assertTrue(
             JellyZoomTransitionMath.shouldCommitDismiss(
-                dragDeltaPx = Offset(300f, 40f),
+                dragDeltaPx = Offset(400f, 40f),
                 velocityPxPerSec = Offset(200f, 0f),
                 densityPxPerDp = density,
             ),
         )
+        // Fast downward flick commits even at short distance
         assertTrue(
             JellyZoomTransitionMath.shouldCommitDismiss(
                 dragDeltaPx = Offset(20f, 60f),
@@ -317,6 +319,7 @@ class JellyZoomTransitionMathTest {
                 densityPxPerDp = density,
             ),
         )
+        // Short low-velocity drag rebounds
         assertFalse(
             JellyZoomTransitionMath.shouldCommitDismiss(
                 dragDeltaPx = Offset(20f, 30f),
@@ -324,11 +327,67 @@ class JellyZoomTransitionMathTest {
                 densityPxPerDp = density,
             ),
         )
+        // Pure upward flick rejects dismiss
         assertFalse(
             JellyZoomTransitionMath.shouldCommitDismiss(
                 dragDeltaPx = Offset(10f, -60f),
                 velocityPxPerSec = Offset(0f, -2400f),
                 densityPxPerDp = density,
+            ),
+        )
+
+        // Issue 5a: S24+ (1080x2340 @ 2.8125 px/dp) zero-velocity hold releases must rebound at 11% and 24% height
+        val s24W = 1080f
+        val s24H = 2340f
+        val s24Density = 2.8125f
+        assertFalse(
+            "11% screen-height hold (0.24->0.35) must rebound at zero velocity",
+            JellyZoomTransitionMath.shouldCommitDismiss(
+                dragDeltaPx = Offset(0f, 257f),
+                velocityPxPerSec = Offset.Zero,
+                densityPxPerDp = s24Density,
+                viewportWidthPx = s24W,
+                viewportHeightPx = s24H,
+            ),
+        )
+        assertFalse(
+            "24% screen-height hold (0.24->0.48) must rebound at zero velocity",
+            JellyZoomTransitionMath.shouldCommitDismiss(
+                dragDeltaPx = Offset(0f, 561f),
+                velocityPxPerSec = Offset.Zero,
+                densityPxPerDp = s24Density,
+                viewportWidthPx = s24W,
+                viewportHeightPx = s24H,
+            ),
+        )
+        assertTrue(
+            ">= 28% screen-height vertical drag must commit dismiss at zero velocity",
+            JellyZoomTransitionMath.shouldCommitDismiss(
+                dragDeltaPx = Offset(0f, 660f),
+                velocityPxPerSec = Offset.Zero,
+                densityPxPerDp = s24Density,
+                viewportWidthPx = s24W,
+                viewportHeightPx = s24H,
+            ),
+        )
+        assertTrue(
+            ">= 34% screen-width horizontal drag must commit dismiss at zero velocity",
+            JellyZoomTransitionMath.shouldCommitDismiss(
+                dragDeltaPx = Offset(370f, 0f),
+                velocityPxPerSec = Offset.Zero,
+                densityPxPerDp = s24Density,
+                viewportWidthPx = s24W,
+                viewportHeightPx = s24H,
+            ),
+        )
+        assertTrue(
+            "Fast flick dismisses effortlessly even at short 11% distance",
+            JellyZoomTransitionMath.shouldCommitDismiss(
+                dragDeltaPx = Offset(0f, 257f),
+                velocityPxPerSec = Offset(0f, 1500f),
+                densityPxPerDp = s24Density,
+                viewportWidthPx = s24W,
+                viewportHeightPx = s24H,
             ),
         )
     }

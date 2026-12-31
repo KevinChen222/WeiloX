@@ -1389,4 +1389,101 @@ class AnimatedArtworkVideoPoolPolicyTest {
         assertTrue(events.contains("live_handoff"))
         assertTrue(events.contains("first_frame_rendered"))
     }
+
+    @Test
+    fun `Issue 3 shouldSkipRedundantSurfaceAttach stops 120Hz steady-state recomposition churn without blocking real attaches`() {
+        var session = AnimatedArtworkPoolSessionState()
+        session = session.onSurfaceAttached(AnimatedArtworkOwner.ALBUM, valid = true)
+        session = session.onAcquire(AnimatedArtworkOwner.ALBUM, "k1", "https://cdn.example.com/a.mp4", 1L)
+        session = session.onVideoFrameCommitted()
+        session = session.onIsPlayingChanged(true)
+
+        // Identical valid surface while already bound and playing -> skip completely (0 exo.play, 0 _state churn).
+        assertTrue(
+            shouldSkipRedundantSurfaceAttach(
+                session = session, owner = AnimatedArtworkOwner.ALBUM,
+                hasSameValidStoredSurface = true, hasSameBoundExoSurface = true, isPlayerCurrentlyPlaying = true,
+            ),
+        )
+        // If ExoPlayer is not yet playing while owner desires playback -> MUST NOT skip so attach resumes playback.
+        assertFalse(
+            shouldSkipRedundantSurfaceAttach(
+                session = session, owner = AnimatedArtworkOwner.ALBUM,
+                hasSameValidStoredSurface = true, hasSameBoundExoSurface = true, isPlayerCurrentlyPlaying = false,
+            ),
+        )
+        // New/different Surface or unbound Exo surface -> MUST NOT skip.
+        assertFalse(
+            shouldSkipRedundantSurfaceAttach(
+                session = session, owner = AnimatedArtworkOwner.ALBUM,
+                hasSameValidStoredSurface = false, hasSameBoundExoSurface = true, isPlayerCurrentlyPlaying = true,
+            ),
+        )
+        assertFalse(
+            shouldSkipRedundantSurfaceAttach(
+                session = session, owner = AnimatedArtworkOwner.ALBUM,
+                hasSameValidStoredSurface = true, hasSameBoundExoSurface = false, isPlayerCurrentlyPlaying = true,
+            ),
+        )
+        // Inactive owner re-sending the exact same already-stored valid surface -> skip cleanly.
+        session = session.onSurfaceAttached(AnimatedArtworkOwner.PLAYER, valid = true)
+        assertTrue(
+            shouldSkipRedundantSurfaceAttach(
+                session = session, owner = AnimatedArtworkOwner.PLAYER,
+                hasSameValidStoredSurface = true, hasSameBoundExoSurface = false, isPlayerCurrentlyPlaying = false,
+            ),
+        )
+        // Paused active owner re-sending same bound surface (does not desire playback) -> skip cleanly.
+        val paused = session.onPause(AnimatedArtworkOwner.ALBUM)
+        assertTrue(
+            shouldSkipRedundantSurfaceAttach(
+                session = paused, owner = AnimatedArtworkOwner.ALBUM,
+                hasSameValidStoredSurface = true, hasSameBoundExoSurface = true, isPlayerCurrentlyPlaying = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `Issue 3 decidePauseOwnerAction deduplicates identical pauses while preserving reason changes and background release`() {
+        var session = AnimatedArtworkPoolSessionState()
+        session = session.onSurfaceAttached(AnimatedArtworkOwner.ALBUM, valid = true)
+        session = session.onAcquire(AnimatedArtworkOwner.ALBUM, "k1", "https://cdn.example.com/a.mp4", 1L)
+        session = session.onVideoFrameCommitted()
+        session = session.onIsPlayingChanged(true)
+
+        // Actively decoding -> must pause and publish.
+        assertEquals(
+            PauseOwnerAction.PAUSE_AND_PUBLISH,
+            decidePauseOwnerAction(session, AnimatedArtworkOwner.ALBUM, AnimatedArtworkVideoPoolPolicy.REASON_TRANSITION_DRAGGING, null),
+        )
+
+        val paused = session.onPause(AnimatedArtworkOwner.ALBUM)
+        // Repeat pause with identical reason -> skip completely.
+        assertEquals(
+            PauseOwnerAction.SKIP_IDEMPOTENT,
+            decidePauseOwnerAction(
+                paused, AnimatedArtworkOwner.ALBUM,
+                AnimatedArtworkVideoPoolPolicy.REASON_TRANSITION_DRAGGING,
+                AnimatedArtworkVideoPoolPolicy.REASON_TRANSITION_DRAGGING,
+            ),
+        )
+        // Pause reason transitions (e.g. dragging -> scaling / occluded) -> update diagnostics reason without redundant exo.pause().
+        assertEquals(
+            PauseOwnerAction.UPDATE_REASON_ONLY,
+            decidePauseOwnerAction(
+                paused, AnimatedArtworkOwner.ALBUM,
+                AnimatedArtworkVideoPoolPolicy.REASON_TRANSITION_SCALING,
+                AnimatedArtworkVideoPoolPolicy.REASON_TRANSITION_DRAGGING,
+            ),
+        )
+        // Background/screen-off must NEVER be skipped so MediaCodec tears down immediately.
+        assertEquals(
+            PauseOwnerAction.PAUSE_AND_PUBLISH,
+            decidePauseOwnerAction(
+                paused, AnimatedArtworkOwner.ALBUM,
+                AnimatedArtworkVideoPoolPolicy.REASON_BACKGROUND_OR_SCREEN_OFF,
+                AnimatedArtworkVideoPoolPolicy.REASON_BACKGROUND_OR_SCREEN_OFF,
+            ),
+        )
+    }
 }

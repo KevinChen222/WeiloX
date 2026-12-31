@@ -47,6 +47,7 @@ class AnimatedArtworkVideoPool @Inject constructor(
     private var boundExoSurface: Surface? = null
     private var pendingAlbumAcquire: AnimatedArtworkAcquireRequest? = null
     private var lastPreparedAspectRatio: Float? = null
+    private var lastPublishedPauseReason: String? = null
     private var warmReleaseCleanupRunnable: Runnable? = null
     private var idleDecoderReleaseRunnable: Runnable? = null
 
@@ -70,6 +71,7 @@ class AnimatedArtworkVideoPool @Inject constructor(
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying) lastPublishedPauseReason = null
             session = session.onIsPlayingChanged(isPlaying)
             val current = _state.value
             if (matchesCurrentState(current)) {
@@ -85,7 +87,7 @@ class AnimatedArtworkVideoPool @Inject constructor(
         override fun onPlayerError(error: PlaybackException) {
             val code = error.errorCodeName
             Log.w(TAG, "Animated artwork decode failed (owner=${session.activeOwner.wireKey}, code=$code)")
-            cancelWarmReleaseCleanup(); lastPreparedAspectRatio = null
+            cancelWarmReleaseCleanup(); lastPreparedAspectRatio = null; lastPublishedPauseReason = null
             session = session.onError()
             _state.value = _state.value.copy(
                 firstFrameRendered = false, isDecoding = false, hasError = true, errorCode = code, currentPositionMs = 0L,
@@ -121,6 +123,16 @@ class AnimatedArtworkVideoPool @Inject constructor(
         runOnMain { acquireAndPlayOnMain(req) }
     }
 
+    /** Zero-recomposition live playback position lookup for [owner] without emitting `_state`. */
+    fun currentPositionMsSync(owner: AnimatedArtworkOwner): Long {
+        if (owner == AnimatedArtworkOwner.NONE || session.activeOwner != owner) return 0L
+        return if (Looper.myLooper() == Looper.getMainLooper()) {
+            AnimatedArtworkExoFactory.safeCurrentPositionMs(player)
+        } else {
+            _state.value.takeIf { it.owner == owner }?.currentPositionMs ?: 0L
+        }
+    }
+
     /**
      * Lightweight hook invoked from `TextureView.SurfaceTextureListener.onSurfaceTextureUpdated`.
      * Returns immediately with zero allocations, locks, or StateFlow emissions during steady-state
@@ -140,19 +152,28 @@ class AnimatedArtworkVideoPool @Inject constructor(
         runOnMain {
             if (owner == AnimatedArtworkOwner.NONE) return@runOnMain
             val validSurface = surface?.takeIf { it.isValid }
+            val exo = player
+            if (shouldSkipRedundantSurfaceAttach(
+                    session = session, owner = owner,
+                    hasSameValidStoredSurface = validSurface != null && surfacesByOwner[owner] === validSurface,
+                    hasSameBoundExoSurface = validSurface != null && boundExoSurface === validSurface,
+                    isPlayerCurrentlyPlaying = exo?.isPlaying == true,
+                )
+            ) return@runOnMain
             val isValid = validSurface != null
             if (validSurface != null) surfacesByOwner[owner] = validSurface else surfacesByOwner.remove(owner)
             session = session.onSurfaceAttached(owner, isValid)
             if (session.activeOwner != owner) return@runOnMain
             val nextSurface = validSurface
             val surfaceChanged = nextSurface != null && boundExoSurface !== nextSurface
-            val exo = player
+            var resumedPlayback = false
             if (exo != null) {
                 if (surfaceChanged && !session.awaitingPostSeekFrame) session = session.onSurfaceFrameInvalidated()
                 bindVideoSurface(exo, nextSurface)
-                if (session.shouldResumeOnSurfaceAttach(owner)) {
+                if (session.shouldResumeOnSurfaceAttach(owner) && !exo.isPlaying) {
                     AnimatedArtworkExoFactory.resumePreparedPlayer(exo)
                     session = session.onIsPlayingChanged(exo.isPlaying)
+                    resumedPlayback = true
                 }
             } else {
                 boundExoSurface = nextSurface
@@ -163,10 +184,14 @@ class AnimatedArtworkVideoPool @Inject constructor(
                 session.isDecoding -> session.firstFrameReady
                 else -> current.firstFrameRendered
             }
-            _state.value = current.copy(
-                hasAttachedSurface = isValid, isDecoding = session.isDecoding,
-                firstFrameRendered = nextFirstFrame, currentPositionMs = AnimatedArtworkExoFactory.safeCurrentPositionMs(exo),
-            )
+            if (surfaceChanged || resumedPlayback || current.hasAttachedSurface != isValid ||
+                current.isDecoding != session.isDecoding || current.firstFrameRendered != nextFirstFrame
+            ) {
+                _state.value = current.copy(
+                    hasAttachedSurface = isValid, isDecoding = session.isDecoding,
+                    firstFrameRendered = nextFirstFrame, currentPositionMs = AnimatedArtworkExoFactory.safeCurrentPositionMs(exo),
+                )
+            }
         }
     }
 
@@ -194,9 +219,22 @@ class AnimatedArtworkVideoPool @Inject constructor(
             }
             if (owner == AnimatedArtworkOwner.ALBUM) pendingAlbumAcquire = null
             if (session.activeOwner != owner) { session = session.onPause(owner); return@runOnMain }
+            when (decidePauseOwnerAction(session, owner, reason, lastPublishedPauseReason)) {
+                PauseOwnerAction.SKIP_IDEMPOTENT -> return@runOnMain
+                PauseOwnerAction.UPDATE_REASON_ONLY -> {
+                    lastPublishedPauseReason = reason
+                    AnimatedArtworkDiagnosticsBridge.updateState(
+                        owner = owner, phase = AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK,
+                        activeDecoders = 0, firstFrameRendered = false, pauseReason = reason, eventName = "owner_paused",
+                    )
+                    return@runOnMain
+                }
+                PauseOwnerAction.PAUSE_AND_PUBLISH -> Unit
+            }
             val posMs = AnimatedArtworkExoFactory.safeCurrentPositionMs(player)
             AnimatedArtworkExoFactory.pausePlayer(player)
             session = session.onPause(owner)
+            lastPublishedPauseReason = reason
             _state.value = _state.value.copy(isDecoding = false, currentPositionMs = posMs)
             AnimatedArtworkDiagnosticsBridge.updateState(
                 owner = owner, phase = AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK,
@@ -230,7 +268,7 @@ class AnimatedArtworkVideoPool @Inject constructor(
                 return@runOnMain
             }
 
-            cancelWarmReleaseCleanup()
+            cancelWarmReleaseCleanup(); lastPublishedPauseReason = null
             val keepWarm = releaseMode == AnimatedArtworkReleaseMode.WARM_HANDBACK || releaseMode == AnimatedArtworkReleaseMode.WARM_PAUSE
             session = session.onRelease(owner, clearStoredSurface = storedSurfaceInvalid, keepPreparedWarm = keepWarm)
             _state.value = AnimatedArtworkDecoderState()
@@ -266,7 +304,7 @@ class AnimatedArtworkVideoPool @Inject constructor(
         if (!validAlbum) surfacesByOwner.remove(AnimatedArtworkOwner.ALBUM)
         if (!validPlayer) surfacesByOwner.remove(AnimatedArtworkOwner.PLAYER)
         session = AnimatedArtworkPoolSessionState(albumSurfaceValid = validAlbum, playerSurfaceValid = validPlayer)
-        boundExoSurface = null; pendingAlbumAcquire = null; lastPreparedAspectRatio = null
+        boundExoSurface = null; pendingAlbumAcquire = null; lastPreparedAspectRatio = null; lastPublishedPauseReason = null
         _state.value = AnimatedArtworkDecoderState()
         val phase = if (previousOwner == AnimatedArtworkOwner.NONE) AnimatedArtworkPlaybackPhase.IDLE else AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK
         AnimatedArtworkDiagnosticsBridge.updateState(
@@ -309,8 +347,7 @@ class AnimatedArtworkVideoPool @Inject constructor(
             return
         }
         if (req.owner == AnimatedArtworkOwner.ALBUM) pendingAlbumAcquire = null
-        cancelWarmReleaseCleanup(); cancelIdleDecoderRelease()
-
+        cancelWarmReleaseCleanup(); cancelIdleDecoderRelease(); lastPublishedPauseReason = null
         val previousOwner = session.activeOwner
         val exo = ensurePlayer()
         when (mode) {
@@ -330,24 +367,17 @@ class AnimatedArtworkVideoPool @Inject constructor(
         val hadRenderedOnSameSurface = !req.restartFromBeginning && session.hasRenderedFrameForMedia && sameBoundSurface
         session = session.onAcquire(req.owner, req.requestKey, req.mediaUrl, req.generation, req.cacheOnly, req.restartFromBeginning)
         val surfaceReady = ownerSurface != null && session.boundSurfaceOwner == req.owner
-        if (req.restartFromBeginning) {
-            session = session.onRestartSeekRequested()
-            AnimatedArtworkExoFactory.seekToBeginningPaused(exo)
-        } else if (!hadRenderedOnSameSurface) {
-            session = session.onSurfaceFrameInvalidated()
-        }
+        if (req.restartFromBeginning) { session = session.onRestartSeekRequested(); AnimatedArtworkExoFactory.seekToBeginningPaused(exo) }
+        else if (!hadRenderedOnSameSurface) session = session.onSurfaceFrameInvalidated()
         if (surfaceReady) {
-            bindVideoSurface(exo, ownerSurface)
-            AnimatedArtworkExoFactory.resumePreparedPlayer(exo)
-            session = session.onIsPlayingChanged(exo.isPlaying)
+            bindVideoSurface(exo, ownerSurface); AnimatedArtworkExoFactory.resumePreparedPlayer(exo); session = session.onIsPlayingChanged(exo.isPlaying)
         }
         val firstFrame = !req.restartFromBeginning && session.firstFrameReady && (session.isDecoding || _state.value.firstFrameRendered)
         val posMs = if (req.restartFromBeginning) 0L else AnimatedArtworkExoFactory.safeCurrentPositionMs(exo)
         _state.value = _state.value.copy(
             owner = req.owner, requestKey = req.requestKey, requestGeneration = req.generation,
             isDecoding = session.isDecoding, firstFrameRendered = firstFrame, hasAttachedSurface = surfaceReady,
-            videoAspectRatio = _state.value.videoAspectRatio ?: lastPreparedAspectRatio,
-            hasError = false, errorCode = null, currentPositionMs = posMs,
+            videoAspectRatio = _state.value.videoAspectRatio ?: lastPreparedAspectRatio, hasError = false, errorCode = null, currentPositionMs = posMs,
         )
         val phase = if (session.isDecoding && firstFrame) AnimatedArtworkPlaybackPhase.PLAYING else AnimatedArtworkPlaybackPhase.LOADING
         publishPoolEvent(req.owner, phase, if (session.isDecoding) 1 else 0, firstFrame, "owner_acquired")
@@ -359,22 +389,15 @@ class AnimatedArtworkVideoPool @Inject constructor(
             session.hasRenderedFrameForMedia && ownerSurface != null && boundExoSurface === ownerSurface
         session = session.onHotSwapOwner(req.owner, req.requestKey, req.mediaUrl, req.generation, req.restartFromBeginning)
         val surfaceReady = ownerSurface != null && session.boundSurfaceOwner == req.owner
-        if (req.restartFromBeginning) {
-            session = session.onRestartSeekRequested()
-            AnimatedArtworkExoFactory.seekToBeginningPaused(exo)
-        }
+        if (req.restartFromBeginning) { session = session.onRestartSeekRequested(); AnimatedArtworkExoFactory.seekToBeginningPaused(exo) }
         bindVideoSurface(exo, if (surfaceReady) ownerSurface else null)
         if (hadRenderedOnSameSurface) session = session.onFirstFrameRendered()
-        if (surfaceReady) {
-            AnimatedArtworkExoFactory.resumePreparedPlayer(exo)
-            session = session.onIsPlayingChanged(exo.isPlaying)
-        }
+        if (surfaceReady) { AnimatedArtworkExoFactory.resumePreparedPlayer(exo); session = session.onIsPlayingChanged(exo.isPlaying) }
         val posMs = if (req.restartFromBeginning) 0L else AnimatedArtworkExoFactory.safeCurrentPositionMs(exo)
         _state.value = AnimatedArtworkDecoderState(
             owner = req.owner, requestKey = req.requestKey, requestGeneration = req.generation,
-            firstFrameRendered = session.firstFrameReady, isDecoding = session.isDecoding,
-            hasAttachedSurface = surfaceReady, videoAspectRatio = lastPreparedAspectRatio,
-            hasError = false, errorCode = null, currentPositionMs = posMs,
+            firstFrameRendered = session.firstFrameReady, isDecoding = session.isDecoding, hasAttachedSurface = surfaceReady,
+            videoAspectRatio = lastPreparedAspectRatio, hasError = false, errorCode = null, currentPositionMs = posMs,
         )
         val phase = if (session.isDecoding && session.firstFrameReady) AnimatedArtworkPlaybackPhase.PLAYING else AnimatedArtworkPlaybackPhase.HANDOFF
         publishPoolEvent(req.owner, phase, if (session.isDecoding) 1 else 0, session.firstFrameReady, "live_handoff")
@@ -398,43 +421,28 @@ class AnimatedArtworkVideoPool @Inject constructor(
             publishPoolEvent(req.owner, AnimatedArtworkPlaybackPhase.LOADING, 0, false, "owner_acquired")
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to prepare animated artwork media source: ${t.javaClass.simpleName}")
-            lastPreparedAspectRatio = null
-            session = session.onError()
-            _state.value = _state.value.copy(
-                firstFrameRendered = false, isDecoding = false, hasError = true, errorCode = t.javaClass.simpleName, currentPositionMs = 0L,
-            )
+            lastPreparedAspectRatio = null; session = session.onError()
+            _state.value = _state.value.copy(firstFrameRendered = false, isDecoding = false, hasError = true, errorCode = t.javaClass.simpleName, currentPositionMs = 0L)
         }
     }
 
     private fun validSurfaceFor(owner: AnimatedArtworkOwner): Surface? = surfacesByOwner[owner]?.takeIf { it.isValid }
-
     private fun matchesCurrentState(current: AnimatedArtworkDecoderState): Boolean =
         session.activeOwner != AnimatedArtworkOwner.NONE && current.owner == session.activeOwner && current.requestGeneration == session.generation
-
     private fun bindVideoSurface(exo: ExoPlayer, surface: Surface?) {
         if (surface == null) { boundExoSurface = null; exo.clearVideoSurface() }
         else if (boundExoSurface !== surface) { boundExoSurface = surface; exo.setVideoSurface(surface) }
     }
-
-    private fun publishPoolEvent(
-        owner: AnimatedArtworkOwner, phase: AnimatedArtworkPlaybackPhase, activeDecoders: Int, firstFrame: Boolean, event: String,
-    ) = AnimatedArtworkDiagnosticsBridge.updateState(owner, phase, activeDecoders, firstFrame, eventName = event)
-
-    private fun publishOwnerReleased(reason: String) = AnimatedArtworkDiagnosticsBridge.updateState(
-        AnimatedArtworkOwner.NONE, AnimatedArtworkPlaybackPhase.IDLE, 0, false, pauseReason = reason, eventName = "owner_released",
-    )
+    private fun publishPoolEvent(owner: AnimatedArtworkOwner, phase: AnimatedArtworkPlaybackPhase, activeDecoders: Int, firstFrame: Boolean, event: String) =
+        AnimatedArtworkDiagnosticsBridge.updateState(owner, phase, activeDecoders, firstFrame, eventName = event)
+    private fun publishOwnerReleased(reason: String) =
+        AnimatedArtworkDiagnosticsBridge.updateState(AnimatedArtworkOwner.NONE, AnimatedArtworkPlaybackPhase.IDLE, 0, false, pauseReason = reason, eventName = "owner_released")
 
     private fun scheduleWarmReleaseCleanup() {
         cancelWarmReleaseCleanup()
-        val runnable = Runnable {
-            warmReleaseCleanupRunnable = null
-            if (session.activeOwner != AnimatedArtworkOwner.NONE) return@Runnable
-            stopAndClearPrepared(); scheduleIdleDecoderRelease()
-        }
-        warmReleaseCleanupRunnable = runnable
-        mainHandler.postDelayed(runnable, WARM_RELEASE_TIMEOUT_MS)
+        val runnable = Runnable { warmReleaseCleanupRunnable = null; if (session.activeOwner == AnimatedArtworkOwner.NONE) { stopAndClearPrepared(); scheduleIdleDecoderRelease() } }
+        warmReleaseCleanupRunnable = runnable; mainHandler.postDelayed(runnable, WARM_RELEASE_TIMEOUT_MS)
     }
-
     private fun cancelWarmReleaseCleanup() { warmReleaseCleanupRunnable?.let(mainHandler::removeCallbacks); warmReleaseCleanupRunnable = null }
 
     private fun scheduleIdleDecoderRelease() {
@@ -446,28 +454,39 @@ class AnimatedArtworkVideoPool @Inject constructor(
                 releaseDecoderOnMain(AnimatedArtworkVideoPoolPolicy.REASON_NO_VISIBLE_OWNER)
             }
         }
-        idleDecoderReleaseRunnable = runnable
-        mainHandler.postDelayed(runnable, AnimatedArtworkVideoPoolPolicy.IDLE_DECODER_RELEASE_TIMEOUT_MS)
+        idleDecoderReleaseRunnable = runnable; mainHandler.postDelayed(runnable, AnimatedArtworkVideoPoolPolicy.IDLE_DECODER_RELEASE_TIMEOUT_MS)
     }
-
     private fun cancelIdleDecoderRelease() { idleDecoderReleaseRunnable?.let(mainHandler::removeCallbacks); idleDecoderReleaseRunnable = null }
-
-    private fun stopAndClearPrepared() {
-        boundExoSurface = null; lastPreparedAspectRatio = null
-        session = session.clearPreparedMedia()
-        AnimatedArtworkExoFactory.stopAndClearPlayer(player)
-    }
-
-    private fun ensurePlayer(): ExoPlayer =
-        player ?: AnimatedArtworkExoFactory.createPlayer(context, playerListener).also { player = it }
-
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) block() else mainHandler.post(block)
-    }
+    private fun stopAndClearPrepared() { boundExoSurface = null; lastPreparedAspectRatio = null; session = session.clearPreparedMedia(); AnimatedArtworkExoFactory.stopAndClearPlayer(player) }
+    private fun ensurePlayer(): ExoPlayer = player ?: AnimatedArtworkExoFactory.createPlayer(context, playerListener).also { player = it }
+    private fun runOnMain(block: () -> Unit) { if (Looper.myLooper() == Looper.getMainLooper()) block() else mainHandler.post(block) }
 
     internal companion object {
         const val TAG = "AnimatedArtworkPool"
         const val WARM_RELEASE_TIMEOUT_MS = 800L
         const val POST_SEEK_FRAME_POSITION_TOLERANCE_MS = AnimatedArtworkPoolSessionState.DEFAULT_POST_SEEK_POSITION_TOLERANCE_MS
     }
+}
+
+internal enum class PauseOwnerAction { SKIP_IDEMPOTENT, UPDATE_REASON_ONLY, PAUSE_AND_PUBLISH }
+
+/** Pure fast-path gate preventing redundant `attachSurface` updates from triggering 120Hz `_state` churn or `exo.play()`. */
+internal fun shouldSkipRedundantSurfaceAttach(
+    session: AnimatedArtworkPoolSessionState, owner: AnimatedArtworkOwner,
+    hasSameValidStoredSurface: Boolean, hasSameBoundExoSurface: Boolean, isPlayerCurrentlyPlaying: Boolean,
+): Boolean {
+    if (owner == AnimatedArtworkOwner.NONE || !hasSameValidStoredSurface || !session.hasValidSurfaceFor(owner)) return false
+    if (session.activeOwner != owner) return true
+    return hasSameBoundExoSurface && session.boundSurfaceOwner == owner && session.hasValidSurface &&
+        (!session.shouldResumeOnSurfaceAttach(owner) || isPlayerCurrentlyPlaying)
+}
+
+/** Pure idempotency decision for `pauseOwner` avoiding duplicate `exo.pause()` / `_state` / diagnostics churn. */
+internal fun decidePauseOwnerAction(
+    session: AnimatedArtworkPoolSessionState, owner: AnimatedArtworkOwner, reason: String, lastPublishedPauseReason: String?,
+): PauseOwnerAction {
+    if (AnimatedArtworkVideoPoolPolicy.shouldReleaseDecoderOnPause(reason) || session.activeOwner != owner) return PauseOwnerAction.PAUSE_AND_PUBLISH
+    val alreadyPaused = !session.isDecoding && session.desiredPlayingOwner == AnimatedArtworkOwner.NONE
+    if (!alreadyPaused) return PauseOwnerAction.PAUSE_AND_PUBLISH
+    return if (lastPublishedPauseReason == reason) PauseOwnerAction.SKIP_IDEMPOTENT else PauseOwnerAction.UPDATE_REASON_ONLY
 }

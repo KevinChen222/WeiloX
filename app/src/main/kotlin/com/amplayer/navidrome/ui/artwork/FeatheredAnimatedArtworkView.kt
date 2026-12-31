@@ -8,8 +8,6 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
-import android.graphics.RenderEffect
-import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.SurfaceTexture
 import android.os.Build
@@ -110,6 +108,7 @@ internal class FeatheredAnimatedArtworkView(
     private val transformMatrix = Matrix()
 
     private var activeSurface: Surface? = null
+    private var lastAttachedSurface: Surface? = null
     private var attachCallback: ((Surface) -> Unit)? = null
     private var detachCallback: ((Surface?) -> Unit)? = null
     private var frameUpdatedCallback: (() -> Unit)? = null
@@ -118,11 +117,13 @@ internal class FeatheredAnimatedArtworkView(
     private var videoAspectRatio: Float? = null
     private var edgeMargins: VideoEdgeMargins = VideoEdgeMargins()
     private var featherBottomFraction: Float = DEFAULT_FEATHER_BOTTOM_FRACTION
+    private var agslCombinedFeatherActive: Boolean = false
     private var cachedShaderHeight: Int = -1
     private var cachedShaderFraction: Float = -1f
     private var cachedBlurWidth: Int = -1
     private var cachedBlurHeight: Int = -1
     private var cachedBlurFraction: Float = -1f
+    private var cachedAgslFeatherFraction: Float = -1f
 
     @Volatile
     var hasCommittedLiveFrame: Boolean = false
@@ -179,7 +180,9 @@ internal class FeatheredAnimatedArtworkView(
         onFrameUpdated: (() -> Unit)? = null,
         mediaKey: String? = null,
     ) {
-        if (this.mediaKey != mediaKey) {
+        val mediaKeyChanged = this.mediaKey != mediaKey
+        val attachFirstBound = this.attachCallback == null
+        if (mediaKeyChanged) {
             this.mediaKey = mediaKey
             setHasCommittedLiveFrame(false)
         }
@@ -201,10 +204,14 @@ internal class FeatheredAnimatedArtworkView(
         if (featherChanged) {
             cachedShaderHeight = -1
             cachedBlurHeight = -1
+            cachedAgslFeatherFraction = -1f
             updateBottomProgressiveBlur(width, height)
             invalidate()
         }
-        ensureSurfaceAttached()
+        val surface = activeSurface
+        if (mediaKeyChanged || attachFirstBound || surface == null || !surface.isValid || lastAttachedSurface !== surface) {
+            ensureSurfaceAttached()
+        }
     }
 
     fun captureLiveFrameBitmap(maxDimPx: Int): ImageBitmap? {
@@ -226,7 +233,8 @@ internal class FeatheredAnimatedArtworkView(
     }
 
     fun setStageVisibility(liveVisible: Boolean, frozenOverlayAlpha: Float) {
-        val targetTextureAlpha = if (liveVisible) 1f else 0f
+        val effectiveLiveVisible = resolveEffectiveLiveTextureVisible(liveVisible, frozenOverlayView.hasValidBitmap())
+        val targetTextureAlpha = if (effectiveLiveVisible) 1f else 0f
         if (textureView.alpha != targetTextureAlpha) {
             textureView.alpha = targetTextureAlpha
         }
@@ -239,6 +247,7 @@ internal class FeatheredAnimatedArtworkView(
         if (!textureView.isAvailable) return
         val existing = activeSurface
         if (existing != null && existing.isValid) {
+            lastAttachedSurface = existing
             attachCallback?.invoke(existing)
         } else {
             bindSurfaceTexture(st)
@@ -249,6 +258,7 @@ internal class FeatheredAnimatedArtworkView(
         setHasCommittedLiveFrame(false)
         val old = activeSurface
         activeSurface = null
+        lastAttachedSurface = null
         detachCallback?.invoke(old)
         old?.release()
     }
@@ -266,7 +276,7 @@ internal class FeatheredAnimatedArtworkView(
     override fun dispatchDraw(canvas: Canvas) {
         val w = width.toFloat()
         val h = height.toFloat()
-        if (w <= 1f || h <= 1f || featherBottomFraction <= 0.005f) {
+        if (w <= 1f || h <= 1f || featherBottomFraction <= 0.005f || agslCombinedFeatherActive) {
             super.dispatchDraw(canvas)
             return
         }
@@ -282,6 +292,7 @@ internal class FeatheredAnimatedArtworkView(
         val nextSurface = Surface(surfaceTexture)
         val previous = activeSurface
         activeSurface = nextSurface
+        lastAttachedSurface = nextSurface
         attachCallback?.invoke(nextSurface)
         if (previous != null && previous !== nextSurface) {
             previous.release()
@@ -308,18 +319,22 @@ internal class FeatheredAnimatedArtworkView(
     }
 
     /**
-     * Applies a single-pass AGSL progressive blur over the bottom `(featherBottomFraction * 0.82f)`
-     * band (capped at `24%`) of [stageContentFrame] on API 33+ (covering both live video and frozen
-     * overlay identically before the single `DST_IN` feather), rebuilt only on size/fraction changes
-     * (zero per-frame allocations at 120Hz).
+     * Applies a single-pass API 33+ AGSL progressive blur + 8-stop bottom feather on
+     * [stageContentFrame] (eliminating `dispatchDraw`'s duplicate full-stage `canvas.saveLayer`
+     * FBO while covering both live video and frozen overlay identically).
      */
     private fun updateBottomProgressiveBlur(viewWidth: Int, viewHeight: Int) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            agslCombinedFeatherActive = false
+            return
+        }
         if (viewWidth <= 1 || viewHeight <= 1 || featherBottomFraction <= 0.005f) {
-            if (cachedBlurWidth != 0 || cachedBlurHeight != 0) {
+            if (cachedBlurWidth != 0 || cachedBlurHeight != 0 || agslCombinedFeatherActive) {
                 cachedBlurWidth = 0
                 cachedBlurHeight = 0
                 cachedBlurFraction = 0f
+                cachedAgslFeatherFraction = 0f
+                agslCombinedFeatherActive = false
                 stageContentFrame.setRenderEffect(null)
             }
             return
@@ -327,21 +342,23 @@ internal class FeatheredAnimatedArtworkView(
         val blurBandFraction = computeProgressiveBlurBandFraction(featherBottomFraction)
         if (cachedBlurWidth == viewWidth &&
             cachedBlurHeight == viewHeight &&
-            abs(cachedBlurFraction - blurBandFraction) < 0.001f
+            abs(cachedBlurFraction - blurBandFraction) < 0.001f &&
+            abs(cachedAgslFeatherFraction - featherBottomFraction) < 0.001f
         ) {
             return
         }
         cachedBlurWidth = viewWidth
         cachedBlurHeight = viewHeight
         cachedBlurFraction = blurBandFraction
-        val effect = runCatching {
-            val shader = RuntimeShader(PROGRESSIVE_BOTTOM_BLUR_AGSL)
-            shader.setFloatUniform("resolution", viewWidth.toFloat(), viewHeight.toFloat())
-            shader.setFloatUniform("blurStartY", viewHeight.toFloat() * (1f - blurBandFraction))
-            val maxRadiusPx = (16f * resources.displayMetrics.density).coerceIn(10f, 44f)
-            shader.setFloatUniform("maxRadius", maxRadiusPx)
-            RenderEffect.createRuntimeShaderEffect(shader, "content")
-        }.getOrNull()
+        cachedAgslFeatherFraction = featherBottomFraction
+        val effect = buildCombinedBottomBlurAndFeatherEffect(
+            viewWidth = viewWidth,
+            viewHeight = viewHeight,
+            featherBottomFraction = featherBottomFraction,
+            blurBandFraction = blurBandFraction,
+            density = resources.displayMetrics.density,
+        )
+        agslCombinedFeatherActive = effect != null
         stageContentFrame.setRenderEffect(effect)
     }
 
@@ -371,36 +388,6 @@ internal class FeatheredAnimatedArtworkView(
         internal fun computeProgressiveBlurBandFraction(featherBottomFraction: Float): Float =
             (featherBottomFraction.coerceIn(0f, 0.45f) * PROGRESSIVE_BLUR_BAND_RATIO)
                 .coerceAtMost(MAX_PROGRESSIVE_BLUR_BAND_FRACTION)
-        private val PROGRESSIVE_BOTTOM_BLUR_AGSL: String = """
-            uniform shader content;
-            uniform float2 resolution;
-            uniform float blurStartY;
-            uniform float maxRadius;
-
-            half4 main(float2 coord) {
-                if (coord.y <= blurStartY) {
-                    return content.eval(coord);
-                }
-                float span = max(resolution.y - blurStartY, 1.0);
-                float t = clamp((coord.y - blurStartY) / span, 0.0, 1.0);
-                float r = t * t * maxRadius;
-                if (r < 0.5) {
-                    return content.eval(coord);
-                }
-                float2 limit = resolution - float2(1.0);
-                half4 sum = content.eval(coord) * 0.20;
-                sum += content.eval(clamp(coord + float2(r, 0.0), float2(0.0), limit)) * 0.12;
-                sum += content.eval(clamp(coord + float2(-r, 0.0), float2(0.0), limit)) * 0.12;
-                sum += content.eval(clamp(coord + float2(0.0, r), float2(0.0), limit)) * 0.12;
-                sum += content.eval(clamp(coord + float2(0.0, -r), float2(0.0), limit)) * 0.12;
-                float d = r * 0.7071;
-                sum += content.eval(clamp(coord + float2(d, d), float2(0.0), limit)) * 0.08;
-                sum += content.eval(clamp(coord + float2(-d, d), float2(0.0), limit)) * 0.08;
-                sum += content.eval(clamp(coord + float2(d, -d), float2(0.0), limit)) * 0.08;
-                sum += content.eval(clamp(coord + float2(-d, -d), float2(0.0), limit)) * 0.08;
-                return sum;
-            }
-        """.trimIndent()
 
         /** Computes center-crop `(scaleX, scaleY)` for `TextureView.setTransform` without edge trim. */
         fun computeCenterCropScale(viewWidth: Int, viewHeight: Int, videoAspectRatio: Float?): Pair<Float, Float> =
@@ -461,7 +448,12 @@ internal fun AnimatedArtworkTextureLayer(
         }
     }
     AndroidView(
-        factory = { ctx -> FeatheredAnimatedArtworkView(ctx).also(::bindView) },
+        factory = { ctx ->
+            FeatheredAnimatedArtworkView(ctx).also { view ->
+                bindView(view)
+                view.setStageVisibility(liveVisible = liveVisibleProvider(), frozenOverlayAlpha = frozenOverlayAlphaProvider())
+            }
+        },
         update = ::bindView,
         modifier = modifier.graphicsLayer { alpha = alphaProvider().coerceIn(0f, 1f) }.drawWithContent {
             hostRef[0]?.setStageVisibility(liveVisible = liveVisibleProvider(), frozenOverlayAlpha = frozenOverlayAlphaProvider())

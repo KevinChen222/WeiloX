@@ -8,7 +8,6 @@ import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.navigation.LocalMochiPredictiveBack
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Spacer
@@ -39,7 +38,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -730,42 +728,11 @@ fun UnifiedMiniPlayerHost(
         // Only attach vertical-drag touch interception when the sheet is expanded, actively dragged,
         // or still above the collapse pass-through threshold -> 0ms touch lockout on MiniPlayer!
         val dragModifier = if (sheetState.shouldInterceptTouches) {
-            Modifier.pointerInput(fullHeightPx) {
-                val velocityTracker = VelocityTracker()
-                var cumulativeDragY = 0f
-                detectVerticalDragGestures(
-                    onDragStart = {
-                        cumulativeDragY = 0f
-                        velocityTracker.resetTracking()
-                        sheetState.beginInteractiveDrag(fromExpanded = true)
-                    },
-                    onVerticalDrag = { change, dragAmount ->
-                        if (dragAmount > 0f || sheetState.progress < 0.999f) {
-                            change.consume()
-                            cumulativeDragY += dragAmount
-                            velocityTracker.addPosition(
-                                change.uptimeMillis,
-                                Offset(0f, cumulativeDragY),
-                            )
-                            sheetState.dragBy(
-                                deltaYPx = dragAmount,
-                                travelDistancePx = fullHeightPx * 0.76f,
-                            )
-                        }
-                    },
-                    onDragEnd = {
-                        val vy = velocityTracker.calculateVelocity().y
-                        sheetState.settleInteractiveDrag(
-                            velocityYPxPerSec = vy,
-                            velocityThresholdPxPerSec = settleVelocityPx,
-                        )
-                    },
-                    onDragCancel = {
-                        sheetState.settleInteractiveDrag(
-                            velocityYPxPerSec = 0f,
-                            velocityThresholdPxPerSec = settleVelocityPx,
-                        )
-                    },
+            Modifier.pointerInput(fullHeightPx, settleVelocityPx) {
+                detectExpandedSheetVerticalDrag(
+                    travelDistancePx = fullHeightPx * 0.76f,
+                    sheetState = sheetState,
+                    settleVelocityPx = settleVelocityPx,
                 )
             }
         } else {

@@ -55,6 +55,7 @@ class AppUiAutomationHostBridge internal constructor(
     private val animatedArtworkPreferences: AnimatedArtworkPreferencesRepository? = null,
     private val touchInjector: AppAutomationTouchInjector? = null,
     private val systemDarkModeProvider: () -> Boolean = { false },
+    private val edgeBackInjectorProvider: (() -> AppAutomationEdgeBackInjector?)? = null,
 ) : UiAutomationHostBridge {
 
     @Inject
@@ -70,6 +71,7 @@ class AppUiAutomationHostBridge internal constructor(
         animatedArtworkWarmCache: AnimatedArtworkWarmCache,
         animatedArtworkPreferences: AnimatedArtworkPreferencesRepository,
         touchInjector: AppAutomationTouchInjector,
+        edgeBackInjector: dagger.Lazy<AppAutomationEdgeBackInjector>,
         @ApplicationContext appContext: Context,
     ) : this(
         registry, playbackController, targetRegistry, stepHandlers, AndroidUiDispatcher.Main,
@@ -79,12 +81,14 @@ class AppUiAutomationHostBridge internal constructor(
         systemDarkModeProvider = {
             (appContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         },
+        edgeBackInjectorProvider = { edgeBackInjector.get() },
     )
 
     private val stepExecutor = AppUiAutomationStepExecutor(registry, playbackController, stepHandlers, uiDispatcher, sourceRegistry, libraryRepository)
     private val scrollExecutor = AppUiAutomationScrollExecutor(registry, playbackController)
     private val actionExecutor = AppUiAutomationActionExecutor(
-        registry, targetRegistry, playbackController, stepExecutor, scrollExecutor, uiDispatcher, touchInjector = touchInjector,
+        registry, targetRegistry, playbackController, stepExecutor, scrollExecutor, uiDispatcher,
+        touchInjector = touchInjector, edgeBackInjectorProvider = edgeBackInjectorProvider,
     )
     private val childrenProvider = AppUiAutomationChildrenProvider(
         playbackController, registry, libraryRepository, sourceRegistry,

@@ -229,17 +229,17 @@ class PlayerSheetMotionMathTest {
     }
 
     @Test
-    fun `shouldExpandAfterDrag makes downward collapse effortless and keeps upward expand responsive`() {
-        assertEquals(0.88f, PlayerSheetMotionMath.EXPANDED_KEEP_THRESHOLD, 1e-5f)
+    fun `shouldExpandAfterDrag rebounds slow sub-threshold pulls while keeping fast downward flicks and upward expands effortless`() {
+        assertEquals(0.65f, PlayerSheetMotionMath.EXPANDED_KEEP_THRESHOLD, 1e-5f)
         assertEquals(0.14f, PlayerSheetMotionMath.COLLAPSED_EXPAND_THRESHOLD, 1e-5f)
         assertEquals(260f, PlayerSheetMotionMath.SETTLE_VELOCITY_THRESHOLD_DP, 1e-5f)
 
         val velocityThreshold = 780f // e.g., 260dp at 3x density
 
-        // Dragging down from expanded: ~13% downward drag (p = 0.87) collapses effortlessly
+        // Dragging down past ~27% screen height (p <= 0.65) collapses cleanly even at zero velocity
         assertFalse(
             PlayerSheetMotionMath.shouldExpandAfterDrag(
-                progress = 0.87f,
+                progress = 0.60f,
                 dragStartedExpanded = true,
                 velocityYPxPerSec = 0f,
                 velocityThresholdPxPerSec = velocityThreshold,
@@ -247,7 +247,16 @@ class PlayerSheetMotionMathTest {
         )
         assertFalse(
             PlayerSheetMotionMath.shouldExpandAfterDrag(
-                progress = 0.88f,
+                progress = 0.65f,
+                dragStartedExpanded = true,
+                velocityYPxPerSec = 0f,
+                velocityThresholdPxPerSec = velocityThreshold,
+            ),
+        )
+        // Controlled ~24% drag-and-hold cancel (p = 0.70, vy = 0) rebounds back to expanded Now Playing
+        assertTrue(
+            PlayerSheetMotionMath.shouldExpandAfterDrag(
+                progress = 0.70f,
                 dragStartedExpanded = true,
                 velocityYPxPerSec = 0f,
                 velocityThresholdPxPerSec = velocityThreshold,
@@ -262,7 +271,7 @@ class PlayerSheetMotionMathTest {
                 velocityThresholdPxPerSec = velocityThreshold,
             ),
         )
-        // Smooth downward flick collapses even at high progress (p = 0.96)
+        // Smooth downward flick collapses effortlessly even at high progress (p = 0.96)
         assertFalse(
             PlayerSheetMotionMath.shouldExpandAfterDrag(
                 progress = 0.96f,

@@ -24,6 +24,11 @@ internal const val DYNAMIC_MORPH_DRAG_TAIL_SNAP_END_OPEN_PROGRESS: Float = 0.26f
 internal const val DYNAMIC_MORPH_OPEN_START_OPEN_PROGRESS: Float = 0.22f
 internal const val DYNAMIC_MORPH_OPEN_END_OPEN_PROGRESS: Float = 0.62f
 internal const val DYNAMIC_OPEN_STAGE_HANDOFF_PROGRESS: Float = 0.64f
+internal const val DYNAMIC_CLOSE_BACKING_OUT_START_OPEN_PROGRESS: Float = 0.96f
+internal const val DYNAMIC_CLOSE_BACKING_OUT_END_OPEN_PROGRESS: Float = 0.64f
+internal const val DYNAMIC_DRAG_CLOSE_BACKING_OUT_END_OPEN_PROGRESS: Float = 0.62f
+internal const val DYNAMIC_OPEN_BACKING_IN_START_OPEN_PROGRESS: Float = 0.20f
+internal const val DYNAMIC_OPEN_BACKING_IN_END_OPEN_PROGRESS: Float = 0.58f
 internal const val DYNAMIC_CLOSE_SHADOW_FADE_START_OPEN_PROGRESS: Float = 0.78f
 internal const val DYNAMIC_CLOSE_SHADOW_FADE_END_OPEN_PROGRESS: Float = 0.62f
 internal const val DYNAMIC_CROSSFADE_BLUR_PEAK_DP: Float = 3.5f
@@ -63,6 +68,45 @@ internal fun computeDynamicCloseCrossfadeBlurDp(
 ): Float = computeDynamicCrossfadeBlurDp(dynamicFrameAlpha = dynamicFrameAlpha, reduceMotion = reduceMotion)
 
 /**
+ * Smoothly dissolves the full-`containerRect` dark dynamic melt backing (`closingBacking` / Layer A
+ * `blendedBacking`) to `0f` before the pure-square flight tail (`p <= 0.64` back-close, `p <= 0.62`
+ * drag-close, `p <= 0.20` fresh opening) while preserving `1.0f` at settled/drag-release/handoff
+ * (`p >= 0.58` opening, `p >= 0.96` closing), exact `0.000` C0 reversal continuity, and `1.0f`
+ * passthrough for static albums (`dynamicBlend <= VISIBLE_THRESHOLD`) across Light/Dark/OLED modes.
+ */
+internal fun computeAlbumZoomDynamicBackingAlpha(
+    openProgress: Float,
+    dynamicBlend: Float,
+    isOpening: Boolean,
+    isDraggingOrCanceling: Boolean,
+    isClosing: Boolean,
+    isDragDismissClosing: Boolean = false,
+    reversingFromTightClose: Boolean = false,
+    closingFromMidOpen: Boolean = false,
+): Float {
+    val blend = if (dynamicBlend.isFinite()) dynamicBlend.coerceIn(0f, 1f) else 0f
+    if (blend <= AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD) return 1f
+    val p = if (openProgress.isFinite()) openProgress.coerceIn(0f, 1f) else 0f
+    val blendWeight = AnimatedArtworkTransitionMath.smoothstep(blend)
+    val useCloseCurve = (isClosing && !closingFromMidOpen) || (isOpening && reversingFromTightClose)
+    val useOpenCurve = (isOpening && !reversingFromTightClose) || (isClosing && closingFromMidOpen)
+    val dynamicT = when {
+        useCloseCurve -> {
+            val end = if (isClosing && isDragDismissClosing) {
+                DYNAMIC_DRAG_CLOSE_BACKING_OUT_END_OPEN_PROGRESS
+            } else {
+                DYNAMIC_CLOSE_BACKING_OUT_END_OPEN_PROGRESS
+            }
+            smoothWindow(p, end, DYNAMIC_CLOSE_BACKING_OUT_START_OPEN_PROGRESS)
+        }
+        isDraggingOrCanceling -> 1f
+        useOpenCurve -> smoothWindow(p, DYNAMIC_OPEN_BACKING_IN_START_OPEN_PROGRESS, DYNAMIC_OPEN_BACKING_IN_END_OPEN_PROGRESS)
+        else -> 1f
+    }
+    return lerpFloat(1f, dynamicT, blendWeight).coerceIn(0f, 1f)
+}
+
+/**
  * Smoothly fades in the static Gaussian drop shadow behind `morphCoverRect` during the tail of
  * the dynamic `CLOSING` handoff (`0.78 -> 0.62`), reaching `1.0f` by `p <= 0.62` so the rest of
  * the flight is visually identical to the original static album close animation.
@@ -89,7 +133,8 @@ internal fun computeAlbumZoomDynamicClosingShadowAlpha(
  * Draw-phase predicate determining when `AlbumDetailScreen` suppresses its full-bleed backdrop
  * (`AmImmersiveColorBackdrop` + `AlbumDetailAnimatedArtworkBackdropLayer` set to `alpha = 0f`)
  * while preserving its transparent `LazyColumn` foreground with zero recomposition:
- * - Dynamic `CLOSING`: keeps recorded C1 (`closingDetailLayer`) purely transparent foreground.
+ * - Dynamic `CLOSING` or `DRAGGING`/`CANCELING` (when a valid frozen frame is ready for Layer A/C):
+ *   keeps recorded C1 / live Layer B purely transparent foreground without double-rendering.
  * - Hot-cached dynamic `OPENING` (`p < 0.64`, or `p < 0.99` on tight-close reversal): lets Layer A
  *   render the clean single-contour `C2 -> C0` morph before handing off to Layer B ahead of
  *   `topChromeAlpha` fade-in (`p = 0.64`).
@@ -99,8 +144,9 @@ internal fun shouldSuppressAlbumDetailDynamicStageBacking(
     hasDynamicOpeningCard: Boolean,
     openProgress: Float,
     reversingFromTightClose: Boolean = false,
+    hasDynamicDragCard: Boolean = false,
 ): Boolean {
-    if (hasDynamicClosingCard) return true
+    if (hasDynamicClosingCard || hasDynamicDragCard) return true
     if (!hasDynamicOpeningCard) return false
     val p = if (openProgress.isFinite()) openProgress.coerceIn(0f, 1f) else 0f
     return if (reversingFromTightClose) p < 0.99f else p < DYNAMIC_OPEN_STAGE_HANDOFF_PROGRESS

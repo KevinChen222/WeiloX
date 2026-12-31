@@ -2655,6 +2655,8 @@ class AlbumZoomControllerTransitionTest {
                         fullViewportHeightPx = 2400f, sourceBoundsInRoot = anchor.boundsInRoot,
                     )
                     assertEquals("Dynamic back-close p=$p <= 0.64 reuses static artworkRect identically", frame.artworkRect, morph)
+                    val backingAlpha = computeAlbumZoomDynamicBackingAlpha(p, 1f, false, false, true)
+                    assertEquals("Issue 2: dynamic back-close backing alpha must be 0f for p=$p <= 0.64", 0f, backingAlpha, 1e-5f)
                     checkedStaticReuse = true
                 }
                 if (p in 0.04f..0.12f) {
@@ -2721,11 +2723,164 @@ class AlbumZoomControllerTransitionTest {
                     assertEquals(0f, handoff.dynamicFrameAlpha, 1e-5f)
                     assertEquals(0f, handoff.meltOverlayAlpha, 1e-5f)
                     assertEquals(0f, blurDp, 1e-5f)
+                    assertEquals(
+                        "Issue 2: dynamic drag-close backing alpha must be 0f for p=$rawP <= 0.62",
+                        0f,
+                        computeAlbumZoomDynamicBackingAlpha(rawP, 1f, false, false, true, isDragDismissClosing = true),
+                        1e-5f,
+                    )
                     sawSharpPureStatic = true
                 }
             }
             assertTrue("Expected crossfade blur (<= 3.5dp) to mask mid-flight C0->C2 swap", sawBlurPeak)
             assertTrue("Expected razor-sharp pure 1:1 static landing below 0.62", sawSharpPureStatic)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `Issue 4 activeDynamicLiveFrameCapture updates activeDynamicFrameBitmap synchronously before phase flips on drag and back-close`() {
+        val clock = ManualFrameClock()
+        val (zoom, scope) = createController(clock)
+        zoom.densityPxPerDp = 2.8125f
+        try {
+            val frame0Poster = fakeDynamicFrameBitmap()
+            val midPlayDragFrame = fakeDynamicFrameBitmap()
+            val midPlayBackFrame = fakeDynamicFrameBitmap()
+
+            zoom.open(testAlbum("alb-lover-live"), testAnchor("grid_lover_live", top = 800f))
+            zoom.setHeroArtworkComposed(true)
+            zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
+            clock.advanceFrames(120)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+
+            zoom.activeDynamicArtworkProgress = 1f
+            zoom.activeDynamicFrameBitmap = frame0Poster
+
+            val captureLog = mutableListOf<Pair<Boolean, JellyZoomPhase>>()
+            zoom.activeDynamicLiveFrameCapture = { isDragging ->
+                captureLog += isDragging to zoom.phase
+                if (isDragging) midPlayDragFrame else midPlayBackFrame
+            }
+
+            // 1. beginCoverDrag invokes capture BEFORE phase transitions to DRAGGING
+            assertTrue(zoom.beginCoverDrag())
+            assertEquals(JellyZoomPhase.DRAGGING, zoom.phase)
+            assertEquals(listOf(true to JellyZoomPhase.SETTLED), captureLog)
+            assertTrue("Frame 0 of DRAGGING must already carry mid-play capture", zoom.activeDynamicFrameBitmap === midPlayDragFrame)
+
+            // Return to SETTLED via cancel
+            zoom.endCoverDrag(Offset(0f, 120f), Offset.Zero, 2.8125f)
+            clock.advanceFrames(80)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+
+            // 2. Null capture (e.g., MTK failure) preserves existing fallback bitmap instead of blanking
+            zoom.activeDynamicFrameBitmap = midPlayDragFrame
+            zoom.activeDynamicLiveFrameCapture = { null }
+            assertTrue(zoom.beginCoverDrag())
+            assertTrue("Null capture must NOT clobber existing fallback frame", zoom.activeDynamicFrameBitmap === midPlayDragFrame)
+            zoom.endCoverDrag(Offset(0f, 120f), Offset.Zero, 2.8125f)
+            clock.advanceFrames(80)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+
+            // 3. dismissWithSpring invokes capture(isDragging=false) BEFORE phase transitions to CLOSING
+            captureLog.clear()
+            zoom.activeDynamicFrameBitmap = frame0Poster
+            zoom.activeDynamicLiveFrameCapture = { isDragging ->
+                captureLog += isDragging to zoom.phase
+                midPlayBackFrame
+            }
+            zoom.dismissWithSpring()
+            assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
+            assertEquals(listOf(false to JellyZoomPhase.SETTLED), captureLog)
+            assertTrue("Frame 0 of CLOSING must already carry mid-play capture", zoom.activeDynamicFrameBitmap === midPlayBackFrame)
+
+            // Closing settle clears activeDynamicLiveFrameCapture cleanly
+            clock.advanceFrames(140)
+            assertFalse(zoom.isActive)
+            assertNull(zoom.activeDynamicLiveFrameCapture)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `Issue 1 CANCELING settles into SETTLED within 480ms from 250px drag offset without 600ms tail stall`() {
+        val clock = ManualFrameClock()
+        val (zoom, scope) = createController(clock)
+        zoom.hostViewportSize = Size(1080f, 2340f)
+        zoom.densityPxPerDp = 2.8125f
+        try {
+            zoom.open(testAlbum("alb-sour-cancel"), testAnchor("grid_sour_cancel", top = 800f))
+            zoom.setHeroArtworkComposed(true)
+            zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
+            clock.advanceFrames(120)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+
+            assertTrue(zoom.beginCoverDrag())
+            // Simulate ~285px pull -> ~250px visual offset
+            zoom.updateCoverDrag(Offset(0f, 285f), 1080f, 2340f)
+            assertTrue("Expected substantial drag offset >= 200px", zoom.offsetPx.y >= 200f)
+
+            // Zero-velocity release below 28% threshold rebounds via CANCELING
+            zoom.endCoverDrag(Offset(0f, 285f), Offset.Zero, 2.8125f)
+            assertEquals(JellyZoomPhase.CANCELING, zoom.phase)
+
+            var settledAtMs = -1L
+            for (frameIdx in 1..75) { // up to 600ms @ 8ms/frame
+                clock.advanceFrame(8L)
+                if (zoom.phase == JellyZoomPhase.SETTLED && zoom.settledHandoffLatched) {
+                    settledAtMs = frameIdx * 8L
+                    break
+                }
+            }
+            assertTrue(
+                "CANCELING must settle within <= 480ms (eliminating ~600ms tail stall), settledAtMs=$settledAtMs",
+                settledAtMs in 1L..480L,
+            )
+            assertEquals(1f, zoom.progress, 1e-4f)
+            assertEquals(Offset.Zero, zoom.offsetPx)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `Issue 5a S24+ zero-velocity drag releases at 11pct and 24pct height rebound while 36pct or fast flick dismiss`() {
+        val clock = ManualFrameClock()
+        val (zoom, scope) = createController(clock)
+        zoom.hostViewportSize = Size(1080f, 2340f)
+        zoom.densityPxPerDp = 2.8125f
+        try {
+            zoom.open(testAlbum("alb-rebound"), testAnchor("grid_rebound", top = 900f))
+            zoom.setHeroArtworkComposed(true)
+            zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
+            clock.advanceFrames(120)
+
+            // 11% height (257px) zero-velocity hold -> rebounds
+            assertTrue(zoom.beginCoverDrag())
+            zoom.updateCoverDrag(Offset(0f, 257f), 1080f, 2340f)
+            zoom.endCoverDrag(Offset(0f, 257f), Offset.Zero, 2.8125f)
+            assertEquals(JellyZoomPhase.CANCELING, zoom.phase)
+            clock.advanceFrames(70)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+
+            // 24% height (538px post-slop) zero-velocity hold -> rebounds
+            assertTrue(zoom.beginCoverDrag())
+            zoom.updateCoverDrag(Offset(0f, 538f), 1080f, 2340f)
+            zoom.endCoverDrag(Offset(0f, 538f), Offset.Zero, 2.8125f)
+            assertEquals(JellyZoomPhase.CANCELING, zoom.phase)
+            clock.advanceFrames(70)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+
+            // 36% height (819px) zero-velocity -> dismisses
+            assertTrue(zoom.beginCoverDrag())
+            zoom.updateCoverDrag(Offset(0f, 819f), 1080f, 2340f)
+            zoom.endCoverDrag(Offset(0f, 819f), Offset.Zero, 2.8125f)
+            assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
+            clock.advanceFrames(140)
+            assertFalse(zoom.isActive)
         } finally {
             scope.cancel()
         }

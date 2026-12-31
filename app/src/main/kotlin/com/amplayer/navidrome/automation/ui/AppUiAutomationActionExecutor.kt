@@ -31,6 +31,7 @@ internal class AppUiAutomationActionExecutor(
     private val serverSwitchBackingProvider: (() -> ServerSwitchBackingState?)? = null,
     private val serverSwitchScrollToItem: (suspend (LazyListState, Int) -> Unit)? = null,
     private val touchInjector: AppAutomationTouchInjector? = null,
+    private val edgeBackInjectorProvider: (() -> AppAutomationEdgeBackInjector?)? = null,
 ) {
     suspend fun executeAction(
         targetId: String,
@@ -54,6 +55,11 @@ internal class AppUiAutomationActionExecutor(
             val injector = touchInjector
                 ?: return@withContext fail(UiNavErrorCodes.BRIDGE_UNAVAILABLE, "Synthetic touch injector is not bound")
             return@withContext injector.executeDrag(normalizedId, params)
+        }
+        if (normalizedAction == UiNavActions.EDGE_BACK) {
+            val injector = edgeBackInjectorProvider?.invoke()
+                ?: return@withContext fail(UiNavErrorCodes.BRIDGE_UNAVAILABLE, "Synthetic edge-back injector is not bound")
+            return@withContext injector.executeEdgeBack(normalizedId, params)
         }
         if (normalizedId == AppAutomationTouchInjector.TARGET_UI_VIEWPORT && normalizedAction == ACTION_READ) {
             if (bindings == null) return@withContext fail(UiNavErrorCodes.BRIDGE_UNAVAILABLE, "UI shell is not attached")

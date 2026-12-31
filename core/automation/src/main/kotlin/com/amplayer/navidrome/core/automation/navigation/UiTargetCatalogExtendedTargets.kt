@@ -51,9 +51,14 @@ internal object UiTargetCatalogExtendedTargets {
         UiTargetParamSpec("endYFrac", "float", true, "Normalized drag end Y in [0.0, 1.0]", min = 0.0, max = 1.0),
         UiTargetParamSpec("durationMs", "int", false, "Drag sweep duration in ms [30, 3000]", min = 30.0, max = 3000.0),
         UiTargetParamSpec("holdMs", "int", false, "Optional endpoint hold duration in ms [0, 1500]", min = 0.0, max = 1500.0),
-        UiTargetParamSpec("releaseMode", "enum", false, "Touch release event mode", listOf("up", "cancel")),
-        UiTargetParamSpec("delayBeforeMs", "int", false, "Optional delay before touch down in ms [0, 5000]", min = 0.0, max = 5000.0),
+        UiTargetParamSpec("releaseMode", "enum", false, "Release mode ('up'|'cancel' for drag; 'commit'|'cancel' for edge_back)", listOf("up", "cancel", "commit")),
+        UiTargetParamSpec("delayBeforeMs", "int", false, "Optional delay before gesture start in ms [0, 5000]", min = 0.0, max = 5000.0),
         UiTargetParamSpec("settle", "bool", false, "Wait for UI settle after gesture completes (default true)"),
+    )
+
+    private val EDGE_BACK_EXTRA_PARAMS = listOf(
+        UiTargetParamSpec("edge", "enum", false, "Predictive back swipe edge (default 'left')", listOf("left", "right")),
+        UiTargetParamSpec("peakProgress", "float", false, "Peak predictive back progress in (0.0, 1.0] (default 0.45)", min = 0.01, max = 1.0),
     )
 
     private fun t(
@@ -320,9 +325,9 @@ internal object UiTargetCatalogExtendedTargets {
             ),
             actions = ACT_READ_CLICK, via = listOf("servers.quick_switcher.panel")),
 
-        // Global viewport touch gesture surface
-        t("ui.viewport", "navigation", "Global active window viewport for normalized continuous touch drag gestures",
-            params = DRAG_PARAMS, actions = listOf("read", UiNavActions.DRAG), type = "custom"),
+        // Global viewport touch gesture & predictive edge-back surface
+        t("ui.viewport", "navigation", "Global active window viewport for normalized continuous touch drag and predictive edge-back gestures",
+            params = DRAG_PARAMS + EDGE_BACK_EXTRA_PARAMS, actions = listOf("read", UiNavActions.DRAG, UiNavActions.EDGE_BACK), type = "custom"),
     )
 
     val COVERAGE: List<UiFeatureCoverageEntry> = listOf(

@@ -353,8 +353,10 @@ class AlbumZoomDynamicHandoffMathTest {
         assertEquals(0f, nanProgress.meltOverlayAlpha, 1e-6f)
         assertEquals(1f, nanProgress.combinedCoverOpacity, 1e-6f)
 
-        // Stage backing suppression: CLOSING always true; OPENING true only for p < 0.64 (or < 0.99 on reversal); static always false
+        // Stage backing suppression: CLOSING & ready DRAG always true; OPENING true only for p < 0.64 (or < 0.99 on reversal); static & frame-less drag always false
         assertFalse(shouldSuppressAlbumDetailDynamicStageBacking(false, false, 0.2f))
+        assertFalse(shouldSuppressAlbumDetailDynamicStageBacking(false, false, 0.85f, hasDynamicDragCard = false))
+        assertTrue(shouldSuppressAlbumDetailDynamicStageBacking(false, false, 0.85f, hasDynamicDragCard = true))
         assertTrue(shouldSuppressAlbumDetailDynamicStageBacking(true, false, 0.2f))
         assertTrue(shouldSuppressAlbumDetailDynamicStageBacking(false, true, 0.63f))
         assertFalse(shouldSuppressAlbumDetailDynamicStageBacking(false, true, 0.64f))
@@ -370,6 +372,61 @@ class AlbumZoomDynamicHandoffMathTest {
         assertTrue("Must re-freeze on following frame", resolveAlbumDetailBackdropFreezeState(true, isSuppressed = false, isOpeningPhase = true, latch))
         assertTrue("Dynamic CLOSING keeps settled recording frozen", resolveAlbumDetailBackdropFreezeState(true, isSuppressed = true, isOpeningPhase = false, latch))
         assertFalse("CLOSING does not arm opening recapture latch", latch[0])
+    }
+
+    @Test
+    fun `Issue 2 computeAlbumZoomDynamicBackingAlpha eliminates dark chin and 4-edge dark border on close and opening with exact C0 reversals`() {
+        var prevBackClose = Float.POSITIVE_INFINITY
+        var prevDragClose = Float.POSITIVE_INFINITY
+        var prevOpen = -1f
+        for (i in 1000 downTo 0) {
+            val p = i / 1000f
+            val backClose = computeAlbumZoomDynamicBackingAlpha(p, 1f, isOpening = false, isDraggingOrCanceling = false, isClosing = true)
+            val dragClose = computeAlbumZoomDynamicBackingAlpha(p, 1f, isOpening = false, isDraggingOrCanceling = false, isClosing = true, isDragDismissClosing = true)
+            assertTrue("Back-close backing alpha monotonic at p=$p", backClose <= prevBackClose + 1e-6f)
+            assertTrue("Drag-close backing alpha monotonic at p=$p", dragClose <= prevDragClose + 1e-6f)
+            prevBackClose = backClose
+            prevDragClose = dragClose
+
+            if (p >= DYNAMIC_CLOSE_BACKING_OUT_START_OPEN_PROGRESS) {
+                assertEquals("Zero pop at back-close start p=$p", 1f, backClose, 1e-5f)
+                assertEquals("Zero pop at drag-close release p=$p", 1f, dragClose, 1e-5f)
+            }
+            if (p <= DYNAMIC_CLOSE_BACKING_OUT_END_OPEN_PROGRESS) {
+                assertEquals("Zero dark chin/border on back-close tail p=$p", 0f, backClose, 1e-5f)
+            }
+            if (p <= DYNAMIC_DRAG_CLOSE_BACKING_OUT_END_OPEN_PROGRESS) {
+                assertEquals("Zero dark chin on drag-close tail p=$p", 0f, dragClose, 1e-5f)
+            }
+
+            // Exact 0.000 C0 continuity on mid-close reversal (CLOSING -> OPENING with reversingFromTightClose = true)
+            val revFromClose = computeAlbumZoomDynamicBackingAlpha(p, 1f, isOpening = true, isDraggingOrCanceling = false, isClosing = false, reversingFromTightClose = true)
+            assertEquals("Exact C0 mid-close reversal continuity at p=$p", backClose, revFromClose, 1e-6f)
+        }
+
+        for (i in 0..1000) {
+            val p = i / 1000f
+            val openAlpha = computeAlbumZoomDynamicBackingAlpha(p, 1f, isOpening = true, isDraggingOrCanceling = false, isClosing = false)
+            assertTrue("Fresh opening backing alpha non-decreasing at p=$p", openAlpha >= prevOpen - 1e-6f)
+            prevOpen = openAlpha
+            if (p <= DYNAMIC_OPEN_BACKING_IN_START_OPEN_PROGRESS) {
+                assertEquals("Zero early dark frame at opening launch p=$p", 0f, openAlpha, 1e-5f)
+            }
+            if (p >= DYNAMIC_OPEN_BACKING_IN_END_OPEN_PROGRESS) {
+                assertEquals("100% opaque ahead of p=0.64 Layer A->B handoff at p=$p", 1f, openAlpha, 1e-5f)
+            }
+            // Exact 0.000 C0 continuity on mid-open back press (OPENING -> CLOSING with closingFromMidOpen = true)
+            val midOpenClose = computeAlbumZoomDynamicBackingAlpha(p, 1f, isOpening = false, isDraggingOrCanceling = false, isClosing = true, closingFromMidOpen = true)
+            assertEquals("Exact C0 mid-open reversal continuity at p=$p", openAlpha, midOpenClose, 1e-6f)
+        }
+
+        // DRAGGING/CANCELING stay 1f; static (blend=0) always stays 1f; partial blend interpolates; non-finite safe
+        assertEquals(1f, computeAlbumZoomDynamicBackingAlpha(0.75f, 1f, false, true, false), 1e-6f)
+        assertEquals(1f, computeAlbumZoomDynamicBackingAlpha(0.40f, 0f, false, false, true), 1e-6f)
+        assertEquals(1f, computeAlbumZoomDynamicBackingAlpha(0.10f, 0f, true, false, false), 1e-6f)
+        assertEquals(0.5f, computeAlbumZoomDynamicBackingAlpha(0.40f, 0.5f, false, false, true), 1e-4f)
+        assertEquals(1f, computeAlbumZoomDynamicBackingAlpha(Float.NaN, Float.NaN, false, false, true), 1e-6f)
+        assertEquals(0f, computeAlbumZoomDynamicBackingAlpha(Float.NaN, 1f, false, false, true), 1e-6f)
     }
 
     @Test

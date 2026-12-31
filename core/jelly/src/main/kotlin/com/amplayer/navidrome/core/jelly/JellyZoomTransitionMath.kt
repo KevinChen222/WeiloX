@@ -117,7 +117,10 @@ object JellyZoomTransitionMath {
      */
     const val DEFAULT_HERO_CORNER_DP: Float = 12f
     const val MAX_SCRIM_ALPHA: Float = 0.34f
-    const val DRAG_DISMISS_DISTANCE_DP: Float = 82f
+    const val DRAG_DISMISS_DISTANCE_DP: Float = 220f
+    const val DRAG_DISMISS_HORIZONTAL_DISTANCE_DP: Float = 120f
+    const val DRAG_DISMISS_VERTICAL_VIEWPORT_FRACTION: Float = 0.28f
+    const val DRAG_DISMISS_HORIZONTAL_VIEWPORT_FRACTION: Float = 0.34f
     const val DRAG_DISMISS_VELOCITY_DP_PER_SEC: Float = 460f
     const val MAX_FLING_VELOCITY_DP_PER_SEC: Float = 3600f
     const val DOWNWARD_CLOSING_VELOCITY_DAMPING: Float = 0.45f
@@ -271,31 +274,27 @@ object JellyZoomTransitionMath {
         )
     }
 
-    /**
-     * Decides whether releasing an interactive cover drag should commit zoom-dismiss (returning to
-     * source cover) or cancel back to full screen.
-     */
+    /** Decides whether releasing an interactive cover drag commits zoom-dismiss or rebounds. */
     fun shouldCommitDismiss(
         dragDeltaPx: Offset,
         velocityPxPerSec: Offset,
         densityPxPerDp: Float,
+        viewportWidthPx: Float = 0f,
+        viewportHeightPx: Float = 0f,
     ): Boolean {
         val dp = densityPxPerDp.coerceAtLeast(1f)
         val dx = if (dragDeltaPx.x.isFinite()) dragDeltaPx.x else 0f
         val dy = if (dragDeltaPx.y.isFinite()) dragDeltaPx.y else 0f
         val vx = if (velocityPxPerSec.x.isFinite()) velocityPxPerSec.x else 0f
         val vy = if (velocityPxPerSec.y.isFinite()) velocityPxPerSec.y else 0f
-
         val speed = hypot(vx, vy)
-        val distance = hypot(dx, dy)
         val velocityThreshold = DRAG_DISMISS_VELOCITY_DP_PER_SEC * dp
-        val distanceThreshold = DRAG_DISMISS_DISTANCE_DP * dp
-
-        // Reject pure upward fling with minimal downward/horizontal displacement (user meant to cancel/scroll)
-        val isStronglyUpwardFling = vy < -velocityThreshold && abs(vy) > abs(vx) * 1.6f && dy < distanceThreshold * 0.5f
-        if (isStronglyUpwardFling) return false
-
-        return distance >= distanceThreshold || speed >= velocityThreshold
+        val safeW = if (viewportWidthPx.isFinite()) viewportWidthPx.coerceAtLeast(0f) else 0f
+        val safeH = if (viewportHeightPx.isFinite()) viewportHeightPx.coerceAtLeast(0f) else 0f
+        val vertThreshold = maxOf(DRAG_DISMISS_DISTANCE_DP * dp, safeH * DRAG_DISMISS_VERTICAL_VIEWPORT_FRACTION)
+        val horizThreshold = maxOf(DRAG_DISMISS_HORIZONTAL_DISTANCE_DP * dp, safeW * DRAG_DISMISS_HORIZONTAL_VIEWPORT_FRACTION)
+        if (vy < -velocityThreshold && abs(vy) > abs(vx) * 1.6f && dy < vertThreshold * 0.5f) return false
+        return hypot(dx / horizThreshold, dy / vertThreshold) >= 1f || speed >= velocityThreshold
     }
 
     /**

@@ -464,4 +464,105 @@ class AnimatedArtworkSingleFeatherStageTest {
         assertEquals(artworkRect, resolveAlbumZoomSharedArtworkRect(frame, sourceBounds, 1f, JellyZoomPhase.CANCELING))
         assertEquals(artworkRect, resolveAlbumZoomSharedArtworkRect(frame, sourceBounds, 1f, JellyZoomPhase.SETTLED))
     }
+
+    @Test
+    fun `Issue 1 MTK worst-case staticCoverFallback prevents blank frame when capture exhausted and poster missing`() {
+        // Cold-open MTK worst case: no firstFramePoster, no paused frame, 1-frame capture failed -> falls back to static cover (0 blank frames).
+        val mtkFallback = resolveAlbumDetailFrozenFrameState(
+            displayFrameRole = AnimatedArtworkDisplayFrameRole.PAUSED_CURRENT_FRAME,
+            isClosing = false, isDragging = true, shouldRenderDynamicLayer = true,
+            isDecoderFirstFrameLive = true, shouldDecodeNow = false, hasFreshPausedFrame = false,
+            immediateCaptured = null, closingControllerFrame = null, cachedHandoffFrame = null,
+            pausedCurrentFrame = null, firstFramePoster = null,
+            hasCommittedLiveFrame = true, dragCaptureExhausted = true, decoderCurrentPositionMs = 2_000L,
+            staticCoverFallback = "static_cover",
+        )
+        assertEquals("static_cover", mtkFallback.activeFrozenFrame)
+        assertTrue(mtkFallback.shouldShowFrozenFrame)
+
+        // When firstFramePoster or immediateCaptured exists, staticCoverFallback is NEVER used.
+        val posterBeatsStatic = resolveAlbumDetailFrozenFrameState(
+            displayFrameRole = AnimatedArtworkDisplayFrameRole.PAUSED_CURRENT_FRAME,
+            isClosing = false, isDragging = true, shouldRenderDynamicLayer = true,
+            isDecoderFirstFrameLive = true, shouldDecodeNow = false, hasFreshPausedFrame = false,
+            immediateCaptured = null, closingControllerFrame = null, cachedHandoffFrame = null,
+            pausedCurrentFrame = null, firstFramePoster = "poster@0s",
+            hasCommittedLiveFrame = true, dragCaptureExhausted = true, decoderCurrentPositionMs = 2_000L,
+            staticCoverFallback = "static_cover",
+        )
+        assertEquals("poster@0s", posterBeatsStatic.activeFrozenFrame)
+        assertTrue(posterBeatsStatic.shouldShowFrozenFrame)
+
+        val liveBeatsStatic = resolveAlbumDetailFrozenFrameState(
+            displayFrameRole = AnimatedArtworkDisplayFrameRole.PAUSED_CURRENT_FRAME,
+            isClosing = false, isDragging = true, shouldRenderDynamicLayer = true,
+            isDecoderFirstFrameLive = true, shouldDecodeNow = false, hasFreshPausedFrame = false,
+            immediateCaptured = "live@3s", closingControllerFrame = null, cachedHandoffFrame = null,
+            pausedCurrentFrame = null, firstFramePoster = null,
+            hasCommittedLiveFrame = true, dragCaptureExhausted = true, decoderCurrentPositionMs = 3_000L,
+            staticCoverFallback = "static_cover",
+        )
+        assertEquals("live@3s", liveBeatsStatic.activeFrozenFrame)
+        assertTrue(liveBeatsStatic.shouldShowFrozenFrame)
+    }
+
+    @Test
+    fun `Issue 4 isClosing prioritizes fresh pausedCurrentFrame over stale closingControllerFrame`() {
+        val closingFresh = resolveAlbumDetailFrozenFrameState(
+            displayFrameRole = AnimatedArtworkDisplayFrameRole.PAUSED_CURRENT_FRAME,
+            isClosing = true, isDragging = false, shouldRenderDynamicLayer = true,
+            isDecoderFirstFrameLive = true, shouldDecodeNow = false, hasFreshPausedFrame = true,
+            immediateCaptured = null, closingControllerFrame = "stale_frame0_poster", cachedHandoffFrame = null,
+            pausedCurrentFrame = "golden_butterfly@5s", firstFramePoster = "stale_frame0_poster",
+            hasCommittedLiveFrame = true, dragCaptureExhausted = false, decoderCurrentPositionMs = 5_000L,
+            staticCoverFallback = "static_cover",
+        )
+        assertEquals("golden_butterfly@5s", closingFresh.activeFrozenFrame)
+        assertTrue(closingFresh.shouldShowFrozenFrame)
+    }
+
+    @Test
+    fun `Issue 3 deferred live texture mount skips OPENING and fast-open drag then stays mounted after SETTLED`() {
+        // OPENING and fast-open immediate drag/close before SETTLED never inflate AndroidView/TextureView.
+        assertFalse(shouldMountAlbumDetailLiveTextureStage(hasMountedLiveTexture = false, isOpening = true, isDragging = false, isClosing = false))
+        assertFalse(shouldMountAlbumDetailLiveTextureStage(hasMountedLiveTexture = false, isOpening = false, isDragging = true, isClosing = false))
+        assertFalse(shouldMountAlbumDetailLiveTextureStage(hasMountedLiveTexture = false, isOpening = false, isDragging = false, isClosing = true))
+        // SETTLED (or non-zoom entry) mounts live stage.
+        assertTrue(shouldMountAlbumDetailLiveTextureStage(hasMountedLiveTexture = false, isOpening = false, isDragging = false, isClosing = false))
+        // Once mounted, stays mounted across drag/cancel/close so SurfaceTexture stays warm.
+        assertTrue(shouldMountAlbumDetailLiveTextureStage(hasMountedLiveTexture = true, isOpening = false, isDragging = true, isClosing = false))
+        assertTrue(shouldMountAlbumDetailLiveTextureStage(hasMountedLiveTexture = true, isOpening = false, isDragging = false, isClosing = true))
+
+        // Cold-open warm capture waits until handoff >= 0.25f while warm hits proceed immediately.
+        assertTrue(shouldAttemptColdWarmPosterCapture(isCachedHit = true, handoffProgress = 0f))
+        assertFalse(shouldAttemptColdWarmPosterCapture(isCachedHit = false, handoffProgress = 0f))
+        assertFalse(shouldAttemptColdWarmPosterCapture(isCachedHit = false, handoffProgress = 0.24f))
+        assertFalse(shouldAttemptColdWarmPosterCapture(isCachedHit = false, handoffProgress = Float.NaN))
+        assertTrue(shouldAttemptColdWarmPosterCapture(isCachedHit = false, handoffProgress = COLD_WARM_CAPTURE_MIN_HANDOFF_PROGRESS))
+        assertTrue(shouldAttemptColdWarmPosterCapture(isCachedHit = false, handoffProgress = 1f))
+    }
+
+    @Test
+    fun `Issue 3 single-pass AGSL combined feather matches FEATHER_STOP_ALPHAS and guards TextureView visibility`() {
+        val fracs = FeatheredAnimatedArtworkView.FEATHER_STOP_FRACTIONS
+        val alphas = FeatheredAnimatedArtworkView.FEATHER_STOP_ALPHAS
+        for (i in fracs.indices) {
+            assertEquals("Stop $i at u=${fracs[i]}", alphas[i], evalCombinedAgslFeatherAlpha(fracs[i]), 1e-4f)
+            if (i + 1 < fracs.size) {
+                val midU = (fracs[i] + fracs[i + 1]) * 0.5f
+                val midExpected = (alphas[i] + alphas[i + 1]) * 0.5f
+                assertEquals("Midpoint $i at u=$midU", midExpected, evalCombinedAgslFeatherAlpha(midU), 1e-4f)
+            }
+        }
+        assertEquals(1f, evalCombinedAgslFeatherAlpha(-0.2f), 1e-6f)
+        assertEquals(1f, evalCombinedAgslFeatherAlpha(Float.NaN), 1e-6f)
+        assertEquals(0f, evalCombinedAgslFeatherAlpha(0.95f), 1e-6f)
+        assertEquals(0f, evalCombinedAgslFeatherAlpha(1.2f), 1e-6f)
+
+        // View-level anti-blank invariant: never hide TextureView unless FrozenOverlayView holds a valid bitmap.
+        assertTrue(resolveEffectiveLiveTextureVisible(requestedLiveVisible = true, hasValidFrozenBitmap = false))
+        assertTrue(resolveEffectiveLiveTextureVisible(requestedLiveVisible = true, hasValidFrozenBitmap = true))
+        assertTrue(resolveEffectiveLiveTextureVisible(requestedLiveVisible = false, hasValidFrozenBitmap = false))
+        assertFalse(resolveEffectiveLiveTextureVisible(requestedLiveVisible = false, hasValidFrozenBitmap = true))
+    }
 }

@@ -41,6 +41,7 @@ import com.amplayer.navidrome.core.designsystem.theme.MeltGradientStop
 import com.amplayer.navidrome.core.designsystem.theme.NowPlayingMeltGradientSpec
 import com.amplayer.navidrome.core.designsystem.theme.TrimmedCenterCropTransform
 import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
+import androidx.compose.ui.graphics.toArgb
 import kotlin.math.roundToInt
 
 private val FROZEN_FEATHER_STOP_COLORS: IntArray =
@@ -49,6 +50,16 @@ private val FROZEN_FEATHER_STOP_COLORS: IntArray =
             (AnimatedArtworkEdgeSampler.FEATHER_STOP_ALPHAS[idx] * 255f + 0.5f).toInt().coerceIn(0, 255)
         (alphaByte shl 24) or 0x00FFFFFF
     }
+
+/** Builds `SRC_OVER` inverse-feather backing stop colors (`alpha = 1 - f(y)`) for zero-FBO fade. */
+internal fun buildInverseFeatherBackingStopColors(backingArgb: Int): IntArray {
+    val rgb = backingArgb and 0x00FFFFFF
+    val alphas = AnimatedArtworkEdgeSampler.FEATHER_STOP_ALPHAS
+    return IntArray(alphas.size) { idx ->
+        val invAlphaByte = ((1f - alphas[idx]) * 255f + 0.5f).toInt().coerceIn(0, 255)
+        (invAlphaByte shl 24) or rgb
+    }
+}
 
 /**
  * Pure-Kotlin closed-form 2D affine mapping from source bitmap pixels `(bx, by)` to viewport pixels
@@ -127,6 +138,7 @@ fun AnimatedArtworkFeatheredFrozenFrame(
     edgeMargins: VideoEdgeMargins = VideoEdgeMargins(),
     contentDescription: String? = null,
     videoAspectRatio: Float? = null,
+    backingColor: Color? = null,
 ) {
     val clampedFeather = featherBottomFraction.coerceIn(0f, 0.45f)
     val androidBitmap = remember(bitmap) {
@@ -149,6 +161,7 @@ fun AnimatedArtworkFeatheredFrozenFrame(
     val currentAlphaProvider = rememberUpdatedState(alphaProvider)
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
     val shaderMatrix = remember { Matrix() }
+    val backingStopColors = remember(backingColor) { backingColor?.let { buildInverseFeatherBackingStopColors(it.toArgb()) } }
     val semanticsModifier = if (contentDescription != null) {
         Modifier.semantics {
             this.contentDescription = contentDescription
@@ -195,22 +208,20 @@ fun AnimatedArtworkFeatheredFrozenFrame(
                         ).apply {
                             setLocalMatrix(shaderMatrix)
                         }
-                        val featherShader = if (clampedFeather > 0.005f) {
+                        paint.shader = if (clampedFeather > 0.005f) {
                             val featherStartY = h * (1f - clampedFeather)
-                            LinearGradient(
+                            val stopColors = backingStopColors ?: FROZEN_FEATHER_STOP_COLORS
+                            val gradient = LinearGradient(
                                 0f,
                                 featherStartY,
                                 0f,
                                 h,
-                                FROZEN_FEATHER_STOP_COLORS,
+                                stopColors,
                                 AnimatedArtworkEdgeSampler.FEATHER_STOP_FRACTIONS,
                                 Shader.TileMode.CLAMP,
                             )
-                        } else {
-                            null
-                        }
-                        paint.shader = if (featherShader != null) {
-                            ComposeShader(bitmapShader, featherShader, PorterDuff.Mode.DST_IN)
+                            val mode = if (backingStopColors != null) PorterDuff.Mode.SRC_OVER else PorterDuff.Mode.DST_IN
+                            ComposeShader(bitmapShader, gradient, mode)
                         } else {
                             bitmapShader
                         }
