@@ -14,13 +14,17 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build_signed_qa_apk:
-    name: Build Signed QA Release APK (No Release/Tag)
+    name: Build Signed QA Release APK (Draft Release, No Git Tag)
     if: ${{ github.ref != 'refs/heads/main' }}
     runs-on: ubuntu-latest
+    outputs:
+      short_sha: ${{ steps.stage.outputs.short_sha }}
+      draft_tag: ${{ steps.publish_draft.outputs.draft_tag }}
+      draft_release_url: ${{ steps.publish_draft.outputs.draft_release_url }}
 
     steps:
       - name: Checkout repository
@@ -65,6 +69,7 @@ jobs:
           fi
 
       - name: Re-sign and verify Release APKs with repository keystore
+        id: sign_release
         env:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
@@ -106,6 +111,10 @@ jobs:
             -storepass:env SIGNING_KEYSTORE_PASSWORD \
             | sed -nE 's/^[[:space:]]*SHA256:[[:space:]]*([0-9A-Fa-f:]+).*/\1/p' | awk 'NR==1')"
           KEYSTORE_SHA256="$(normalize_sha256 "${KEYSTORE_SHA256_RAW}")"
+          if [[ ! "${KEYSTORE_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "ERROR: Failed to extract a valid SHA-256 certificate digest from keystore alias '${SIGNING_KEY_ALIAS}'." >&2
+            exit 1
+          fi
 
           if [ -n "${EXPECTED_RELEASE_CERT_SHA256}" ]; then
             EXPECTED_NORM="$(normalize_sha256 "${EXPECTED_RELEASE_CERT_SHA256}")"
@@ -135,8 +144,13 @@ jobs:
               [ -n "${raw_digest}" ] || continue
               APK_SHA256_LIST+=("$(normalize_sha256 "${raw_digest}")")
             done < <(extract_apk_signer_sha256s "${VERIFY_OUT}")
+            if [ "${#APK_SHA256_LIST[@]}" -eq 0 ]; then
+              echo "ERROR: Failed to extract any APK signer SHA-256 certificate digest for ${apk}." >&2
+              printf '%s\n' "${VERIFY_OUT}" >&2
+              exit 1
+            fi
             for apk_sha256 in "${APK_SHA256_LIST[@]}"; do
-              if [ "${apk_sha256}" != "${KEYSTORE_SHA256}" ]; then
+              if [[ ! "${apk_sha256}" =~ ^[0-9a-f]{64}$ ]] || [ "${apk_sha256}" != "${KEYSTORE_SHA256}" ]; then
                 echo "ERROR: ${apk} cert SHA-256 mismatch." >&2
                 exit 1
               fi
@@ -144,18 +158,25 @@ jobs:
             echo "Verified ${apk} formal release signature: ${KEYSTORE_SHA256}"
           done
 
+          echo "signed_with_release_key=true" >> "${GITHUB_OUTPUT}"
+          echo "release_cert_sha256=${KEYSTORE_SHA256}" >> "${GITHUB_OUTPUT}"
+
       - name: Stage signed QA APKs & checksums
         id: stage
         run: |
           set -euo pipefail
           SHORT_SHA="${GITHUB_SHA::7}"
           echo "short_sha=${SHORT_SHA}" >> "${GITHUB_OUTPUT}"
-          mkdir -p dist/qa-arm64 dist/qa-x86_64
+          mkdir -p dist/qa-arm64 dist/qa-x86_64 dist/qa-release
           cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "dist/qa-arm64/WeiloX-qa-${SHORT_SHA}-arm64-v8a-release.apk"
           cp app/build/outputs/apk/release/app-x86_64-release.apk "dist/qa-x86_64/WeiloX-qa-${SHORT_SHA}-x86_64-release.apk"
           (cd dist/qa-arm64 && sha256sum *.apk > SHA256SUMS.txt)
           (cd dist/qa-x86_64 && sha256sum *.apk > SHA256SUMS.txt)
-          ls -lh dist/qa-arm64 dist/qa-x86_64
+
+          cp "dist/qa-arm64/WeiloX-qa-${SHORT_SHA}-arm64-v8a-release.apk" "dist/qa-release/WeiloX-qa-${SHORT_SHA}-arm64-v8a-release.apk"
+          cp "dist/qa-x86_64/WeiloX-qa-${SHORT_SHA}-x86_64-release.apk" "dist/qa-release/WeiloX-qa-${SHORT_SHA}-x86_64-release.apk"
+          (cd dist/qa-release && sha256sum *.apk > SHA256SUMS.txt)
+          ls -lh dist/qa-arm64 dist/qa-x86_64 dist/qa-release
 
       - name: Upload signed arm64-v8a QA APK (phone)
         uses: actions/upload-artifact@v4
@@ -170,3 +191,250 @@ jobs:
           name: weilox-qa-${{ steps.stage.outputs.short_sha }}-x86_64-signed
           path: dist/qa-x86_64/
           retention-days: 7
+
+      - name: Publish or update same-signed GitHub Draft Release (no git tag)
+        id: publish_draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHORT_SHA: ${{ steps.stage.outputs.short_sha }}
+          BRANCH_NAME: ${{ github.ref_name }}
+          SIGNED_WITH_RELEASE_KEY: ${{ steps.sign_release.outputs.signed_with_release_key }}
+          RELEASE_CERT_SHA256: ${{ steps.sign_release.outputs.release_cert_sha256 }}
+          EXPECTED_RELEASE_CERT_SHA256: ${{ secrets.EXPECTED_RELEASE_CERT_SHA256 || vars.EXPECTED_RELEASE_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          normalize_sha256() {
+            printf '%s' "$1" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]'
+          }
+          extract_apk_signer_sha256s() {
+            printf '%s\n' "$1" | sed -nE \
+              '/^((V[0-9]+(\.[0-9]+)?[[:space:]]+(Hybrid[[:space:]]+(Classical|PQC)[[:space:]]+)?)?Signer([[:space:]]+#[0-9]+)?:?([[:space:]]+\(minSdkVersion=[^)]*(\(dev release=true\)[^)]*)?\))?)[[:space:]]+certificate SHA-256 digest:[[:space:]]*[0-9A-Fa-f:]+[[:space:]]*$/s/.*certificate SHA-256 digest:[[:space:]]*([0-9A-Fa-f:]+)[[:space:]]*$/\1/p'
+          }
+
+          if [ "${SIGNED_WITH_RELEASE_KEY}" != "true" ] || [ -z "${RELEASE_CERT_SHA256}" ]; then
+            echo "ERROR: Refusing to publish QA Draft Release without verified repository release keystore signing." >&2
+            exit 1
+          fi
+
+          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -n 1)"
+          if [ -z "${APKSIGNER}" ]; then
+            echo "ERROR: apksigner not found under ${ANDROID_HOME}/build-tools" >&2
+            exit 1
+          fi
+
+          ARM64_APK="dist/qa-release/WeiloX-qa-${SHORT_SHA}-arm64-v8a-release.apk"
+          X86_64_APK="dist/qa-release/WeiloX-qa-${SHORT_SHA}-x86_64-release.apk"
+          SUMS_FILE="dist/qa-release/SHA256SUMS.txt"
+
+          EXPECTED_NORM=""
+          if [ -n "${EXPECTED_RELEASE_CERT_SHA256}" ]; then
+            EXPECTED_NORM="$(normalize_sha256 "${EXPECTED_RELEASE_CERT_SHA256}")"
+          fi
+
+          for apk in "${ARM64_APK}" "${X86_64_APK}"; do
+            if [ ! -f "${apk}" ]; then
+              echo "ERROR: Staged QA APK missing: ${apk}" >&2
+              exit 1
+            fi
+            VERIFY_OUT="$("${APKSIGNER}" verify --verbose --print-certs "${apk}")"
+            if printf '%s\n' "${VERIFY_OUT}" | grep -qi "CN=Android Debug"; then
+              echo "ERROR: Refusing to upload debug-signed APK to Draft Release: ${apk}" >&2
+              exit 1
+            fi
+            APK_SHA256_LIST=()
+            while IFS= read -r raw_digest; do
+              [ -n "${raw_digest}" ] || continue
+              APK_SHA256_LIST+=("$(normalize_sha256 "${raw_digest}")")
+            done < <(extract_apk_signer_sha256s "${VERIFY_OUT}")
+            if [ "${#APK_SHA256_LIST[@]}" -eq 0 ]; then
+              echo "ERROR: Failed to extract signer SHA-256 digest for staged QA APK: ${apk}" >&2
+              printf '%s\n' "${VERIFY_OUT}" >&2
+              exit 1
+            fi
+            for apk_sha256 in "${APK_SHA256_LIST[@]}"; do
+              if [[ ! "${apk_sha256}" =~ ^[0-9a-f]{64}$ ]] || [ "${apk_sha256}" != "${RELEASE_CERT_SHA256}" ]; then
+                echo "ERROR: Staged QA APK ${apk} cert SHA-256 (${apk_sha256}) != verified release cert (${RELEASE_CERT_SHA256})." >&2
+                exit 1
+              fi
+              if [ -n "${EXPECTED_NORM}" ] && [ "${apk_sha256}" != "${EXPECTED_NORM}" ]; then
+                echo "ERROR: Staged QA APK ${apk} cert SHA-256 (${apk_sha256}) != EXPECTED_RELEASE_CERT_SHA256 (${EXPECTED_NORM})." >&2
+                exit 1
+              fi
+            done
+          done
+
+          if [ ! -f "${SUMS_FILE}" ]; then
+            echo "ERROR: Combined SHA256SUMS.txt missing: ${SUMS_FILE}" >&2
+            exit 1
+          fi
+
+          PUBLISH_META="$(
+            ARM64_APK="${ARM64_APK}" \
+            X86_64_APK="${X86_64_APK}" \
+            SUMS_FILE="${SUMS_FILE}" \
+            python3 - <<'PY'
+          import json, os, pathlib, re, subprocess, sys, urllib.parse
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GH_TOKEN"]
+          sha = os.environ["GITHUB_SHA"]
+          short_sha = os.environ["SHORT_SHA"]
+          branch = os.environ["BRANCH_NAME"]
+          cert_sha256 = os.environ["RELEASE_CERT_SHA256"]
+          run_url = f"{os.environ['GITHUB_SERVER_URL']}/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+
+          sanitized = re.sub(r"[^A-Za-z0-9._-]+", "-", branch).strip("-.").lower()
+          sanitized = re.sub(r"-{2,}", "-", sanitized)[:64].strip("-.") or "branch"
+          draft_tag = f"qa-draft-{sanitized}"
+          if not draft_tag.startswith("qa-draft-") or draft_tag.startswith("v") or draft_tag.startswith("plugin-navidrome"):
+              raise RuntimeError(f"Refusing invalid draft tag name: {draft_tag}")
+
+          def run_cmd(cmd, input_text=None):
+              proc = subprocess.run(cmd, input=input_text, text=True, capture_output=True, check=False)
+              if proc.returncode != 0:
+                  raise RuntimeError(
+                      f"Command failed ({proc.returncode}): {' '.join(cmd)}\n"
+                      f"stdout: {proc.stdout.strip()}\nstderr: {proc.stderr.strip()}"
+                  )
+              return proc.stdout
+
+          def gh_api(method, endpoint, payload=None):
+              cmd = ["gh", "api", "-X", method, endpoint]
+              input_text = None
+              if payload is not None:
+                  cmd.extend(["--input", "-"])
+                  input_text = json.dumps(payload)
+              out = run_cmd(cmd, input_text=input_text)
+              return json.loads(out) if out.strip() else None
+
+          # List existing draft releases for this branch's draft_tag so they can be pruned after the new draft is verified.
+          all_releases_raw = run_cmd(["gh", "api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"])
+          pages = json.loads(all_releases_raw) if all_releases_raw.strip() else []
+          existing_releases = [rel for page in pages for rel in (page if isinstance(page, list) else [])]
+          old_draft_ids = [
+              int(r["id"])
+              for r in existing_releases
+              if bool(r.get("draft")) and str(r.get("tag_name") or "") == draft_tag
+          ]
+
+          sums_text = pathlib.Path(os.environ["SUMS_FILE"]).read_text(encoding="utf-8").strip()
+          body = "\n".join([
+              f"## WeiloX QA Draft (`{branch}` @ `{short_sha}`)",
+              "",
+              "> **Unpublished Draft Release** — signed with the formal repository release keystore for direct phone download and `install -r` overwrite QA. No Git tag is created and `versionName`/`versionCode` are unchanged.",
+              "",
+              f"- **Branch**: `{branch}`",
+              f"- **Commit**: `{sha}`",
+              f"- **Workflow Run**: {run_url}",
+              f"- **Signing Cert SHA-256**: `{cert_sha256}`",
+              f"- **Phone APK**: `WeiloX-qa-{short_sha}-arm64-v8a-release.apk`",
+              f"- **Emulator APK**: `WeiloX-qa-{short_sha}-x86_64-release.apk`",
+              "",
+              "### SHA-256 Checksums",
+              "```text",
+              sums_text,
+              "```",
+          ]) + "\n"
+
+          # Create an unpublished Draft Release via REST API (draft=true never creates a git tag).
+          created = gh_api(
+              "POST",
+              f"repos/{repo}/releases",
+              {
+                  "tag_name": draft_tag,
+                  "target_commitish": sha,
+                  "name": f"WeiloX QA Draft ({branch} @ {short_sha})",
+                  "body": body,
+                  "draft": True,
+                  "prerelease": True,
+              },
+          )
+          new_draft_id = int(created["id"])
+          new_html_url = str(created.get("html_url") or "")
+
+          upload_specs = [
+              (pathlib.Path(os.environ["ARM64_APK"]), "application/vnd.android.package-archive"),
+              (pathlib.Path(os.environ["X86_64_APK"]), "application/vnd.android.package-archive"),
+              (pathlib.Path(os.environ["SUMS_FILE"]), "text/plain; charset=utf-8"),
+          ]
+
+          try:
+              for asset_path, content_type in upload_specs:
+                  encoded_name = urllib.parse.quote(asset_path.name, safe="")
+                  upload_url = f"https://uploads.github.com/repos/{repo}/releases/{new_draft_id}/assets?name={encoded_name}"
+                  out = run_cmd([
+                      "curl", "--silent", "--show-error", "--fail-with-body",
+                      "-X", "POST",
+                      "-H", f"Authorization: Bearer {token}",
+                      "-H", "Accept: application/vnd.github+json",
+                      "-H", "X-GitHub-Api-Version: 2022-11-28",
+                      "-H", f"Content-Type: {content_type}",
+                      "--data-binary", f"@{asset_path}",
+                      upload_url,
+                  ])
+                  uploaded = json.loads(out)
+                  expected_size = asset_path.stat().st_size
+                  if int(uploaded.get("size", -1)) != expected_size:
+                      raise RuntimeError(
+                          f"Uploaded size mismatch for {asset_path.name}: expected {expected_size}, got {uploaded.get('size')}"
+                      )
+
+              verified = gh_api("GET", f"repos/{repo}/releases/{new_draft_id}")
+              if not bool(verified.get("draft")):
+                  raise RuntimeError(f"Draft Release {new_draft_id} unexpectedly has draft=false!")
+              uploaded_sizes = {a["name"]: int(a["size"]) for a in (verified.get("assets") or [])}
+              for asset_path, _ in upload_specs:
+                  if uploaded_sizes.get(asset_path.name) != asset_path.stat().st_size:
+                      raise RuntimeError(f"Verified Draft Release {new_draft_id} missing or mismatched asset {asset_path.name}")
+          except Exception:
+              try:
+                  gh_api("DELETE", f"repos/{repo}/releases/{new_draft_id}")
+              except Exception:
+                  pass
+              raise
+
+          # Verify no git tag was created for the draft release.
+          remote_tag = run_cmd(["git", "ls-remote", "--tags", "origin", f"refs/tags/{draft_tag}"]).strip()
+          if remote_tag:
+              raise RuntimeError(f"Unexpected remote git tag found for draft tag {draft_tag}: {remote_tag}")
+
+          # Prune older draft releases for the same branch so at most 1 clean draft remains per branch.
+          deleted_ids = []
+          for old_id in old_draft_ids:
+              if old_id == new_draft_id:
+                  continue
+              gh_api("DELETE", f"repos/{repo}/releases/{old_id}")
+              deleted_ids.append(old_id)
+
+          print(json.dumps({
+              "draft_id": new_draft_id,
+              "draft_tag": draft_tag,
+              "draft_release_url": new_html_url,
+              "deleted_old_draft_ids": deleted_ids,
+          }))
+          PY
+          )"
+
+          DRAFT_TAG="$(printf '%s' "${PUBLISH_META}" | jq -r '.draft_tag')"
+          DRAFT_URL="$(printf '%s' "${PUBLISH_META}" | jq -r '.draft_release_url')"
+          DELETED_OLD="$(printf '%s' "${PUBLISH_META}" | jq -r '.deleted_old_draft_ids | join(", ")')"
+
+          echo "draft_tag=${DRAFT_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "draft_release_url=${DRAFT_URL}" >> "${GITHUB_OUTPUT}"
+
+          {
+            echo "## WeiloX Branch QA Draft Release"
+            echo ""
+            echo "- **Draft Release (Direct Phone Download)**: ${DRAFT_URL}"
+            echo "- **Draft Label**: \`${DRAFT_TAG}\` (unpublished draft; **no Git tag created**, \`versionName\`/\`versionCode\` unchanged)"
+            echo "- **Branch / Commit**: \`${BRANCH_NAME}\` @ \`${SHORT_SHA}\`"
+            echo "- **Release Signing**: Formal repository keystore (\`apksigner\` verified, SHA-256 \`${RELEASE_CERT_SHA256}\`)"
+            echo "- **Replaced Older Draft IDs**: \`${DELETED_OLD:-none}\`"
+            echo "- **Actions Artifacts (7-day retention)**: \`weilox-qa-${SHORT_SHA}-arm64-v8a-signed\`, \`weilox-qa-${SHORT_SHA}-x86_64-signed\`"
+            echo ""
+            echo "### SHA-256 Checksums"
+            echo '```text'
+            cat "${SUMS_FILE}"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
