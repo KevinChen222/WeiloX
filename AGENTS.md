@@ -34,7 +34,7 @@
 
 > **默认交付流（GitHub Actions QA APK + Automation 真机测试计划，本机不编 APK）**：
 > 1. 修复完成并通过本地 JVM/门禁校验后，提交并推送至当前非 `main` 分支（如 `fix/**`/`feat/**`），自动触发 [branch-qa-apk.yml](.github/workflows/branch-qa-apk.yml) 构建同正式签名的草稿 QA APK Artifact（不编 Debug、**不改版本号**、不建 Release/Tag；Release 已内置完整 ADB Automation）。
-> 2. 等待 Actions 构建完成并核实产出后，交付一份**充分利用 ADB Automation**（`content://com.amplayer.navidrome.debug`）的真机测试计划，必含构建好的 QA APK 下载链接（Actions Run/Artifact 链接）及可直接执行的 `gh run download`、`adb -s <SERIAL> install -r` 与 Automation 命令。
+> 2. 等待 Actions 构建完成并核实产出后，将含 QA APK 下载链接（Run/Artifact 链接）、`gh run download`、`adb -s <SERIAL> install -r` 与**充分利用 ADB Automation**（`content://com.amplayer.navidrome.debug`）命令的真机测试计划写入 `qa_test_plan_<short_sha>.md` 并自动投放至本机下载目录（路径见本地指南）。
 > 3. 仅在用户真机验收通过并确认后，合入 `main` 递增版本号并推送，触发 [android-build.yml](.github/workflows/android-build.yml) 发布 test release。
 
 ```bash

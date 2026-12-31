@@ -111,7 +111,7 @@ adb -s emulator-5554 shell "dumpsys gfxinfo com.amplayer.navidrome reset && slee
 adb -s emulator-5554 shell "PID=\$(pidof com.amplayer.navidrome); top -b -n 2 -d 1 -H -p \$PID | head -n 20; dumpsys meminfo com.amplayer.navidrome | head -n 25"
 adb -s emulator-5554 logcat -d | grep -cE 'FATAL EXCEPTION|Fatal signal|ANR in com\.amplayer\.navidrome|SQLiteConnectionPool|VerifyError'
 
-# 4. GitHub Actions 构建与发布（默认不本地编 APK：修复完推非 main 分支由 branch-qa-apk.yml 产同签名 QA APK Artifact 且不改版本号，构建后附下载链接与 ADB Automation 真机测试计划；用户验收后再合入 main 改版本号由 android-build.yml 发 test release；3 槽位：stable/plugin-navidrome/test）
+# 4. GitHub Actions 构建与发布（默认不本地编 APK：修复完推非 main 分支由 branch-qa-apk.yml 产同签名 QA APK 且不改版本号，构建后将下载链接与 ADB Automation 真机测试计划写入 qa_test_plan_<sha>.md 自动投放至系统下载目录；验收后再合 main 改版本号由 android-build.yml 发 test release；3 槽位：stable/plugin-navidrome/test）
 gh run download <run-id> -n weilox-qa-<sha>-arm64-v8a-signed -D .\qa-apk
 gh workflow run android-build.yml --ref main -f mode=promote_stable -f promote_tag=v<version> -f release_notes="<更新>"
 gh workflow run android-build.yml --ref main -f mode=publish_plugin
