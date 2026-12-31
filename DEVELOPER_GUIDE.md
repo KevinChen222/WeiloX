@@ -110,7 +110,7 @@ adb -s emulator-5554 shell "dumpsys gfxinfo com.amplayer.navidrome reset && slee
 adb -s emulator-5554 shell "PID=\$(pidof com.amplayer.navidrome); top -b -n 2 -d 1 -H -p \$PID | head -n 20; dumpsys meminfo com.amplayer.navidrome | head -n 25"
 adb -s emulator-5554 logcat -d | grep -cE 'FATAL EXCEPTION|Fatal signal|ANR in com\.amplayer\.navidrome|SQLiteConnectionPool'
 
-# 4. GitHub Actions 构建发布（本机不编 APK：非 main 由 branch-qa-apk.yml 发同签名草稿 Release 无 Tag 不改版本并留 Artifact，交付附链接与 PowerShell 命令；main 验收后升版本由 android-build.yml 产 test release；3 槽：stable/plugin-navidrome/test）
+# 4. GitHub Actions 构建与发布（默认不在本地编 APK：非 main 推分支由 branch-qa-apk.yml 产同签名草稿 Artifact、不改版本号；main 验收后改版本号由 android-build.yml 产 test release；3 槽位：stable/plugin-navidrome/test）
 gh run download <run-id> -n weilox-qa-<sha>-arm64-v8a-signed -D .\qa-apk
 gh workflow run android-build.yml --ref main -f mode=promote_stable -f promote_tag=v<version> -f release_notes="<更新>"
 gh workflow run android-build.yml --ref main -f mode=publish_plugin

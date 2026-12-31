@@ -30,7 +30,7 @@ description: >-
 
 ## 端到端验收闭环
 
-0. **GitHub Actions 构建 / 本机只测分工**：原则上不在本地构建 APK，统一推送到 GitHub 由 Actions 构建（不编 Debug，Release 已内置完整 `content://com.amplayer.navidrome.debug` Automation 能力）：**非 `main` 分支**推送自动触发 `branch-qa-apk.yml` 构建并发布与正式版同签名的**草稿 Release（Draft Release，不创建 Git Tag、不改版本号，同时保留 Actions Artifact）**；**`main` 分支**仅在用户明确验收通过后递增版本号并推送，触发 `android-build.yml` 构建发布 test release。真机 QA 交付时，同时提供 **Draft Release 链接**（供手机直下同签名 Release APK 覆盖安装）以及本机 Windows PowerShell 可直接执行的 `gh run download`、`adb -s <SERIAL> install -r` 与 Automation 测试命令。
+0. **GitHub Actions 构建 / 本机只测分工**：原则上不在本地构建 APK，统一推送到 GitHub 由 Actions 构建（不编 Debug，Release 已内置完整 `content://com.amplayer.navidrome.debug` Automation 能力）：**非 `main` 分支**推送自动触发 `branch-qa-apk.yml` 产出与正式版同签名的草稿 QA APK Artifact（不创建 Release/Tag、不改版本号）；**`main` 分支**仅在用户明确验收通过后递增版本号并推送，触发 `android-build.yml` 构建发布 test release。交付给本机 Windows 时，仅需提供 PowerShell 可直接执行的 `gh run download`、`adb -s <SERIAL> install -r` 与 Automation 测试命令。
 1. **构建与静态门禁优先**：末改后先跑交付脚本确认零回归与 `arm64-v8a` Release APK `< 30 MB`：
    ```bash
    JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash scripts/verify-delivery.sh --with-apk

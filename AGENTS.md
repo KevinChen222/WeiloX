@@ -32,7 +32,7 @@
 
 ## 核心校验命令（JDK 17）
 
-> **GitHub Actions 构建、本机不编译**：原则上不在本地构建 APK，统一推送至 GitHub 由 Actions 构建（不编 Debug，Release 已内置完整 ADB Automation）。**非 `main` 分支**推送自动触发 [branch-qa-apk.yml](.github/workflows/branch-qa-apk.yml) 构建并发布与正式版同签名的**草稿 Release（Draft Release，不创建 Git Tag、不改版本号，同时保留 Actions Artifact）**；**`main` 分支**仅在用户明确验收通过后递增版本号并推送，触发 [android-build.yml](.github/workflows/android-build.yml) 构建发布 test release。真机 QA 交付时同时提供 Draft Release 链接（手机直下 APK）及本机 Windows PowerShell 可直接执行的 `gh run download`、`adb -s <SERIAL> install -r` 与 Automation 测试命令。
+> **GitHub Actions 构建、本机不编译**：原则上不在本地构建 APK，统一推送至 GitHub 由 Actions 构建（不编 Debug，Release 已内置完整 ADB Automation）。**非 `main` 分支**推送自动触发 [branch-qa-apk.yml](.github/workflows/branch-qa-apk.yml) 构建与正式版同签名的草稿 QA APK Artifact（不创建 Release/Tag、**不改版本号**）；**`main` 分支**仅在用户明确验收通过后递增版本号并推送，触发 [android-build.yml](.github/workflows/android-build.yml) 构建发布 test release。交付时提供本机 Windows PowerShell 可直接执行的 `gh run download`、`adb -s <SERIAL> install -r` 与 Automation 测试命令。
 
 ```bash
 # 模块边界 + 卫生护栏 + 基线防抬高 + 文档完整性 + JVM 单测 + androidTest 编译
