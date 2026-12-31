@@ -35,10 +35,11 @@ description: >-
    ```bash
    JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash scripts/verify-delivery.sh --with-apk
    ```
-2. **Automation 全流程闭环**：优先经 `content://com.amplayer.navidrome.debug` 走完所有受影响用户路径（含首启引导、多实例切换、错误与空态恢复、备份/导出真实产物核验），而非仅做单点截屏；测插件优先经 `content://com.amplayer.navidrome.plugins` 流式安装并跑 `plugin.*` 套件。
-3. **仪器化测试（`androidTest`）**：统一在 `ANDROID_SERIAL=emulator-5554` 运行，严格区分既有基线漂移与本次回归，禁靠跳过测试刷绿。
-4. **动效与可视化复核**：涉及转场、交接帧、闪烁、阴影、遮挡或反色时，对关键过渡窗（约 0.3–0.8s）按 **30–60fps** 高帧率抽帧核查，不可仅凭低帧率截屏下结论。
-5. **性能、功耗与稳定性指标**：按 [DEVELOPER_GUIDE.md](../../../DEVELOPER_GUIDE.md) 第 4 节采集冷启动 `am start -W`、静置 `dumpsys gfxinfo`、`top -H`、`dumpsys meminfo` 与 `logcat -d`（确认 `FATAL EXCEPTION` / `Fatal signal` / `ANR` / `SQLiteConnectionPool` 为 0）。
+2. **Release R8 冷启动与字节码冒烟（P0 必过）**：因 `verifyJvm` 与 `assembleDebugAndroidTest` 均不跑 R8 Full Mode，凡新增/大改复杂 `suspend fun` 或启动单例链，交付前必先对 Actions 产出的 Release APK 做 `dexdump -d` 复核（零 `Undefined` 寄存器拷贝）；实机/模拟器安装后**第一步**先执行 `am start -W` + `content read .../v1/capabilities` + `logcat -d -b crash`，确认 `0 VerifyError` 且宿主进程与 Provider 正常存活后再跑全量套件。
+3. **Automation 全流程闭环**：优先经 `content://com.amplayer.navidrome.debug` 走完所有受影响用户路径（含首启引导、多实例切换、错误与空态恢复、备份/导出真实产物核验），而非仅做单点截屏；测插件优先经 `content://com.amplayer.navidrome.plugins` 流式安装并跑 `plugin.*` 套件。
+4. **仪器化测试（`androidTest`）**：统一在 `ANDROID_SERIAL=emulator-5554` 运行，严格区分既有基线漂移与本次回归，禁靠跳过测试刷绿。
+5. **动效与可视化复核**：涉及转场、交接帧、闪烁、阴影、遮挡或反色时，对关键过渡窗（约 0.3–0.8s）按 **30–60fps** 高帧率抽帧核查，不可仅凭低帧率截屏下结论。
+6. **性能、功耗与稳定性指标**：按 [DEVELOPER_GUIDE.md](../../../DEVELOPER_GUIDE.md) 第 4 节采集冷启动 `am start -W`、静置 `dumpsys gfxinfo`、`top -H`、`dumpsys meminfo` 与 `logcat -d`（确认 `FATAL EXCEPTION` / `Fatal signal` / `ANR` / `SQLiteConnectionPool` / `VerifyError` 为 0）。
 
 ## 交付回执要求
 
