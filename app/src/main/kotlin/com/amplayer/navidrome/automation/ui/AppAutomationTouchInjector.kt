@@ -107,13 +107,29 @@ class AppAutomationTouchInjector internal constructor(
         },
     )
 
+    private class DragLoopState(
+        val startX: Float,
+        val startY: Float,
+        val endX: Float,
+        val endY: Float,
+        val startFrameNanos: Long,
+        val downTimeMs: Long,
+    ) {
+        var lastEventTimeMs: Long = downTimeMs
+        var lastFrameNanos: Long = startFrameNanos
+        var lastX: Float = startX
+        var lastY: Float = startY
+        var downDispatched: Boolean = false
+        var released: Boolean = false
+        var moveCount: Int = 0
+    }
+
     suspend fun executeDrag(targetId: String, params: Map<String, String>): UiActionExecutionOutcome {
         val normalizedTarget = targetId.trim()
         if (!isDragTargetSupported(normalizedTarget)) {
             return fail(UiNavErrorCodes.UNSUPPORTED_ACTION, "Action 'drag' is not supported on '$normalizedTarget'")
         }
-        (evaluateSecurityGuard(sessionManager, lifecycleGuard) as? TouchInjectionGuardResult.Blocked)
-            ?.let { return fail(it.errorCode, it.message) }
+        blockedOutcome()?.let { return it }
         val spec = when (val parsed = parseDragGestureSpec(params)) {
             is DragGestureParseResult.Valid -> parsed.spec
             is DragGestureParseResult.Invalid -> return fail(parsed.errorCode, parsed.message)
@@ -125,96 +141,122 @@ class AppAutomationTouchInjector internal constructor(
         if (spec.delayBeforeMs > 0L) {
             delayProvider(spec.delayBeforeMs)
             coroutineContext.ensureActive()
-            (evaluateSecurityGuard(sessionManager, lifecycleGuard) as? TouchInjectionGuardResult.Blocked)
-                ?.let { return fail(it.errorCode, it.message) }
+            blockedOutcome()?.let { return it }
         }
-
-        val maxX = (viewport.first - 1f).coerceAtLeast(0f)
-        val maxY = (viewport.second - 1f).coerceAtLeast(0f)
-        val startX = (spec.startXFrac * viewport.first).coerceIn(0f, maxX)
-        val startY = (spec.startYFrac * viewport.second).coerceIn(0f, maxY)
-        val endX = (spec.endXFrac * viewport.first).coerceIn(0f, maxX)
-        val endY = (spec.endYFrac * viewport.second).coerceIn(0f, maxY)
 
         val startFrameNanos = awaitFrameNanos()
         coroutineContext.ensureActive()
-        (evaluateSecurityGuard(sessionManager, lifecycleGuard) as? TouchInjectionGuardResult.Blocked)
-            ?.let { return fail(it.errorCode, it.message) }
+        blockedOutcome()?.let { return it }
 
-        val downTimeMs = uptimeMillisProvider()
-        var lastEventTimeMs = downTimeMs
-        var lastFrameNanos = startFrameNanos
-        var lastX = startX
-        var lastY = startY
-        var downDispatched = false
-        var released = false
-        var moveCount = 0
-
-        try {
-            if (!dispatchSynthetic(downTimeMs, downTimeMs, MotionEvent.ACTION_DOWN, startX, startY)) {
-                return fail(UiNavErrorCodes.BRIDGE_UNAVAILABLE, "Failed to dispatch synthetic ACTION_DOWN")
-            }
-            downDispatched = true
-
-            while (true) {
-                val frameNanos = awaitFrameNanos()
-                coroutineContext.ensureActive()
-                (evaluateSecurityGuard(sessionManager, lifecycleGuard) as? TouchInjectionGuardResult.Blocked)
-                    ?.let { return fail(it.errorCode, it.message) }
-                lastFrameNanos = frameNanos
-                val elapsedMs = ((frameNanos - startFrameNanos) / NANOS_PER_MS).coerceAtLeast(0L)
-                val fraction = (elapsedMs.toFloat() / spec.durationMs.toFloat()).coerceIn(0f, 1f)
-                lastX = startX + (endX - startX) * fraction
-                lastY = startY + (endY - startY) * fraction
-                lastEventTimeMs = nextMonotonicEventTimeMs(downTimeMs, lastEventTimeMs, elapsedMs)
-                if (!dispatchSynthetic(downTimeMs, lastEventTimeMs, MotionEvent.ACTION_MOVE, lastX, lastY)) {
-                    return fail(UiNavErrorCodes.BRIDGE_UNAVAILABLE, "Failed to dispatch synthetic ACTION_MOVE")
-                }
-                moveCount += 1
-                if (elapsedMs >= spec.durationMs) break
-            }
-
-            if (spec.holdMs > 0L) {
-                val holdStartNanos = lastFrameNanos
-                while (true) {
-                    val frameNanos = awaitFrameNanos()
-                    coroutineContext.ensureActive()
-                    (evaluateSecurityGuard(sessionManager, lifecycleGuard) as? TouchInjectionGuardResult.Blocked)
-                        ?.let { return fail(it.errorCode, it.message) }
-                    lastFrameNanos = frameNanos
-                    val holdElapsedMs = ((frameNanos - holdStartNanos) / NANOS_PER_MS).coerceAtLeast(0L)
-                    val totalElapsedMs = ((frameNanos - startFrameNanos) / NANOS_PER_MS).coerceAtLeast(0L)
-                    lastX = endX
-                    lastY = endY
-                    lastEventTimeMs = nextMonotonicEventTimeMs(downTimeMs, lastEventTimeMs, totalElapsedMs)
-                    if (!dispatchSynthetic(downTimeMs, lastEventTimeMs, MotionEvent.ACTION_MOVE, endX, endY)) {
-                        return fail(UiNavErrorCodes.BRIDGE_UNAVAILABLE, "Failed to dispatch synthetic hold ACTION_MOVE")
-                    }
-                    moveCount += 1
-                    if (holdElapsedMs >= spec.holdMs) break
-                }
-            }
-
-            val releaseAction = if (spec.releaseMode == TouchReleaseMode.CANCEL) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP
-            val totalElapsedMs = ((lastFrameNanos - startFrameNanos) / NANOS_PER_MS).coerceAtLeast(0L)
-            lastEventTimeMs = nextMonotonicEventTimeMs(downTimeMs, lastEventTimeMs, totalElapsedMs)
-            if (!dispatchSynthetic(downTimeMs, lastEventTimeMs, releaseAction, endX, endY)) {
-                return fail(UiNavErrorCodes.BRIDGE_UNAVAILABLE, "Failed to dispatch synthetic release event")
-            }
-            released = true
+        val state = createDragLoopState(spec, viewport, startFrameNanos)
+        return try {
+            runDragStream(spec, state)
         } finally {
-            if (downDispatched && !released) {
-                val cancelTimeMs = maxOf(lastEventTimeMs + 1L, uptimeMillisProvider())
-                dispatchSynthetic(downTimeMs, cancelTimeMs, MotionEvent.ACTION_CANCEL, lastX, lastY)
-            }
+            cancelIfNeeded(state)
         }
+    }
+
+    private fun createDragLoopState(
+        spec: DragGestureSpec,
+        viewport: Pair<Float, Float>,
+        startFrameNanos: Long,
+    ): DragLoopState {
+        val maxX = (viewport.first - 1f).coerceAtLeast(0f)
+        val maxY = (viewport.second - 1f).coerceAtLeast(0f)
+        return DragLoopState(
+            startX = (spec.startXFrac * viewport.first).coerceIn(0f, maxX),
+            startY = (spec.startYFrac * viewport.second).coerceIn(0f, maxY),
+            endX = (spec.endXFrac * viewport.first).coerceIn(0f, maxX),
+            endY = (spec.endYFrac * viewport.second).coerceIn(0f, maxY),
+            startFrameNanos = startFrameNanos,
+            downTimeMs = uptimeMillisProvider(),
+        )
+    }
+
+    private suspend fun runDragStream(
+        spec: DragGestureSpec,
+        state: DragLoopState,
+    ): UiActionExecutionOutcome {
+        if (!dispatchSynthetic(state.downTimeMs, state.downTimeMs, MotionEvent.ACTION_DOWN, state.startX, state.startY)) {
+            return fail(UiNavErrorCodes.BRIDGE_UNAVAILABLE, "Failed to dispatch synthetic ACTION_DOWN")
+        }
+        state.downDispatched = true
+
+        runMovePhase(spec, state)?.let { return it }
+        if (spec.holdMs > 0L) {
+            runHoldPhase(spec, state)?.let { return it }
+        }
+
+        val releaseAction = if (spec.releaseMode == TouchReleaseMode.CANCEL) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP
+        val totalElapsedMs = ((state.lastFrameNanos - state.startFrameNanos) / NANOS_PER_MS).coerceAtLeast(0L)
+        state.lastEventTimeMs = nextMonotonicEventTimeMs(state.downTimeMs, state.lastEventTimeMs, totalElapsedMs)
+        if (!dispatchSynthetic(state.downTimeMs, state.lastEventTimeMs, releaseAction, state.endX, state.endY)) {
+            return fail(UiNavErrorCodes.BRIDGE_UNAVAILABLE, "Failed to dispatch synthetic release event")
+        }
+        state.released = true
 
         return UiActionExecutionOutcome(
             ok = true, actionExecuted = true, executionMode = UiExecutionMode.SEMANTIC_CALLBACK,
-            visible = true, enabled = true, value = "drag:${spec.releaseMode.wireName}:moves=$moveCount",
+            visible = true, enabled = true, value = "drag:${spec.releaseMode.wireName}:moves=${state.moveCount}",
             mutationCommitted = true,
         )
     }
+
+    private suspend fun runMovePhase(
+        spec: DragGestureSpec,
+        state: DragLoopState,
+    ): UiActionExecutionOutcome? {
+        while (true) {
+            val frameNanos = awaitFrameNanos()
+            coroutineContext.ensureActive()
+            blockedOutcome()?.let { return it }
+            state.lastFrameNanos = frameNanos
+            val elapsedMs = ((frameNanos - state.startFrameNanos) / NANOS_PER_MS).coerceAtLeast(0L)
+            val fraction = (elapsedMs.toFloat() / spec.durationMs.toFloat()).coerceIn(0f, 1f)
+            state.lastX = state.startX + (state.endX - state.startX) * fraction
+            state.lastY = state.startY + (state.endY - state.startY) * fraction
+            state.lastEventTimeMs = nextMonotonicEventTimeMs(state.downTimeMs, state.lastEventTimeMs, elapsedMs)
+            if (!dispatchSynthetic(state.downTimeMs, state.lastEventTimeMs, MotionEvent.ACTION_MOVE, state.lastX, state.lastY)) {
+                return fail(UiNavErrorCodes.BRIDGE_UNAVAILABLE, "Failed to dispatch synthetic ACTION_MOVE")
+            }
+            state.moveCount += 1
+            if (elapsedMs >= spec.durationMs) return null
+        }
+    }
+
+    private suspend fun runHoldPhase(
+        spec: DragGestureSpec,
+        state: DragLoopState,
+    ): UiActionExecutionOutcome? {
+        val holdStartNanos = state.lastFrameNanos
+        while (true) {
+            val frameNanos = awaitFrameNanos()
+            coroutineContext.ensureActive()
+            blockedOutcome()?.let { return it }
+            state.lastFrameNanos = frameNanos
+            val holdElapsedMs = ((frameNanos - holdStartNanos) / NANOS_PER_MS).coerceAtLeast(0L)
+            val totalElapsedMs = ((frameNanos - state.startFrameNanos) / NANOS_PER_MS).coerceAtLeast(0L)
+            state.lastX = state.endX
+            state.lastY = state.endY
+            state.lastEventTimeMs = nextMonotonicEventTimeMs(state.downTimeMs, state.lastEventTimeMs, totalElapsedMs)
+            if (!dispatchSynthetic(state.downTimeMs, state.lastEventTimeMs, MotionEvent.ACTION_MOVE, state.endX, state.endY)) {
+                return fail(UiNavErrorCodes.BRIDGE_UNAVAILABLE, "Failed to dispatch synthetic hold ACTION_MOVE")
+            }
+            state.moveCount += 1
+            if (holdElapsedMs >= spec.holdMs) return null
+        }
+    }
+
+    private fun cancelIfNeeded(state: DragLoopState) {
+        if (state.downDispatched && !state.released) {
+            val cancelTimeMs = maxOf(state.lastEventTimeMs + 1L, uptimeMillisProvider())
+            dispatchSynthetic(state.downTimeMs, cancelTimeMs, MotionEvent.ACTION_CANCEL, state.lastX, state.lastY)
+        }
+    }
+
+    private fun blockedOutcome(): UiActionExecutionOutcome? =
+        (evaluateSecurityGuard(sessionManager, lifecycleGuard) as? TouchInjectionGuardResult.Blocked)
+            ?.let { fail(it.errorCode, it.message) }
 
     private fun nextMonotonicEventTimeMs(downTimeMs: Long, previousEventTimeMs: Long, elapsedFromStartMs: Long): Long =
         maxOf(previousEventTimeMs + 1L, maxOf(downTimeMs + elapsedFromStartMs, uptimeMillisProvider()))
