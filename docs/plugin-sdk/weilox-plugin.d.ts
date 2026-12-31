@@ -1536,8 +1536,16 @@ export interface AnimatedArtworkResult {
   squareVideoUrl?: string;
   /** Tall / portrait (e.g. 3:4) looping motion artwork video URL (`http://` or `https://`). */
   tallVideoUrl?: string;
-  /** Convenience alias for `squareVideoUrl`. */
+  /** Square URL aliases, in fallback order after `squareVideoUrl`. */
+  squareUrl?: string;
+  square_url?: string;
   url?: string;
+  uri?: string;
+  /** Portrait URL aliases, in fallback order after `tallVideoUrl`. */
+  tallUrl?: string;
+  url_tall?: string;
+  tall_url?: string;
+  portraitVideoUrl?: string;
   /** Natural video width/height aspect ratio (e.g. `1.0` or `0.75`). */
   aspectRatio?: number;
   /** Video MIME type such as `"video/mp4"` or `"application/x-mpegURL"`. */

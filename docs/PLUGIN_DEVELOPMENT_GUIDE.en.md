@@ -107,6 +107,8 @@ Host preserves the entire returned JSON object (up to **64 KiB**, pruning nested
 - **First-Class Podcasts (4 · v2.0.36+)**: `getPodcastInfo(podcast, page, { sortOrder: "newest"|"oldest" })`, `getPodcastEpisodes(podcast, page, opts)`, `getUserSubscribedPodcasts(page)`, `getRecommendPodcasts(page)`.
 - **Flexible Extensions (3 · v2.0.36+)**: `getLibrarySections()`, `getLibrarySectionItems(sectionId, page)`, `getHomeSections()` *(sections support optional `displayStyle?: "auto"|"square_rail"|"portrait_editorial"`, `attribution?: { label, title, coverArtId?, targetType?, targetId? }`, `hasMore?`, `seeAllTargetId?`; items support optional `isExplicit?`)*.
 
+`getAnimatedArtwork` and external artwork metadata use the first valid URL in each group. Square videos use `squareVideoUrl`, `squareUrl`, `square_url`, then `url` (plugins also accept `uri`). Portrait videos use `tallVideoUrl`, `tallUrl`, `url_tall`, `tall_url`, then `portraitVideoUrl`. Album pages prefer portrait video and center-crop square video without stretching it.
+
 ### 3.3 Standard Error Codes (14 `PluginErrorCode`s)
 
 Throw `Error` with `err.code` (plus optional `err.httpStatus` / `err.retryAfterMs` / `err.unknownRecovery`) set to one of these **14** codes (case-insensitive, `-` → `_`, common aliases normalized) and a localized `env.t(...)` message — preserved intact across browse, detail, search, automation tools, and **Now Playing**:

@@ -73,7 +73,6 @@ object AnimatedArtworkTopBorderDetector {
         val trimTop = margins.sanitizedTop
         val trimBottom = margins.sanitizedBottom
         val visibleFraction = (1f - trimTop - trimBottom).coerceAtLeast(0.50f)
-        if (!margins.hasTrim && abs(videoRatio - viewRatio) < 0.005f) return TrimmedCenterCropTransform(1f, 1f, 0f)
         val ratioFactor = videoRatio / viewRatio
         val sy = max(1f / visibleFraction, 1f / ratioFactor)
         val sx = sy * ratioFactor

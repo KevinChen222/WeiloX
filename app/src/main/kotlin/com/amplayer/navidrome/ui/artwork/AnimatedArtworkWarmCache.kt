@@ -315,6 +315,8 @@ class AnimatedArtworkWarmCache internal constructor(
             val dto = try { JSON.decodeFromString<WarmIndexFileDto>(file.readText()) } catch (_: Throwable) { null } ?: return
             for (item in dto.entries) {
                 if (item.key.isBlank() || !item.spec.hasPlayableVideo) continue
+                // Older parsers discarded url_tall. A warm hit would bypass resolution indefinitely.
+                if (dto.version < INDEX_VERSION && item.spec.tallVideoUrl.isNullOrBlank() && item.spec.isRemoteAsset()) continue
                 entries[item.key] = StoredEntry(
                     item.key, item.spec.copy(headers = emptyMap()), item.edgeSample?.toModel(),
                     VideoEdgeMargins(item.trimTop, item.trimBottom), item.posterHash, item.pluginRevisionKey,
@@ -378,9 +380,10 @@ class AnimatedArtworkWarmCache internal constructor(
         }
         try {
             cacheRootDir.mkdirs()
-            var encoded = JSON.encodeToString(WarmIndexFileDto(1, snapshot))
+            val index = WarmIndexFileDto(INDEX_VERSION, snapshot)
+            var encoded = JSON.encodeToString(index)
             while (encoded.toByteArray(Charsets.UTF_8).size > MAX_INDEX_JSON_BYTES && snapshot.isNotEmpty()) {
-                snapshot.removeAt(0); encoded = JSON.encodeToString(WarmIndexFileDto(1, snapshot))
+                snapshot.removeAt(0); encoded = JSON.encodeToString(index)
             }
             val tmp = File(cacheRootDir, "$INDEX_FILE_NAME.tmp").apply { writeText(encoded) }
             if (!tmp.renameTo(indexFile)) { indexFile.writeText(encoded); tmp.delete() }
@@ -409,6 +412,7 @@ class AnimatedArtworkWarmCache internal constructor(
     }
 
     companion object {
+        private const val INDEX_VERSION = 2
         const val INDEX_FILE_NAME: String = "metadata_index_v1.json"
         const val POSTERS_DIR_NAME: String = "posters"
         const val MAX_INDEX_ENTRIES: Int = 128

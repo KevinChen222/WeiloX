@@ -339,11 +339,9 @@ class AnimatedArtworkResolver internal constructor(
                 return raw.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
             }
 
-            val square = httpStr("squareVideoUrl") ?: httpStr("squareUrl") ?: httpStr("url")
-            val tall = httpStr("tallVideoUrl") ?: httpStr("tallUrl") ?: httpStr("portraitVideoUrl")
-            if (square == null && tall == null) return null
-
-            val primary = tall ?: square
+            val square = PluginAnimatedArtworkSpec.SQUARE_VIDEO_URL_KEYS.firstNotNullOfOrNull(::httpStr)
+            val tall = PluginAnimatedArtworkSpec.TALL_VIDEO_URL_KEYS.firstNotNullOfOrNull(::httpStr)
+            val primary = tall ?: square ?: return null
             val preview = httpStr("previewFrameUrl") ?: httpStr("previewUrl")
             val mimeType = (obj["mimeType"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
                 ?: PluginAnimatedArtworkSpec.inferMimeTypeFromUrl(primary)
