@@ -28,10 +28,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -488,7 +488,7 @@ fun AlbumDetailScreen(
                 contentKey = if (errorMessage.isNullOrBlank()) songs.size else -songs.size - 1,
             )
             val backingVisibilityModifier = if (suppressDynamicStageBackingProvider != null) {
-                Modifier.fillMaxSize().graphicsLayer { alpha = if (suppressDynamicStageBackingProvider()) 0f else 1f }
+                Modifier.fillMaxSize().drawWithContent { if (!suppressDynamicStageBackingProvider()) drawContent() }
             } else Modifier.fillMaxSize()
             Box(
                 modifier = Modifier.fillMaxSize()

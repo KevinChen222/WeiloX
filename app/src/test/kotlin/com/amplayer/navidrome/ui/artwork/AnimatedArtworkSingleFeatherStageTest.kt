@@ -757,4 +757,16 @@ class AnimatedArtworkSingleFeatherStageTest {
         assertFalse(shouldPauseAlbumDecoderOnPreTransitionCapture(canCaptureLive = false, hasResolvedFrame = true))
         assertFalse(shouldPauseAlbumDecoderOnPreTransitionCapture(canCaptureLive = false, hasResolvedFrame = false))
     }
+
+    @Test
+    fun `shouldSkipLiveTextureDrawForBackdropRecording skips TextureView only during backdrop recording in direct opaque AlbumDetail mode`() {
+        val backingArgb = 0xFF1F2B3A.toInt()
+        // AlbumDetail during activeGlassBackdrop recording -> skip AndroidView(TextureView) and draw static fallback
+        assertTrue(shouldSkipLiveTextureDrawForBackdropRecording(isRecordingBackdrop = true, directOpaqueBackingArgb = backingArgb))
+        // Normal screen rendering -> draw live 24fps TextureView untouched
+        assertFalse(shouldSkipLiveTextureDrawForBackdropRecording(isRecordingBackdrop = false, directOpaqueBackingArgb = backingArgb))
+        // NowPlaying (directOpaqueBackingArgb == null) -> 0 impact
+        assertFalse(shouldSkipLiveTextureDrawForBackdropRecording(isRecordingBackdrop = true, directOpaqueBackingArgb = null))
+        assertFalse(shouldSkipLiveTextureDrawForBackdropRecording(isRecordingBackdrop = false, directOpaqueBackingArgb = null))
+    }
 }

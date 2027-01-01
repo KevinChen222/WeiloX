@@ -256,10 +256,8 @@ internal class HalfResLiquidBackdropNode(
 
     override fun onAttach() {
         backdrop.raw.consumerRegistry.register(this)
-        val view = runCatching { currentValueOf(LocalView) }.getOrNull()
-        attachedView = view
-        val vto = view?.viewTreeObserver
-        if (vto != null && vto.isAlive) vto.addOnPreDrawListener(preDrawListener)
+        val view = runCatching { currentValueOf(LocalView) }.getOrNull(); attachedView = view
+        val vto = view?.viewTreeObserver; if (vto != null && vto.isAlive) vto.addOnPreDrawListener(preDrawListener)
     }
 
     override fun onDetach() {
@@ -499,7 +497,8 @@ internal class HalfResLiquidBackdropNode(
                                             scale(scaleX = drawScaleX, scaleY = drawScaleY, pivot = Offset.Zero)
                                             translate(left = shiftX, top = shiftY)
                                         }) {
-                                            drawLayer(sharedLayer)
+                                            val frozenStrip = if (rawBackdrop.isRecordingFrozen) shared.frozenBakedBitmap else null
+                                            if (frozenStrip != null) drawImage(frozenStrip) else drawLayer(sharedLayer)
                                         }
                                     }
                                     if (alpha >= 0.999f) {

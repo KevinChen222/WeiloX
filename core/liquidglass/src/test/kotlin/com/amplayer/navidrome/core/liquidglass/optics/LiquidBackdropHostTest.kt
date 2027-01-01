@@ -313,4 +313,86 @@ class LiquidBackdropHostTest {
         registry.notifyInvalidated()
         assertTrue(drawInvalidations == 1)
     }
+
+    @Test
+    fun `BackdropLayerRecordingScope restores state across nesting, exceptions, and live texture stage refcounts`() {
+        assertFalse(BackdropLayerRecordingScope.isRecording)
+        assertFalse(BackdropLayerRecordingScope.hasMountedLiveTextureStage)
+
+        BackdropLayerRecordingScope.withRecording {
+            assertTrue(BackdropLayerRecordingScope.isRecording)
+            BackdropLayerRecordingScope.withRecording {
+                assertTrue(BackdropLayerRecordingScope.isRecording)
+            }
+            assertTrue(BackdropLayerRecordingScope.isRecording)
+        }
+        assertFalse(BackdropLayerRecordingScope.isRecording)
+
+        var caught = false
+        try {
+            BackdropLayerRecordingScope.withRecording {
+                assertTrue(BackdropLayerRecordingScope.isRecording)
+                throw IllegalStateException("boom")
+            }
+        } catch (_: IllegalStateException) {
+            caught = true
+        }
+        assertTrue(caught)
+        assertFalse(BackdropLayerRecordingScope.isRecording)
+
+        // Single-pass backdrop recording is disabled while a live TextureView stage is mounted
+        BackdropLayerRecordingScope.registerLiveTextureStage()
+        assertTrue(BackdropLayerRecordingScope.hasMountedLiveTextureStage)
+        assertFalse(
+            shouldUseSinglePassBackdropRecord(
+                isFrozen = false,
+                hasOverlay = false,
+                isReleased = false,
+                isHeightCapped = false,
+                hasLiveTextureStage = BackdropLayerRecordingScope.hasMountedLiveTextureStage,
+            ),
+        )
+        BackdropLayerRecordingScope.unregisterLiveTextureStage()
+        assertFalse(BackdropLayerRecordingScope.hasMountedLiveTextureStage)
+        // Extra unregister clamps safely at 0
+        BackdropLayerRecordingScope.unregisterLiveTextureStage()
+        assertFalse(BackdropLayerRecordingScope.hasMountedLiveTextureStage)
+        assertTrue(
+            shouldUseSinglePassBackdropRecord(
+                isFrozen = false,
+                hasOverlay = false,
+                isReleased = false,
+                isHeightCapped = false,
+                hasLiveTextureStage = BackdropLayerRecordingScope.hasMountedLiveTextureStage,
+            ),
+        )
+    }
+
+    @Test
+    fun `shouldRequestFrozenBackdropBitmap requests one-shot GPU snapshot only when frozen, settled, and uncaptured`() {
+        assertTrue(
+            shouldRequestFrozenBackdropBitmap(
+                isAttached = true,
+                isLayer0Frozen = true,
+                hasRecorded = true,
+                pendingFullRecord = false,
+                pendingSlotRebake = false,
+                layerWidth = 1126,
+                layerHeight = 431,
+                hasValidSnapshotForKey = false,
+                isCaptureInFlightForKey = false,
+            ),
+        )
+        // Unfrozen (Home idle / scroll) never captures -> 0 C7 idle frames
+        assertFalse(shouldRequestFrozenBackdropBitmap(true, false, true, false, false, 1126, 431, false, false))
+        // Already captured or in flight -> no duplicate capture
+        assertFalse(shouldRequestFrozenBackdropBitmap(true, true, true, false, false, 1126, 431, true, false))
+        assertFalse(shouldRequestFrozenBackdropBitmap(true, true, true, false, false, 1126, 431, false, true))
+        // Pending full record, pending slot rebake, unrecorded, detached, or zero size -> skip
+        assertFalse(shouldRequestFrozenBackdropBitmap(true, true, true, true, false, 1126, 431, false, false))
+        assertFalse(shouldRequestFrozenBackdropBitmap(true, true, true, false, true, 1126, 431, false, false))
+        assertFalse(shouldRequestFrozenBackdropBitmap(true, true, false, false, false, 1126, 431, false, false))
+        assertFalse(shouldRequestFrozenBackdropBitmap(false, true, true, false, false, 1126, 431, false, false))
+        assertFalse(shouldRequestFrozenBackdropBitmap(true, true, true, false, false, 0, 431, false, false))
+    }
 }

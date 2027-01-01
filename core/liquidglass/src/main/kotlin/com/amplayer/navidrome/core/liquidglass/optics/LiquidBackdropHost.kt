@@ -61,17 +61,14 @@ internal fun isBackdropInvalidationEpochDirty(
     lastRecordedInvalidationEpoch: Long,
 ): Boolean = invalidationEpoch.toLong() != lastRecordedInvalidationEpoch
 
-/**
- * Returns `true` when [FreezableLayerBackdropNode] can record its child tree into the backdrop
- * `GraphicsLayer` once and replay that `RenderNode` onto the main screen, avoiding a duplicate
- * UI-thread `drawContent()` traversal on every scrolled frame.
- */
+/** Returns `true` when [FreezableLayerBackdropNode] can record once and replay onto the main screen. */
 internal fun shouldUseSinglePassBackdropRecord(
     isFrozen: Boolean,
     hasOverlay: Boolean,
     isReleased: Boolean,
     isHeightCapped: Boolean = false,
-): Boolean = !isFrozen && !hasOverlay && !isReleased && !isHeightCapped
+    hasLiveTextureStage: Boolean = false,
+): Boolean = !isFrozen && !hasOverlay && !isReleased && !isHeightCapped && !hasLiveTextureStage
 
 /**
  * Resolves the effective recording height in pixels for [FreezableLayerBackdropNode], returning
@@ -400,7 +397,7 @@ internal class FreezableLayerBackdropNode(
         val isHeightCapped = recordHeightPx in 1 until heightPx
         val density = requireDensity()
         val overlay = onDrawOverlay
-        if (shouldUseSinglePassBackdropRecord(isFrozen, overlay != null, activeBackdrop.graphicsLayer.isReleased, isHeightCapped)) {
+        if (shouldUseSinglePassBackdropRecord(isFrozen, overlay != null, activeBackdrop.graphicsLayer.isReleased, isHeightCapped, BackdropLayerRecordingScope.hasMountedLiveTextureStage)) {
             activeBackdrop.graphicsLayer.record(size = IntSize(widthPx, heightPx)) {
                 val prevDensity = drawContext.density
                 drawContext.density = density
@@ -425,15 +422,11 @@ internal class FreezableLayerBackdropNode(
             val prevDensity = drawContext.density
             drawContext.density = density
             try {
-                LiquidBackdropRecordingGuard.whileRecording(activeBackdrop.recordingToken) {
-                    if (isHeightCapped) {
-                        clipRect(0f, 0f, widthPx.toFloat(), recordHeightPx.toFloat()) {
-                            this@draw.drawContent()
-                            overlay?.invoke(this, backdropOrigin)
-                        }
-                    } else {
-                        this@draw.drawContent()
-                        overlay?.invoke(this, backdropOrigin)
+                BackdropLayerRecordingScope.withRecording {
+                    LiquidBackdropRecordingGuard.whileRecording(activeBackdrop.recordingToken) {
+                        if (isHeightCapped) {
+                            clipRect(0f, 0f, widthPx.toFloat(), recordHeightPx.toFloat()) { this@draw.drawContent(); overlay?.invoke(this, backdropOrigin) }
+                        } else { this@draw.drawContent(); overlay?.invoke(this, backdropOrigin) }
                     }
                 }
             } finally {

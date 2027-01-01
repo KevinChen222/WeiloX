@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -23,15 +24,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkFeatheredFrozenFrame
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkMeltGradientCanvas
@@ -52,6 +60,7 @@ import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomSuppressDynamicStageBacking
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import ui.feice.mochi.anim.mochiReduceMotion
@@ -166,8 +175,8 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
     DisposableEffect(runtime, liveHandoffToken) { onDispose { runtime.liveHandoff.unregister(liveHandoffToken) } }
     DisposableEffect(zoomController) {
         onDispose {
-            if (zoomController != null && zoomController.activeDynamicLiveFrameCapture === captureRegistrationToken[0]) zoomController.activeDynamicLiveFrameCapture = null
-            if (zoomController != null && zoomController.activeDynamicResumeAfterPredictiveBackCancel === resumeRegistrationToken[0]) zoomController.activeDynamicResumeAfterPredictiveBackCancel = null
+            if (zoomController?.activeDynamicLiveFrameCapture === captureRegistrationToken[0]) zoomController?.activeDynamicLiveFrameCapture = null
+            if (zoomController?.activeDynamicResumeAfterPredictiveBackCancel === resumeRegistrationToken[0]) zoomController?.activeDynamicResumeAfterPredictiveBackCancel = null
             captureRegistrationToken[0] = null; resumeRegistrationToken[0] = null
         }
     }
@@ -189,43 +198,25 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
     val liveDecoderPositionMs = runtime.videoPool.currentPositionMsSync(AnimatedArtworkOwner.ALBUM)
     val isActiveVisualPhase = pageState.transition.phase == AnimatedArtworkTransitionPhase.HANDOFF || pageState.transition.phase == AnimatedArtworkTransitionPhase.PLAYING
     val canRecordTrueFirstFrame = AnimatedArtworkPlaybackGate.isTrueFirstFrameCaptureEligible(pageState.playStartMode, liveDecoderPositionMs, pageState.isDecoderFirstFrameLive)
-    val needsWarmRecord = !warmRecordedForKey && (
-        !pageState.isCachedHit || pageState.firstFramePoster == null || pageState.edgeSample == null || (!pageState.posterCapturedAtFrameZero && canRecordTrueFirstFrame)
-    )
+    val needsWarmRecord = !warmRecordedForKey && (!pageState.isCachedHit || pageState.firstFramePoster == null || pageState.edgeSample == null || (!pageState.posterCapturedAtFrameZero && canRecordTrueFirstFrame))
 
     // Bounded warm Frame-0 poster capture (540px) with cold-bloom visibility wait and 3-attempt retry.
     LaunchedEffect(requestKey, pageState.isDecoderFirstFrameLive, hasCommittedLiveFrame, isActiveVisualPhase, pageState.spec, needsWarmRecord) {
         if (requestKey == null || !pageState.isDecoderFirstFrameLive || !hasCommittedLiveFrame || !isActiveVisualPhase || !needsWarmRecord) return@LaunchedEffect
-        val warmCtx = albumWarmContexts[requestKey]?.second; val spec = pageState.spec
-        if (warmCtx == null || spec == null) return@LaunchedEffect
+        val warmCtx = albumWarmContexts[requestKey]?.second; val spec = pageState.spec; if (warmCtx == null || spec == null) return@LaunchedEffect
         var waitFrames = 0
-        while (!shouldAttemptColdWarmPosterCapture(pageState.isCachedHit, pageState.handoffProgressProvider()) &&
-            waitFrames < COLD_WARM_HANDOFF_WAIT_MAX_FRAMES
-        ) {
-            withFrameNanos { }
-            waitFrames++
-        }
+        while (!shouldAttemptColdWarmPosterCapture(pageState.isCachedHit, pageState.handoffProgressProvider()) && waitFrames < COLD_WARM_HANDOFF_WAIT_MAX_FRAMES) { withFrameNanos { }; waitFrames++ }
         var attempt = 0
         while (attempt < MAX_WARM_POSTER_CAPTURE_ATTEMPTS && !warmRecordedForKey) {
             if (attempt == 0) withFrameNanos { } else delay(WARM_POSTER_CAPTURE_RETRY_DELAY_MS)
             val livePhase = zoomController?.phase
-            if (!pageState.isDecoderFirstFrameLive || !stageHandle.hasCommittedLiveFrame || stageClearedOffScreen ||
-                livePhase == JellyZoomPhase.DRAGGING || livePhase == JellyZoomPhase.CANCELING || livePhase == JellyZoomPhase.CLOSING
-            ) break
+            if (!pageState.isDecoderFirstFrameLive || !stageHandle.hasCommittedLiveFrame || stageClearedOffScreen || livePhase == JellyZoomPhase.DRAGGING || livePhase == JellyZoomPhase.CANCELING || livePhase == JellyZoomPhase.CLOSING) break
             val posMs = runtime.videoPool.currentPositionMsSync(AnimatedArtworkOwner.ALBUM)
-            val isTrueFirst = AnimatedArtworkPlaybackGate.isTrueFirstFrameCaptureEligible(
-                pageState.playStartMode, posMs, pageState.isDecoderFirstFrameLive,
-            )
-            val captured = if (isTrueFirst || pageState.firstFramePoster == null) {
-                captureLiveTextureNow(DEFAULT_FROZEN_FRAME_MAX_DIM_PX)
-            } else pageState.firstFramePoster
+            val isTrueFirst = AnimatedArtworkPlaybackGate.isTrueFirstFrameCaptureEligible(pageState.playStartMode, posMs, pageState.isDecoderFirstFrameLive)
+            val captured = if (isTrueFirst || pageState.firstFramePoster == null) captureLiveTextureNow(DEFAULT_FROZEN_FRAME_MAX_DIM_PX) else pageState.firstFramePoster
             if (captured != null) {
-                val analysis = runtime.recordWarmArtwork(
-                    warmCtx.album, warmCtx.songs, spec, captured,
-                    videoAspectRatio = pageState.videoAspectRatio, edgeSample = null, isTrueFirstFrame = isTrueFirst,
-                )
-                warmRecordedForKey = true; pageState.onVideoArtworkAnalyzed(analysis); pageState.onWarmPosterRecorded(captured, isTrueFirst)
-                break
+                val analysis = runtime.recordWarmArtwork(warmCtx.album, warmCtx.songs, spec, captured, videoAspectRatio = pageState.videoAspectRatio, edgeSample = null, isTrueFirstFrame = isTrueFirst)
+                warmRecordedForKey = true; pageState.onVideoArtworkAnalyzed(analysis); pageState.onWarmPosterRecorded(captured, isTrueFirst); break
             }
             attempt++
         }
@@ -399,18 +390,20 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
         }
     }
 
-    val coldBloomModifier = if (!pageState.isCachedHit) {
-        Modifier.graphicsLayer {
-            val m = computeColdBloomClipMetrics(false, pageState.handoffProgressProvider(), heroStageHeightPx, viewportHeightPx, this.density)
-            if (m.shouldClip) { shape = ColdBloomTallCardShape(m.bottomPx, m.bottomCornerRadiusPx); clip = true } else clip = false
-        }
-    } else Modifier
+    val coldBloomClipPath = remember { Path() }
+    val containerClipModifier = Modifier.drawWithContent {
+        val m = if (!pageState.isCachedHit) computeColdBloomClipMetrics(false, pageState.handoffProgressProvider(), heroStageHeightPx, viewportHeightPx, this.density) else null
+        if (m != null && m.shouldClip) {
+            val h = m.bottomPx.coerceIn(1f, size.height.coerceAtLeast(1f)); val r = m.bottomCornerRadiusPx.coerceIn(0f, minOf(size.width, h) * 0.5f)
+            coldBloomClipPath.rewind(); coldBloomClipPath.addRoundRect(RoundRect(0f, 0f, size.width, h, CornerRadius.Zero, CornerRadius.Zero, CornerRadius(r, r), CornerRadius(r, r)))
+            clipPath(coldBloomClipPath) { this@drawWithContent.drawContent() }
+        } else clipRect { this@drawWithContent.drawContent() }
+    }
+    stageHandle.backdropStaticFallbackBitmap = activeFrozenFrame ?: pausedCurrentFrame ?: pageState.firstFramePoster ?: staticCoverFallback
 
-    Box(modifier = modifier.fillMaxSize().clipToBounds().then(coldBloomModifier)) {
-        val stageTransformModifier = Modifier.fillMaxWidth().height(heroStageHeight).align(Alignment.TopCenter).graphicsLayer {
-            transformOrigin = TransformOrigin(0.5f, 0f)
-            translationY = -computeAlbumDetailStageScrollTranslationPx(scrollOffsetPxProvider(), heroStageHeightPx)
-            scaleX = 1f; scaleY = 1f
+    Box(modifier = modifier.fillMaxSize().then(containerClipModifier)) {
+        val stageTransformModifier = Modifier.fillMaxWidth().height(heroStageHeight).align(Alignment.TopCenter).offset {
+            IntOffset(0, -computeAlbumDetailStageScrollTranslationPx(scrollOffsetPxProvider(), heroStageHeightPx).roundToInt())
         }
         val frozenFrameToRender = activeFrozenFrame?.takeIf { shouldRenderDynamicLayer && (shouldShowFrozenFrame || isFrozenDissolveVisible) }
         val clearedOffScreenNow: () -> Boolean = { isAlbumDetailStageClearedOffScreen(scrollOffsetPxProvider(), heroStageHeightPx) }
