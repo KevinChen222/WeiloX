@@ -64,13 +64,14 @@ object MiniPlayerDynamicMorphMath {
     const val EXPAND_BOTTOM_DELAY_START: Float = 0.16f
     const val EXPAND_BOTTOM_END: Float = 0.78f
 
-    const val COLLAPSE_INNER_CENTER_X_C1: Float = 0.30f
-    const val COLLAPSE_INNER_CENTER_X_C2: Float = 0.92f
-    const val COLLAPSE_INNER_WIDTH_C1: Float = 0.34f
-    const val COLLAPSE_INNER_WIDTH_C2: Float = 0.94f
-    const val COLLAPSE_INNER_BOTTOM_END_U: Float = 0.65f
-    const val COLLAPSE_INNER_TOP_C1: Float = 0.38f
-    const val COLLAPSE_INNER_TOP_C2: Float = 0.94f
+    const val COLLAPSE_INNER_CONVERGE_END_U: Float = 0.86f
+    const val COLLAPSE_INNER_CENTER_X_C1: Float = 0.26f
+    const val COLLAPSE_INNER_CENTER_X_C2: Float = 1.0f
+    const val COLLAPSE_INNER_WIDTH_C1: Float = 0.20f
+    const val COLLAPSE_INNER_WIDTH_C2: Float = 1.0f
+    const val COLLAPSE_INNER_BOTTOM_END_U: Float = 0.44f
+    const val COLLAPSE_INNER_TOP_C1: Float = 0.70f
+    const val COLLAPSE_INNER_TOP_C2: Float = 1.0f
 
     const val ENVELOPE_CLAMP_EXPAND_END_PROGRESS: Float = 0.55f
     const val ENVELOPE_CLAMP_EXPAND_RELEASE_END_PROGRESS: Float = 0.72f
@@ -163,13 +164,14 @@ object MiniPlayerDynamicMorphMath {
             rawBottom = lerp(miniArtworkRect.bottom, fullContainerRect.bottom, bottomT)
         } else {
             val u = (1f - p).coerceIn(0f, 1f)
+            val uc = (u / COLLAPSE_INNER_CONVERGE_END_U).coerceIn(0f, 1f)
             val centerXCollapseT = AmJellyPhysics.cubicBezier1D(
-                u, COLLAPSE_INNER_CENTER_X_C1, COLLAPSE_INNER_CENTER_X_C2,
+                uc, COLLAPSE_INNER_CENTER_X_C1, COLLAPSE_INNER_CENTER_X_C2,
             )
             val widthCollapseT = AmJellyPhysics.cubicBezier1D(
-                u, COLLAPSE_INNER_WIDTH_C1, COLLAPSE_INNER_WIDTH_C2,
+                uc, COLLAPSE_INNER_WIDTH_C1, COLLAPSE_INNER_WIDTH_C2,
             )
-            val topCollapseT = AmJellyPhysics.cubicBezier1D(u, COLLAPSE_INNER_TOP_C1, COLLAPSE_INNER_TOP_C2)
+            val topCollapseT = AmJellyPhysics.cubicBezier1D(uc, COLLAPSE_INNER_TOP_C1, COLLAPSE_INNER_TOP_C2)
             val bottomCollapseT = AmJellyPhysics.smootherstep((u / COLLAPSE_INNER_BOTTOM_END_U).coerceIn(0f, 1f))
 
             val cx = lerp(fullContainerRect.center.x, miniArtworkRect.center.x, centerXCollapseT)

@@ -1277,4 +1277,61 @@ class MiniPlayerDynamicArtworkMorphTest {
             assertEquals(1f, settledOuter.fullContentAlpha, 1e-5f)
         }
     }
+
+    @Test
+    fun `collapse innerCardRect converges early to 1_1 square before lower half eliminating grey-mauve slab`() {
+        assertEquals(0.86f, MiniPlayerDynamicMorphMath.COLLAPSE_INNER_CONVERGE_END_U, 1e-6f)
+        val fixtures = listOf(
+            Triple("regular-1080x2400", Rect(42f, 2040f, 1038f, 2176f), Rect(68f, 2060f, 162f, 2154f)) to fullRect,
+            Triple("compact-1080x2400", Rect(248f, 2204f, 920f, 2320f), Rect(280f, 2222f, 359f, 2301f)) to fullRect,
+            Triple("regular-s24plus", Rect(45f, 1982f, 1035f, 2106f), Rect(79f, 2002f, 163f, 2086f)) to Rect(0f, 0f, 1080f, 2340f),
+            Triple("compact-s24plus", Rect(248f, 2140f, 920f, 2264f), Rect(282f, 2160f, 366f, 2244f)) to Rect(0f, 0f, 1080f, 2340f),
+        )
+        val heroArtwork = Rect(84f, 300f, 996f, 1212f)
+
+        for ((dock, targetFull) in fixtures) {
+            val (label, miniContainer, miniArt) = dock
+            val d = if ("s24plus" in label) 2.8125f else density
+            for (step in 0..100) {
+                val p = step / 100f
+                val outer = MiniPlayerMorphEngine.computeFrame(
+                    rawProgress = p,
+                    direction = MiniPlayerMorphDirection.COLLAPSING,
+                    miniContainerRect = miniContainer,
+                    miniArtworkRect = miniArt,
+                    fullContainerRect = targetFull,
+                    targetArtworkRect = heroArtwork,
+                    miniCornerRadiusPx = miniContainer.height * 0.5f,
+                    screenCornerRadiusPx = screenCornerPx,
+                    targetArtworkScale = 1f,
+                    targetArtworkCornerDp = 12f,
+                    densityPxPerDp = d,
+                    isDragging = false,
+                )
+                val dyn = MiniPlayerDynamicMorphMath.computeFrame(
+                    rawProgress = p,
+                    direction = MiniPlayerMorphDirection.COLLAPSING,
+                    miniArtworkRect = miniArt,
+                    fullContainerRect = targetFull,
+                    screenCornerRadiusPx = screenCornerPx,
+                    densityPxPerDp = d,
+                    outerContainerRect = outer.containerRect,
+                )
+                val hw = dyn.innerCardRect.height / dyn.innerCardRect.width.coerceAtLeast(1f)
+                assertTrue("$label collapse must never squash into wide bar (H/W=$hw >= 0.90) at p=$p", hw >= 0.90f)
+                if (p <= 0.50f) {
+                    assertTrue(
+                        "$label collapse H/W ($hw) must reach <= 1.125 by p=$p to eliminate bottom grey-mauve slab",
+                        hw <= 1.125f,
+                    )
+                }
+                if (p <= 1f - MiniPlayerDynamicMorphMath.COLLAPSE_INNER_CONVERGE_END_U + 1e-5f) {
+                    assertEquals("$label converged left at p=$p", miniArt.left, dyn.innerCardRect.left, 0.01f)
+                    assertEquals("$label converged top at p=$p", miniArt.top, dyn.innerCardRect.top, 0.01f)
+                    assertEquals("$label converged right at p=$p", miniArt.right, dyn.innerCardRect.right, 0.01f)
+                    assertEquals("$label converged bottom at p=$p", miniArt.bottom, dyn.innerCardRect.bottom, 0.01f)
+                }
+            }
+        }
+    }
 }

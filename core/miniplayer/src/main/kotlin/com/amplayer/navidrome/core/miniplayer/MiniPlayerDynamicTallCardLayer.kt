@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -290,23 +291,51 @@ internal fun MorphMiniChromeLayer(
     isOccludedByModal: Boolean,
     frameProvider: () -> MiniPlayerMorphFrame,
     backdropDarknessProvider: () -> Float?,
+    dynamicMorphFrameProvider: (() -> MiniPlayerDynamicMorphFrame?)? = null,
+    progressProvider: (() -> Float)? = null,
+    directionProvider: (() -> MiniPlayerMorphDirection)? = null,
 ) {
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Row(
         modifier = Modifier
             .width(miniWidthDp)
             .height(miniHeightDp)
             .graphicsLayer {
                 val frame = frameProvider()
-                alpha = frame.miniChromeAlpha
                 val extraW = (frame.containerRect.width - size.width).coerceAtLeast(0f)
                 val baseRowLeft = frame.containerRect.left + extraW * 0.5f
                 val maxRowTop = (frame.containerRect.bottom - size.height)
                     .coerceAtLeast(frame.containerRect.top)
                 if (inOuterVessel) {
+                    val dynamicFrame = dynamicMorphFrameProvider?.invoke()
+                    alpha = if (dynamicFrame != null) {
+                        val gapPx = artworkGapDp.toPx()
+                        val textStartX = MiniPlayerDynamicChromeMath.computeMiniChromeTextStartX(
+                            containerRect = frame.containerRect,
+                            rowWidthPx = size.width,
+                            miniChromeStartPx = miniChromeStartDp.toPx(),
+                            isRtl = isRtl,
+                        )
+                        MiniPlayerDynamicChromeMath.computeDynamicMiniChromeAlpha(
+                            progress = progressProvider?.invoke() ?: 0f,
+                            direction = directionProvider?.invoke() ?: MiniPlayerMorphDirection.COLLAPSING,
+                            baseMiniChromeAlpha = frame.miniChromeAlpha,
+                            innerCardRightPx = dynamicFrame.innerCardRect.right,
+                            textStartX = textStartX,
+                            clearanceMarginPx = MiniPlayerDynamicChromeMath.defaultClearanceMarginPx(gapPx),
+                            fadeSpanPx = MiniPlayerDynamicChromeMath.defaultClearanceFadeSpanPx(gapPx),
+                            innerCardLeftPx = dynamicFrame.innerCardRect.left,
+                            isRtl = isRtl,
+                        )
+                    } else {
+                        frame.miniChromeAlpha
+                    }
                     translationX = baseRowLeft
-                    translationY = (frame.containerRect.center.y - size.height * 0.5f)
+                    val anchorCenterY = dynamicFrame?.innerCardRect?.center?.y ?: frame.containerRect.center.y
+                    translationY = (anchorCenterY - size.height * 0.5f)
                         .coerceIn(frame.containerRect.top, maxRowTop)
                 } else {
+                    alpha = frame.miniChromeAlpha
                     val coverClearanceShift = (
                         frame.artworkRect.right + artworkGapDp.toPx() - (baseRowLeft + miniChromeStartDp.toPx())
                         ).coerceAtLeast(0f)

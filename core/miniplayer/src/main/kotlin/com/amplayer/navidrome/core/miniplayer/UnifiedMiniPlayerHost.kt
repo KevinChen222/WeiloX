@@ -43,7 +43,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
@@ -527,11 +529,9 @@ fun UnifiedMiniPlayerHost(
         val miniHeightDp = with(density) { resolvedMiniContainerRect.height.toDp() }
         val miniWidthDp = with(density) { resolvedMiniContainerRect.width.toDp() }
         val artworkGapDp = MiniPlayerChromeSpec.artworkToTextGapDp(compactMode).dp
-        val miniChromeStartDp = with(density) {
-            ((resolvedMiniArtRect.right - resolvedMiniContainerRect.left) + artworkGapDp.toPx())
-                .coerceIn(40.dp.toPx(), 64.dp.toPx())
-                .toDp()
-        }
+        val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        val artLeadingSpanPx = if (isRtl) resolvedMiniContainerRect.right - resolvedMiniArtRect.left else resolvedMiniArtRect.right - resolvedMiniContainerRect.left
+        val miniChromeStartDp = with(density) { (artLeadingSpanPx + artworkGapDp.toPx()).coerceIn(40.dp.toPx(), 64.dp.toPx()).toDp() }
 
         // Layer 1.5: Exact analytical Gaussian `erfc()` exterior drop shadow matching MiniPlayerBar
         // 1:1 via shared LiquidGlassExteriorShadowPainter (zero offscreen FBO, symmetric 4-sided
@@ -677,16 +677,14 @@ fun UnifiedMiniPlayerHost(
             // glass capsule strictly behind Layer 2.5 so the growing card covers text with zero bleed.
             if (isDynamicTallCardMode) {
                 MorphMiniChromeLayer(
-                    miniData = resolvedMiniData,
-                    compactMode = compactMode,
-                    miniWidthDp = miniWidthDp,
-                    miniHeightDp = miniHeightDp,
-                    miniChromeStartDp = miniChromeStartDp,
-                    artworkGapDp = artworkGapDp,
-                    inOuterVessel = true,
-                    isOccludedByModal = isOccludedByModal,
-                    frameProvider = { currentFrame() },
-                    backdropDarknessProvider = currentBackdropDarknessProvider,
+                    miniData = resolvedMiniData, compactMode = compactMode,
+                    miniWidthDp = miniWidthDp, miniHeightDp = miniHeightDp,
+                    miniChromeStartDp = miniChromeStartDp, artworkGapDp = artworkGapDp,
+                    inOuterVessel = true, isOccludedByModal = isOccludedByModal,
+                    frameProvider = { currentFrame() }, backdropDarknessProvider = currentBackdropDarknessProvider,
+                    dynamicMorphFrameProvider = { currentDynamicFrame() },
+                    progressProvider = { sheetState.progress },
+                    directionProvider = { sheetState.geometryDirection },
                 )
             }
         }
