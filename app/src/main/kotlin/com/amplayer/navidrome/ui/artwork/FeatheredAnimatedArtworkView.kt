@@ -395,7 +395,8 @@ private fun DrawScope.drawBackdropStaticArtworkFallback(
             val ratio = videoAspectRatio?.takeIf { it.isFinite() && it > 0.1f } ?: (bmp.width.toFloat() / bmp.height.toFloat())
             val t = AnimatedArtworkTopBorderDetector.computeTrimmedCenterCropTransform(w.roundToInt(), h.roundToInt(), ratio, edgeMargins)
             withTransform({
-                scale(t.scaleX, t.scaleY, Offset(w * 0.5f, h * 0.5f)); if (t.translateYPx != 0f) translate(top = t.translateYPx)
+                if (t.translateYPx != 0f) translate(top = t.translateYPx)
+                scale(t.scaleX, t.scaleY, Offset(w * 0.5f, h * 0.5f))
             }) { drawImage(image = bmp, dstSize = IntSize(w.roundToInt().coerceAtLeast(1), h.roundToInt().coerceAtLeast(1)), alpha = alpha) }
             val clampedFeather = featherBottomFraction.coerceIn(0f, 0.45f)
             if (clampedFeather > 0.005f) {
@@ -433,7 +434,17 @@ internal fun AnimatedArtworkTextureLayer(
             val host = hostRef[0]; stageHandle?.detach(host); host?.setFrozenOverlayBitmap(null); host?.releaseBoundSurface(); hostRef[0] = null
         }
     }
-    val layerAlphaModifier = if (directOpaqueBackingArgb == null) Modifier.graphicsLayer { alpha = alphaProvider().coerceIn(0f, 1f) } else Modifier
+    val backdropInterceptModifier = if (directOpaqueBackingArgb != null) {
+        Modifier.drawWithContent {
+            if (shouldSkipLiveTextureDrawForBackdropRecording(BackdropLayerRecordingScope.isRecording, directOpaqueBackingArgb)) {
+                if (!suppressDrawProvider() && renderEffectEnabled) {
+                    drawBackdropStaticArtworkFallback(stageHandle?.backdropStaticFallbackBitmap ?: frozenBitmap, directOpaqueBackingArgb, videoAspectRatio, edgeMargins, featherBottomFraction, alphaProvider().coerceIn(0f, 1f))
+                }
+                return@drawWithContent
+            }
+            drawContent()
+        }
+    } else Modifier
     AndroidView(
         factory = { ctx ->
             FeatheredAnimatedArtworkView(ctx).also { view ->
@@ -445,15 +456,9 @@ internal fun AnimatedArtworkTextureLayer(
             applyFeatheredArtworkViewBinding(view, hostRef, stageHandle, runtime, owner, videoAspectRatio, featherBottomFraction, edgeMargins, mediaKey, androidFrozenBitmap, renderEffectEnabled, directOpaqueBackingArgb)
             view.setStageVisibility(liveVisible = liveVisibleProvider(), frozenOverlayAlpha = frozenOverlayAlphaProvider())
         },
-        modifier = modifier.then(layerAlphaModifier).drawWithContent {
+        modifier = modifier.then(backdropInterceptModifier).graphicsLayer { alpha = alphaProvider().coerceIn(0f, 1f) }.drawWithContent {
             val host = hostRef[0]
             if (suppressDrawProvider() || !renderEffectEnabled) { host?.setRenderEffectEnabled(enabled = false, suppressDraw = true); return@drawWithContent }
-            val a = alphaProvider().coerceIn(0f, 1f)
-            if (shouldSkipLiveTextureDrawForBackdropRecording(BackdropLayerRecordingScope.isRecording, directOpaqueBackingArgb)) {
-                drawBackdropStaticArtworkFallback(stageHandle?.backdropStaticFallbackBitmap ?: frozenBitmap, directOpaqueBackingArgb!!, videoAspectRatio, edgeMargins, featherBottomFraction, a)
-                return@drawWithContent
-            }
-            if (directOpaqueBackingArgb != null) { if (a <= 0.001f) return@drawWithContent; if (host != null && host.alpha != a) host.alpha = a }
             host?.setRenderEffectEnabled(enabled = true, suppressDraw = false)
             host?.setStageVisibility(liveVisible = liveVisibleProvider(), frozenOverlayAlpha = frozenOverlayAlphaProvider())
             drawContent()

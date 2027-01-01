@@ -769,4 +769,26 @@ class AnimatedArtworkSingleFeatherStageTest {
         assertFalse(shouldSkipLiveTextureDrawForBackdropRecording(isRecordingBackdrop = true, directOpaqueBackingArgb = null))
         assertFalse(shouldSkipLiveTextureDrawForBackdropRecording(isRecordingBackdrop = false, directOpaqueBackingArgb = null))
     }
+
+    @Test
+    fun `AnimatedArtworkTextureLayer intercepts backdrop recording outside graphicsLayer and never blocks alpha=0 surface creation`() {
+        val candidates = listOf(
+            java.io.File("src/main/kotlin/com/amplayer/navidrome/ui/artwork/FeatheredAnimatedArtworkView.kt"),
+            java.io.File("app/src/main/kotlin/com/amplayer/navidrome/ui/artwork/FeatheredAnimatedArtworkView.kt"),
+        )
+        val source = candidates.firstOrNull { it.isFile }?.readText()
+            ?: error("Could not locate FeatheredAnimatedArtworkView.kt")
+        val layerBody = source.substringAfter("internal fun AnimatedArtworkTextureLayer(")
+            .substringBefore("internal fun AnimatedArtworkTopStatusBarScrim(")
+        val interceptIdx = layerBody.indexOf(".then(backdropInterceptModifier)")
+        val graphicsLayerIdx = layerBody.indexOf(".graphicsLayer { alpha = alphaProvider()")
+        assertTrue("backdropInterceptModifier must sit BEFORE .graphicsLayer { alpha }", interceptIdx in 0 until graphicsLayerIdx)
+        assertFalse("Must NOT skip drawContent() at alpha <= 0.001f (deadlocks TextureView surface creation)", layerBody.contains("a <= 0.001f"))
+        assertFalse("Must NOT mutate host.alpha (ViewGroup skips TextureView.draw at alpha=0)", layerBody.contains("host.alpha"))
+        val fallbackBody = source.substringAfter("private fun DrawScope.drawBackdropStaticArtworkFallback(")
+            .substringBefore("internal fun AnimatedArtworkTextureLayer(")
+        val translateIdx = fallbackBody.indexOf("translate(top = t.translateYPx)")
+        val scaleIdx = fallbackBody.indexOf("scale(t.scaleX, t.scaleY")
+        assertTrue("translate must precede scale in withTransform (T * S matching postTranslate)", translateIdx in 0 until scaleIdx)
+    }
 }

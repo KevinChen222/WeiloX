@@ -394,5 +394,22 @@ class LiquidBackdropHostTest {
         assertFalse(shouldRequestFrozenBackdropBitmap(true, true, false, false, false, 1126, 431, false, false))
         assertFalse(shouldRequestFrozenBackdropBitmap(false, true, true, false, false, 1126, 431, false, false))
         assertFalse(shouldRequestFrozenBackdropBitmap(true, true, true, false, false, 0, 431, false, false))
+
+        // Failed capture attempts latch the (epoch, slotGen, size) key until invalidate() so we never retry every 41.7ms
+        val cache = FrozenBackdropBitmapCache()
+        val size = androidx.compose.ui.unit.IntSize(1126, 431)
+        assertFalse(cache.hasValidSnapshotFor(epoch = 5L, slotGen = 2L, size = size))
+        // Cancelled / stale attempt must NOT latch
+        assertFalse(cache.recordAttemptCompletion(epoch = 5L, slotGen = 2L, size = size, isStillValid = false))
+        assertFalse(cache.hasValidSnapshotFor(epoch = 5L, slotGen = 2L, size = size))
+        // Valid attempt (even if bitmap == null) latches the key so retries are suppressed
+        assertTrue(cache.recordAttemptCompletion(epoch = 5L, slotGen = 2L, size = size, isStillValid = true))
+        assertTrue(cache.hasValidSnapshotFor(epoch = 5L, slotGen = 2L, size = size))
+        assertFalse(shouldRequestFrozenBackdropBitmap(true, true, true, false, false, size.width, size.height, cache.hasValidSnapshotFor(5L, 2L, size), false))
+        // Different epoch / slotGen or invalidate() clears the latch
+        assertFalse(cache.hasValidSnapshotFor(epoch = 6L, slotGen = 2L, size = size))
+        assertFalse(cache.hasValidSnapshotFor(epoch = 5L, slotGen = 3L, size = size))
+        cache.invalidate {}
+        assertFalse(cache.hasValidSnapshotFor(epoch = 5L, slotGen = 2L, size = size))
     }
 }

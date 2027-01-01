@@ -92,6 +92,16 @@ internal class FrozenBackdropBitmapCache {
             inFlightWidth == size.width &&
             inFlightHeight == size.height
 
+    internal fun recordAttemptCompletion(epoch: Long, slotGen: Long, size: IntSize, isStillValid: Boolean): Boolean {
+        if (!isStillValid) return false
+        capturedEpoch = epoch
+        capturedSlotGen = slotGen
+        capturedWidth = size.width
+        capturedHeight = size.height
+        hasCaptured = true
+        return true
+    }
+
     fun requestCaptureIfNeeded(
         scope: CoroutineScope,
         isAttached: Boolean,
@@ -136,12 +146,7 @@ internal class FrozenBackdropBitmapCache {
             } catch (_: Throwable) {
                 null
             }
-            if (bitmap != null && isStillValid()) {
-                capturedEpoch = epoch
-                capturedSlotGen = slotGen
-                capturedWidth = size.width
-                capturedHeight = size.height
-                hasCaptured = true
+            if (recordAttemptCompletion(epoch, slotGen, size, isStillValid()) && bitmap != null) {
                 onCaptured(bitmap)
             }
         }
