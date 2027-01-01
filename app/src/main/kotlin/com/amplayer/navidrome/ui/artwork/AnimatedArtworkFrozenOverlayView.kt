@@ -17,7 +17,7 @@ internal const val OVERLAY_ALPHA_INVALIDATE_EPSILON: Float = 0.002f
 
 /**
  * Pure-Kotlin closed-form affine transform mapping bitmap pixels `(bx, by)` onto view coordinates
- * `(x', y')` identically to [FeatheredAnimatedArtworkView]'s `TextureView` center-crop `Matrix`.
+ * `(x', y')` matching [FeatheredAnimatedArtworkView]'s center-cropped texture bounds.
  */
 @Immutable
 internal data class FrozenOverlayDrawTransform(
@@ -32,8 +32,7 @@ internal data class FrozenOverlayDrawTransform(
 }
 
 /**
- * Computes the exact bitmap-to-view affine matrix equivalent to `TextureView`'s normalized buffer
- * stretch followed by [AnimatedArtworkTopBorderDetector.computeTrimmedCenterCropTransform].
+ * Maps the full bitmap to the live texture's crop before rounding to layout pixels.
  */
 internal fun computeFrozenOverlayDrawTransform(
     viewWidth: Int,
@@ -104,7 +103,7 @@ internal fun computeSingleFeatherStageEffectiveAlpha(
 /**
  * Lightweight native [View] mounted directly above `TextureView` inside
  * [FeatheredAnimatedArtworkView]'s `stageContentFrame`. Draws an UNFEATHERED frozen/poster
- * [Bitmap] with the exact same trimmed center-crop [Matrix] as `TextureView` so both share one
+ * [Bitmap] with the same trimmed center crop as `TextureView` so both share one
  * AGSL bottom progressive blur pass and one `DST_IN` bottom feather pass (zero double-alpha flash,
  * zero per-frame allocations at 120Hz).
  */

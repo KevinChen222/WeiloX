@@ -89,6 +89,10 @@ data class PluginAnimatedArtworkSpec(
         const val MIN_ASPECT_RATIO: Float = 0.25f
         const val MAX_ASPECT_RATIO: Float = 4.0f
 
+        /** In priority order, shared by plugin results and external artwork metadata. */
+        val SQUARE_VIDEO_URL_KEYS = listOf("squareVideoUrl", "squareUrl", "square_url", "url")
+        val TALL_VIDEO_URL_KEYS = listOf("tallVideoUrl", "tallUrl", "url_tall", "tall_url", "portraitVideoUrl")
+
         /** Canonical local album-directory sidecar filenames scanned in priority order. */
         val LOCAL_SIDECAR_FILENAMES: List<String> = listOf(
             "animated_cover.mp4",

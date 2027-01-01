@@ -38,19 +38,10 @@ internal object PluginAnimatedArtworkParser {
                 )
             }
             is JsonObject -> {
-                val squareUrl = PluginPayloadCodec.normalizeHttpUrl(
-                    raw.str("squareVideoUrl")
-                        ?: raw.str("squareUrl")
-                        ?: raw.str("url")
-                        ?: raw.str("uri"),
-                )
-                val tallUrl = PluginPayloadCodec.normalizeHttpUrl(
-                    raw.str("tallVideoUrl")
-                        ?: raw.str("tallUrl")
-                        ?: raw.str("portraitVideoUrl"),
-                )
-                if (squareUrl == null && tallUrl == null) return null
-
+                fun httpUrl(key: String) = PluginPayloadCodec.normalizeHttpUrl(raw.str(key))
+                val squareUrl = PluginAnimatedArtworkSpec.SQUARE_VIDEO_URL_KEYS.firstNotNullOfOrNull(::httpUrl)
+                    ?: httpUrl("uri")
+                val tallUrl = PluginAnimatedArtworkSpec.TALL_VIDEO_URL_KEYS.firstNotNullOfOrNull(::httpUrl)
                 val primaryUrl = tallUrl ?: squareUrl ?: return null
                 val previewUrl = PluginPayloadCodec.normalizeHttpUrl(
                     raw.str("previewFrameUrl") ?: raw.str("previewUrl") ?: raw.str("posterUrl"),

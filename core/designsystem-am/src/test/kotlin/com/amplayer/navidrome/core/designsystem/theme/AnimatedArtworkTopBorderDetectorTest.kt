@@ -121,6 +121,8 @@ class AnimatedArtworkTopBorderDetectorTest {
     @Test
     fun `computeTrimmedCenterCropTransform proves exact aspect ratio sx ge 1 and zero top or bottom border leak`() {
         val cases = listOf(
+            Triple(1280, 1680, 1f) to VideoEdgeMargins(),
+            Triple(1080, 1440, 664f / 886f) to VideoEdgeMargins(),
             Triple(1080, 1428, 1.0f) to VideoEdgeMargins(0.04f, 0f),
             Triple(1080, 1680, 1.0f) to VideoEdgeMargins(0.0395f, 0.0395f),
             Triple(1080, 1440, 0.75f) to VideoEdgeMargins(0.168f, 0.168f),

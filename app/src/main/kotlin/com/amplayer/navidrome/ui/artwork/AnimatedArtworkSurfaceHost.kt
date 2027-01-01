@@ -217,6 +217,17 @@ internal data class AnimatedArtworkPageState(
     val snapshot: AnimatedArtworkHandoffSnapshot get() = AnimatedArtworkTransitionMath.evaluateHandoff(handoffProgressProvider())
 }
 
+internal fun resolveStageVideoAspectRatio(
+    spec: PluginAnimatedArtworkSpec?, decodedRatio: Float?, cachedRatio: Float?,
+): Float? {
+    decodedRatio?.let { return it }
+    cachedRatio?.let { return it }
+    spec?.normalizedAspectRatio?.let { return it }
+    // Local sidecars use the square slot for arbitrary video shapes. Only remote square-only
+    // results imply 1:1 while we wait for the decoder to report the actual display ratio.
+    return if (spec != null && spec.tallVideoUrl.isNullOrBlank() && spec.isRemoteAsset()) 1f else null
+}
+
 @Composable
 internal fun rememberAnimatedArtworkPageState(
     runtime: AnimatedArtworkRuntime?, owner: AnimatedArtworkOwner, album: Album?, songs: List<Song>,
@@ -273,6 +284,7 @@ internal fun rememberAnimatedArtworkPageState(
         )
     }
     var resolvedSpec by remember(effectiveKey) { mutableStateOf(if (startCached) initialWarmHit?.spec else null) }
+    var cachedVideoAspectRatio by remember(effectiveKey) { mutableStateOf(initialWarmHit?.videoAspectRatio) }
     var edgeSample by remember(effectiveKey) { mutableStateOf(if (startCached) initialWarmHit?.edgeSample else null) }
     var hasVideoEdgeSample by remember(effectiveKey) { mutableStateOf(startCached && initialWarmHit?.edgeSample != null) }
     var edgeMargins by remember(effectiveKey) { mutableStateOf(if (startCached) initialWarmHit?.edgeMargins ?: VideoEdgeMargins() else VideoEdgeMargins()) }
@@ -295,8 +307,9 @@ internal fun rememberAnimatedArtworkPageState(
             owner == AnimatedArtworkOwner.PLAYER, isAudioPlaying, effectiveOrigin,
         ),
     )
-    val hasCurrentDecoderError = decoderState.owner == owner && decoderState.requestKey == requestKey &&
-        decoderState.requestGeneration == transition.requestGeneration && decoderState.hasError
+    val isCurrentDecoder = decoderState.owner == owner && decoderState.requestKey == requestKey &&
+        decoderState.requestGeneration == transition.requestGeneration
+    val hasCurrentDecoderError = isCurrentDecoder && decoderState.hasError
     val effectiveOwnerEligible = gateDecision.shouldDecodeNow
     val preserveVisualOnPause = shouldPreserveAnimatedVisualOnPause(
         owner, prefs.enabled, reduceMotion, isCachedHit || resolvedSpec?.hasPlayableVideo == true, hasCurrentDecoderError, gateDecision.pauseReason,
@@ -328,6 +341,7 @@ internal fun rememberAnimatedArtworkPageState(
         val lateWarmHit = if (prefs.enabled && !reduceMotion && requestKey != null && album != null) withContext(Dispatchers.IO) { runtime?.lookupCachedSync(album, songs, prefs) } else null
         if (lateWarmHit != null && requestKey != null) {
             isResolving = false; val nextGen = generationRef[0] + 1L; generationRef[0] = nextGen; resolvedSpec = lateWarmHit.spec
+            cachedVideoAspectRatio = lateWarmHit.videoAspectRatio
             if (lateWarmHit.edgeSample != null) { edgeSample = lateWarmHit.edgeSample; hasVideoEdgeSample = true }
             edgeMargins = lateWarmHit.edgeMargins; cachedPosterBitmap = lateWarmHit.posterBitmap
             posterCapturedAtFrameZero = lateWarmHit.posterCapturedAtFrameZero; isCachedHit = true
@@ -337,6 +351,7 @@ internal fun rememberAnimatedArtworkPageState(
         if (transition.requestKey == requestKey && resolvedSpec?.sourceKind == AnimatedArtworkSourceKind.LOCAL_SIDECAR && prefs.enabled) { isResolving = false; return@LaunchedEffect }
         val next = AnimatedArtworkTransitionMath.beginRequest(transition.copy(requestGeneration = generationRef[0]), requestKey, prefs.enabled && !reduceMotion && isVisible, pageTransitionSettled)
         generationRef[0] = next.requestGeneration; transition = next; resolvedSpec = null; hasVideoEdgeSample = false
+        cachedVideoAspectRatio = null
         edgeMargins = VideoEdgeMargins(); cachedPosterBitmap = null; posterCapturedAtFrameZero = false; isCachedHit = false; handoffAnim.snapTo(0f)
         if (runtime == null || album == null || !prefs.enabled) { isResolving = false; runtime?.videoPool?.releaseOwner(owner); return@LaunchedEffect }
         isResolving = true
@@ -410,6 +425,7 @@ internal fun rememberAnimatedArtworkPageState(
     }
     LaunchedEffect(decoderState, effectiveOwnerEligible, transition.requestGeneration) {
         if (decoderState.owner != owner) return@LaunchedEffect
+        if (isCurrentDecoder) decoderState.videoAspectRatio?.let { cachedVideoAspectRatio = it }
         if (decoderState.hasError) transition = AnimatedArtworkTransitionMath.onError(transition, decoderState.requestGeneration)
         else if (decoderState.firstFrameRendered && decoderState.hasAttachedSurface) transition = AnimatedArtworkTransitionMath.onFirstFrameRendered(transition, decoderState.requestGeneration, true)
     }
@@ -443,8 +459,7 @@ internal fun rememberAnimatedArtworkPageState(
         AnimatedArtworkDiagnosticsBridge.updateState(reconciled.owner, reconciled.phase, reconciled.activeDecoders, reconciled.firstFrameRendered, reconciled.pauseReason, cacheHit = isCachedHit, visualDynamicActive = isVisualDynamicActive)
     }
 
-    val isDecoderFirstFrameLive = decoderState.owner == owner && decoderState.requestKey == requestKey &&
-        decoderState.requestGeneration == transition.requestGeneration && decoderState.firstFrameRendered && decoderState.hasAttachedSurface && !decoderState.hasError
+    val isDecoderFirstFrameLive = isCurrentDecoder && decoderState.firstFrameRendered && decoderState.hasAttachedSurface && !decoderState.hasError
     val handoffProgressProvider = remember(handoffAnim) { { handoffAnim.value } }
     val onVideoAnalyzed: (WarmArtworkAnalysisResult) -> Unit = remember(effectiveKey) {
         { res: WarmArtworkAnalysisResult ->
@@ -462,7 +477,9 @@ internal fun rememberAnimatedArtworkPageState(
         transition = transition, handoffProgressProvider = handoffProgressProvider, spec = resolvedSpec, edgeSample = edgeSample,
         albumMeltSpec = remember(edgeSample) { edgeSample?.let(AnimatedArtworkEdgeSampler::buildAlbumDetailMeltSpec) },
         nowPlayingMeltSpec = remember(edgeSample) { edgeSample?.let(AnimatedArtworkEdgeSampler::buildNowPlayingMeltSpec) },
-        videoAspectRatio = decoderState.videoAspectRatio ?: resolvedSpec?.normalizedAspectRatio,
+        videoAspectRatio = resolveStageVideoAspectRatio(
+            resolvedSpec, decoderState.videoAspectRatio.takeIf { isCurrentDecoder }, cachedVideoAspectRatio,
+        ),
         isDecoderFirstFrameLive = isDecoderFirstFrameLive, isDecoderActivelyDecoding = isDecoderFirstFrameLive && decoderState.isDecoding,
         cachedPosterBitmap = cachedPosterBitmap, edgeMargins = edgeMargins, isCachedHit = isCachedHit,
         isVisualDynamicActive = isVisualDynamicActive, onVideoArtworkAnalyzed = onVideoAnalyzed,

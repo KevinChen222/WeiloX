@@ -149,6 +149,8 @@ my-plugin-pkg/
 | **一级播客（4 · v2.0.36+）** | `getPodcastInfo(podcast, page, { sortOrder: "newest"\|"oldest" })` → `{ isEnd?, podcastItem\|podcast?, data\|episodes\|musicList, totalCount\|total? }`；`getPodcastEpisodes(podcast, page, opts)`；`getUserSubscribedPodcasts(page)`；`getRecommendPodcasts(page)` |
 | **灵活扩展（3 · v2.0.36+）** | `getLibrarySections()`；`getLibrarySectionItems(sectionId, page)`；`getHomeSections()` → `HomeSection[]` 或 `{ replaceDefault?: bool, heroItems?: Item[] (<=6), sections\|data?: HomeSection[] }`（栏目可选 `displayStyle?: "auto"\|"square_rail"\|"portrait_editorial"`、`attribution?: { label, title, coverArtId?, targetType?, targetId? }`、`hasMore?`、`seeAllTargetId?`；条目可选 `isExplicit?`） |
 
+`getAnimatedArtwork` 与外部动态封面元数据源按顺序取每组首个有效地址。方形视频依次取 `squareVideoUrl`、`squareUrl`、`square_url`、`url`（插件还支持 `uri`），竖版视频依次取 `tallVideoUrl`、`tallUrl`、`url_tall`、`tall_url`、`portraitVideoUrl`。专辑页优先播放竖版，只有方形视频时等比居中裁切。
+
 ### 3.3 标准结构化错误码（14 项 `PluginErrorCode`）
 
 抛出带 `err.code`（及可选 `err.httpStatus` / `err.retryAfterMs` / `err.unknownRecovery`）的 `Error`（大小写不敏感，`-` 转 `_`，内置常见同义别名自动归一），在主页、搜索、详情、自动化工具与**全屏播放页错误栏**均完整透传：

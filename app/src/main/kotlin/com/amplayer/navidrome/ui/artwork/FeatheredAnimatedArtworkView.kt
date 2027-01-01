@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.LinearGradient
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
@@ -109,24 +108,38 @@ internal class FeatheredArtworkStageHandle {
 }
 
 /**
- * Hardware-composited single feathered stage holding both live `TextureView` and unfeathered
- * [AnimatedArtworkFrozenOverlayView] inside `stageContentFrame` (supports zero-FBO direct opaque
- * inverse-feather mode for AlbumDetail and AGSL progressive bottom blur for NowPlaying).
+ * Hardware-composited single feathered stage holding both live `TextureView` (sized to the trimmed
+ * center crop) and unfeathered [AnimatedArtworkFrozenOverlayView] inside `stageContentFrame`
+ * (zero-FBO direct opaque inverse-feather for AlbumDetail; AGSL progressive bottom blur for NowPlaying).
  */
 internal class FeatheredAnimatedArtworkView(context: Context) : FrameLayout(context) {
     private val textureView = TextureView(context).apply {
-        isOpaque = false; layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER)
+        isOpaque = false; layoutParams = LayoutParams(0, 0, Gravity.CENTER)
     }
     private val frozenOverlayView = AnimatedArtworkFrozenOverlayView(context).apply {
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER)
     }
-    private val stageContentFrame = FrameLayout(context).apply {
+    private val stageContentFrame = object : FrameLayout(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            // Measure against fixed stage bounds; a TextureView matrix can be lost under RenderEffect.
+            val w = MeasureSpec.getSize(widthMeasureSpec); val h = MeasureSpec.getSize(heightMeasureSpec)
+            val ratio = videoAspectRatio?.takeIf { it.isFinite() && it > 0.05f }
+            val crop = AnimatedArtworkTopBorderDetector.computeTrimmedCenterCropTransform(w, h, ratio, edgeMargins)
+            val cropHeight = h * crop.scaleY
+            val cropWidth = if (ratio != null) cropHeight * ratio else w * crop.scaleX
+            val params = textureView.layoutParams
+            params.width = cropWidth.roundToInt().coerceAtLeast(w)
+            params.height = cropHeight.roundToInt().coerceAtLeast(h)
+            textureView.translationX = (w - params.width) % 2 * 0.5f
+            textureView.translationY = (h - params.height) % 2 * 0.5f + crop.translateYPx
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+    }.apply {
         clipChildren = true; clipToPadding = true; layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
     }
 
     private val dstInPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
     private val inverseFeatherPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val transformMatrix = Matrix()
 
     private var activeSurface: Surface? = null; private var lastAttachedSurface: Surface? = null
     private var attachCallback: ((Surface) -> Unit)? = null; private var detachCallback: ((Surface?) -> Unit)? = null
@@ -167,10 +180,10 @@ internal class FeatheredAnimatedArtworkView(context: Context) : FrameLayout(cont
         addView(stageContentFrame)
         textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                setHasCommittedLiveFrame(false); bindSurfaceTexture(st); applyCenterCropTransform(width, height)
+                setHasCommittedLiveFrame(false); bindSurfaceTexture(st)
             }
             override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                applyCenterCropTransform(width, height); ensureSurfaceAttached()
+                ensureSurfaceAttached()
             }
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                 setHasCommittedLiveFrame(false); releaseBoundSurface(); return true
@@ -204,7 +217,7 @@ internal class FeatheredAnimatedArtworkView(context: Context) : FrameLayout(cont
         this.featherBottomFraction = clampedFeather; this.attachCallback = onAttachSurface
         this.detachCallback = onDetachSurface; this.frameUpdatedCallback = onFrameUpdated
         frozenOverlayView.configureTransform(videoAspectRatio = videoAspectRatio, edgeMargins = edgeMargins)
-        if (ratioChanged && textureView.width > 0 && textureView.height > 0) applyCenterCropTransform(textureView.width, textureView.height)
+        if (ratioChanged) stageContentFrame.requestLayout()
         if (featherChanged) {
             cachedShaderHeight = -1; cachedInverseHeight = -1; cachedBlurHeight = -1; cachedAgslFeatherFraction = -1f
             updateBottomProgressiveBlur(width, height); invalidate()
@@ -264,7 +277,7 @@ internal class FeatheredAnimatedArtworkView(context: Context) : FrameLayout(cont
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         cachedShaderHeight = -1; cachedInverseHeight = -1; cachedBlurHeight = -1
-        if (w > 0 && h > 0) { applyCenterCropTransform(w, h); updateBottomProgressiveBlur(w, h) }
+        if (w > 0 && h > 0) updateBottomProgressiveBlur(w, h)
     }
 
     override fun dispatchDraw(canvas: Canvas) {
@@ -313,13 +326,6 @@ internal class FeatheredAnimatedArtworkView(context: Context) : FrameLayout(cont
         agslCombinedFeatherActive = effect != null; stageContentFrame.setRenderEffect(effect)
     }
 
-    private fun applyCenterCropTransform(viewWidth: Int, viewHeight: Int) {
-        val t = AnimatedArtworkTopBorderDetector.computeTrimmedCenterCropTransform(viewWidth, viewHeight, videoAspectRatio, edgeMargins)
-        transformMatrix.reset(); transformMatrix.setScale(t.scaleX, t.scaleY, viewWidth * 0.5f, viewHeight * 0.5f)
-        if (t.translateYPx != 0f) transformMatrix.postTranslate(0f, t.translateYPx)
-        textureView.setTransform(transformMatrix)
-    }
-
     companion object {
         const val DEFAULT_FEATHER_BOTTOM_FRACTION: Float = AnimatedArtworkEdgeSampler.FEATHER_BOTTOM_FRACTION
         internal val FEATHER_STOP_FRACTIONS: FloatArray get() = AnimatedArtworkEdgeSampler.FEATHER_STOP_FRACTIONS
@@ -333,7 +339,7 @@ internal class FeatheredAnimatedArtworkView(context: Context) : FrameLayout(cont
         internal fun computeProgressiveBlurBandFraction(featherBottomFraction: Float): Float =
             (featherBottomFraction.coerceIn(0f, 0.45f) * PROGRESSIVE_BLUR_BAND_RATIO).coerceAtMost(MAX_PROGRESSIVE_BLUR_BAND_FRACTION)
 
-        /** Computes center-crop `(scaleX, scaleY)` for `TextureView.setTransform` without edge trim. */
+        /** Computes the texture's width and height relative to the untrimmed stage. */
         fun computeCenterCropScale(viewWidth: Int, viewHeight: Int, videoAspectRatio: Float?): Pair<Float, Float> =
             AnimatedArtworkTopBorderDetector.computeTrimmedCenterCropTransform(viewWidth, viewHeight, videoAspectRatio).let { it.scaleX to it.scaleY }
 
