@@ -212,6 +212,7 @@ object MiniPlayerMorphEngine {
         isDragging: Boolean,
         useCompactArtworkAnchor: Boolean = false,
         expandedHandoffLatched: Boolean = false,
+        maxArtworkCornerRatio: Float = 0.5f,
     ): MiniPlayerMorphFrame {
         @Suppress("UNUSED_VARIABLE")
         val keepCompatParam = horizontalProgress
@@ -368,28 +369,15 @@ object MiniPlayerMorphEngine {
         // --- HARD GEOMETRIC CONTAINMENT INVARIANT ---
         val miniTopInset = (miniArtworkRect.top - miniContainerRect.top).coerceIn(2f * dp, 12f * dp)
         val miniBottomInset = (miniContainerRect.bottom - miniArtworkRect.bottom).coerceIn(2f * dp, 12f * dp)
-        val miniSideInset = (miniArtworkRect.left - miniContainerRect.left).coerceIn(2f * dp, 14f * dp)
-
-        val safeTopInset = lerp(
-            miniTopInset,
-            minOf(miniTopInset, (effTargetRect.top - fullContainerRect.top).coerceAtLeast(0f)),
-            p,
-        )
-        val safeBottomInset = lerp(
-            miniBottomInset,
-            minOf(miniBottomInset, (fullContainerRect.bottom - effTargetRect.bottom).coerceAtLeast(0f)),
-            p,
-        )
-        val safeLeftInset = lerp(
-            miniSideInset,
-            minOf(miniSideInset, (effTargetRect.left - fullContainerRect.left).coerceAtLeast(0f)),
-            p,
-        )
-        val safeRightInset = lerp(
-            miniSideInset,
-            minOf(miniSideInset, (fullContainerRect.right - effTargetRect.right).coerceAtLeast(0f)),
-            p,
-        )
+        val miniSideInset = minOf(
+            miniArtworkRect.left - miniContainerRect.left,
+            miniContainerRect.right - miniArtworkRect.right,
+        ).coerceIn(2f * dp, 14f * dp)
+        val insetT = AmJellyPhysics.smoothstep(p)
+        val safeTopInset = lerp(miniTopInset, minOf(miniTopInset, (effTargetRect.top - fullContainerRect.top).coerceAtLeast(0f)), insetT)
+        val safeBottomInset = lerp(miniBottomInset, minOf(miniBottomInset, (fullContainerRect.bottom - effTargetRect.bottom).coerceAtLeast(0f)), insetT)
+        val safeLeftInset = lerp(miniSideInset, minOf(miniSideInset, (effTargetRect.left - fullContainerRect.left).coerceAtLeast(0f)), insetT)
+        val safeRightInset = lerp(miniSideInset, minOf(miniSideInset, (fullContainerRect.right - effTargetRect.right).coerceAtLeast(0f)), insetT)
 
         val availW = (containerRect.width - safeLeftInset - safeRightInset).coerceAtLeast(1f)
         val availH = (containerRect.height - safeTopInset - safeBottomInset).coerceAtLeast(1f)
@@ -402,25 +390,13 @@ object MiniPlayerMorphEngine {
         val minLeft = containerRect.left + safeLeftInset
         val maxLeft = (containerRect.right - safeRightInset - fittedW).coerceAtLeast(minLeft)
         val clampedLeft = (rawArtworkRect.center.x - fittedW * 0.5f).coerceIn(minLeft, maxLeft)
-
         val minTop = containerRect.top + safeTopInset
         val maxTop = (containerRect.bottom - safeBottomInset - fittedH).coerceAtLeast(minTop)
         val clampedTop = (rawArtworkRect.center.y - fittedH * 0.5f).coerceIn(minTop, maxTop)
-
-        val finalArtworkRect = Rect(
-            left = clampedLeft,
-            top = clampedTop,
-            right = clampedLeft + fittedW,
-            bottom = clampedTop + fittedH,
-        )
+        val finalArtworkRect = Rect(clampedLeft, clampedTop, clampedLeft + fittedW, clampedTop + fittedH)
 
         val scrimAlpha = (AmJellyPhysics.smoothstep(p) * 0.54f).coerceIn(0f, 0.54f)
-
-        val isMorphArtworkVisible = if (expandedHandoffLatched && !isDragging) {
-            false
-        } else {
-            p < SETTLED_HANDOFF_PROGRESS || isDragging
-        }
+        val isMorphArtworkVisible = if (expandedHandoffLatched && !isDragging) false else (p < SETTLED_HANDOFF_PROGRESS || isDragging)
         val isHeroArtworkVisible = when {
             expandedHandoffLatched && !isDragging -> true
             direction == MiniPlayerMorphDirection.COLLAPSING || isDragging -> !isMorphArtworkVisible
@@ -432,7 +408,11 @@ object MiniPlayerMorphEngine {
             p < SETTLED_HANDOFF_PROGRESS || upperBreach > 0.0005f || lowerBreach > 0.0005f
         }
 
-        val artworkCornerDp = lerp(MINI_ARTWORK_CORNER_DP, targetArtworkCornerDp, sizeT)
+        val rawArtworkCornerDp = lerp(MINI_ARTWORK_CORNER_DP, targetArtworkCornerDp, sizeT)
+        val safeMaxCornerRatio = if (maxArtworkCornerRatio.isFinite()) maxArtworkCornerRatio.coerceIn(0.05f, 0.5f) else 0.5f
+        val minArtworkDimDp = minOf(finalArtworkRect.width, finalArtworkRect.height) / dp
+        val maxArtworkCornerDp = maxOf(MINI_ARTWORK_CORNER_DP, minArtworkDimDp * safeMaxCornerRatio)
+        val artworkCornerDp = rawArtworkCornerDp.coerceIn(0f, minOf(maxArtworkCornerDp, minArtworkDimDp * 0.5f))
         val peakShadowDp = if (useCompactArtworkAnchor) 4f else 12f
         val handoffShadowFade = if (p >= HERO_ARTWORK_REVEAL_PROGRESS) {
             1f - ((p - HERO_ARTWORK_REVEAL_PROGRESS) / (SETTLED_HANDOFF_PROGRESS - HERO_ARTWORK_REVEAL_PROGRESS))

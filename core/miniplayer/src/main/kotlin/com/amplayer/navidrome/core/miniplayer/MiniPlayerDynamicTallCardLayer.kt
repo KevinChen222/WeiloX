@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -48,9 +47,9 @@ import com.amplayer.navidrome.core.liquidglass.physics.drawDualContrastGlassCont
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPressHighlightTuning
 
 /**
- * Hardware analytic rounded-rectangle clip defined in overlay pixel coordinates so the
- * identity-transform content host and Layer 2.5 tall card clip cleanly via HWUI's zero-allocation
- * `Outline.Rounded` fast path without per-frame `Path` allocations or full-screen stencil masks.
+ * Hardware analytic rounded-rectangle clip defined in overlay pixel coordinates so the unified
+ * morph container and flying artwork clip cleanly via HWUI's zero-allocation `Outline.Rounded`
+ * fast path without per-frame `Path` allocations or full-screen stencil masks.
  */
 @Immutable
 internal data class DynamicMorphContainerShape(
@@ -90,149 +89,183 @@ internal data class DynamicMorphContainerShape(
 }
 
 /**
- * Layer 2.5 double-layer nested dynamic tall-card overlay for [UnifiedMiniPlayerHost].
- *
- * Mounted ONLY while `isDynamicTallCardMode && (!sheetState.expandedHandoffLatched || sheetState.isDragging)`
- * so settled expanded playback incurs zero idle Compose or GPU cost. All per-frame progress reads
- * occur exclusively inside `graphicsLayer` / `drawWithCache` lambdas (zero 120Hz recomposition).
+ * Layer 3 Sub-layer A (Dynamic Only): full-bleed adaptive melt backdrop rendered inside the
+ * unified `containerRect` clip behind [MiniPlayerDynamicFlyingArtworkLayer]. Melts smoothly into
+ * the pre-mounted Liquid Glass vessel across `p in [0.74, 0.14]` matching static Now Playing.
  */
 @Composable
-internal fun MiniPlayerDynamicTallCardLayer(
+internal fun MiniPlayerDynamicMeltBackdropLayer(
     snapshot: MiniPlayerDynamicArtworkSnapshot,
+    stageFraction: Float,
     dynamicFrameProvider: () -> MiniPlayerDynamicMorphFrame,
-    isActiveOwnerProvider: () -> Boolean,
+    fallbackBackdropColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                val dyn = dynamicFrameProvider()
+                val combined = (dyn.meltBackdropAlpha * dyn.dynamicLayerHandoffAlpha).coerceIn(0f, 1f)
+                alpha = if (combined <= 0.002f) 0f else combined
+            },
+    ) {
+        val meltSpec = snapshot.meltSpec
+        if (meltSpec != null) {
+            NowPlayingBaseMeltCanvas(
+                meltSpec = meltSpec,
+                stageFraction = stageFraction,
+                alphaProvider = { 1f },
+                modifier = Modifier.fillMaxSize(),
+            )
+            AnimatedArtworkMeltGradientCanvas(
+                centerStops = meltSpec.centerStops,
+                leftStops = meltSpec.leftSideStops,
+                rightStops = meltSpec.rightSideStops,
+                hasHorizontalHueSplit = meltSpec.hasHorizontalHueSplit,
+                topScrimStops = meltSpec.topScrimStops,
+                alphaProvider = { 1f },
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(fallbackBackdropColor),
+            )
+        }
+    }
+}
+
+/**
+ * Layer 3 Sub-layer B (Dynamic Only): flying dynamic artwork card gliding inside the unified
+ * `containerRect` from top-aligned full-width stage (`p = 1f`) to the `1:1` MiniPlayer thumbnail
+ * slot (`p = 0f`) using zero-allocation dual-layer feather-to-solid blending and end-of-flight
+ * static thumbnail crossfade.
+ */
+@Composable
+internal fun MiniPlayerDynamicFlyingArtworkLayer(
+    snapshot: MiniPlayerDynamicArtworkSnapshot,
+    stageFraction: Float,
+    frameProvider: () -> MiniPlayerMorphFrame,
+    dynamicFrameProvider: () -> MiniPlayerDynamicMorphFrame,
+    progressProvider: () -> Float,
     flyingPainter: Painter?,
     coverTitle: String?,
-    fallbackBackdropColor: Color,
     borderColorProvider: () -> Color,
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val viewportAspect = if (maxHeight.value > 1f) maxWidth.value / maxHeight.value else 0.45f
-        val stageFraction = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(
-            videoAspectRatio = snapshot.videoAspectRatio,
-            viewportAspectRatio = viewportAspect,
-            isNowPlaying = true,
-        )
-        val videoStageHeight = maxHeight * stageFraction
+        val stageWidthDp = maxWidth
+        val stageHeightDp = maxHeight * stageFraction
         val launchSquareSizeDp = minOf(maxWidth, maxHeight)
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    if (!isActiveOwnerProvider()) {
-                        alpha = 0f
-                        clip = false
-                        return@graphicsLayer
-                    }
-                    val frame = dynamicFrameProvider()
-                    if (frame.tallCardLayerAlpha <= 0.002f) {
+                    val dyn = dynamicFrameProvider()
+                    val handoffAlpha = dyn.dynamicLayerHandoffAlpha
+                    if (handoffAlpha <= 0.002f) {
                         alpha = 0f
                         clip = false
                     } else {
-                        alpha = frame.tallCardLayerAlpha
-                        if (frame.clipCard) {
-                            shape = DynamicMorphContainerShape(
-                                rect = frame.innerCardRect,
-                                cornerRadiusPx = frame.cardCornerPx,
-                            )
-                            clip = true
-                        } else {
-                            clip = false
-                        }
+                        val frame = frameProvider()
+                        val rect = frame.artworkRect
+                        val minDim = minOf(rect.width, rect.height).coerceAtLeast(1f)
+                        val maxSquirclePx = maxOf(
+                            MiniPlayerMorphEngine.MINI_ARTWORK_CORNER_DP.dp.toPx(),
+                            minDim * MiniPlayerDynamicMorphMath.MAX_DYNAMIC_ARTWORK_CORNER_RATIO,
+                        )
+                        val cornerPx = frame.artworkCornerDp.dp.toPx()
+                            .coerceIn(0f, minOf(maxSquirclePx, minDim * 0.5f))
+                        alpha = handoffAlpha
+                        shape = DynamicMorphContainerShape(rect = rect, cornerRadiusPx = cornerPx)
+                        clip = true
                     }
                 },
             contentAlignment = Alignment.TopStart,
         ) {
-            // Full-bleed dynamic tall-card composition uniformly scaled from top-center so the
-            // artwork stage expands organically from the 30dp thumbnail with zero curtain clipping.
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .size(width = stageWidthDp, height = stageHeightDp)
                     .graphicsLayer {
-                        val frame = dynamicFrameProvider()
+                        val dyn = dynamicFrameProvider()
+                        if (dyn.dynamicLayerHandoffAlpha <= 0.002f) {
+                            alpha = 0f
+                            return@graphicsLayer
+                        }
+                        val frame = frameProvider()
+                        val t = MiniPlayerDynamicMorphMath.computeDynamicStageTransform(
+                            artworkRect = frame.artworkRect,
+                            stageWidthPx = size.width,
+                            stageHeightPx = size.height,
+                            progress = progressProvider(),
+                        )
                         transformOrigin = TransformOrigin(0.5f, 0f)
-                        translationX = frame.contentTranslationX
-                        translationY = frame.contentTranslationY
-                        scaleX = frame.contentScale
-                        scaleY = frame.contentScale
+                        translationX = t.translationX
+                        translationY = t.translationY
+                        scaleX = t.scale
+                        scaleY = t.scale
+                        alpha = 1f
                     },
             ) {
-                val meltSpec = snapshot.meltSpec
-                if (meltSpec != null) {
-                    NowPlayingBaseMeltCanvas(
-                        meltSpec = meltSpec,
-                        stageFraction = stageFraction,
-                        alphaProvider = { 1f },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Spacer(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(fallbackBackdropColor),
-                    )
-                }
-
-                val stageModifier = Modifier
-                    .fillMaxWidth()
-                    .height(videoStageHeight)
-                    .align(Alignment.TopCenter)
                 val posterBitmap = snapshot.posterBitmap
                 if (posterBitmap != null) {
+                    // Fixed feathered layer (0 Shader rebuilds / 0 Offscreen FBO), skipped once solid.
                     AnimatedArtworkFeatheredFrozenFrame(
                         bitmap = posterBitmap,
                         featherBottomFraction = AnimatedArtworkEdgeSampler.NOW_PLAYING_FEATHER_BOTTOM_FRACTION,
-                        alphaProvider = { 1f },
+                        alphaProvider = {
+                            if (dynamicFrameProvider().solidCoverAlpha >= 0.999f) 0f else 1f
+                        },
                         edgeMargins = snapshot.edgeMargins,
                         contentDescription = coverTitle,
                         videoAspectRatio = snapshot.videoAspectRatio,
-                        modifier = stageModifier,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    // Unfeathered solid layer (0f feather), skipped when <= 0.001f; SrcOver fills
+                    // the bottom feather band smoothly into a crisp rounded card without color shift.
+                    AnimatedArtworkFeatheredFrozenFrame(
+                        bitmap = posterBitmap,
+                        featherBottomFraction = 0f,
+                        alphaProvider = { dynamicFrameProvider().solidCoverAlpha },
+                        edgeMargins = snapshot.edgeMargins,
+                        contentDescription = null,
+                        videoAspectRatio = snapshot.videoAspectRatio,
+                        modifier = Modifier.fillMaxSize(),
                     )
                 } else if (flyingPainter != null) {
                     Image(
                         painter = flyingPainter,
                         contentDescription = coverTitle,
                         contentScale = ContentScale.Crop,
-                        modifier = stageModifier,
-                    )
-                }
-
-                if (meltSpec != null) {
-                    AnimatedArtworkMeltGradientCanvas(
-                        centerStops = meltSpec.centerStops,
-                        leftStops = meltSpec.leftSideStops,
-                        rightStops = meltSpec.rightSideStops,
-                        hasHorizontalHueSplit = meltSpec.hasHorizontalHueSplit,
-                        topScrimStops = meltSpec.topScrimStops,
-                        alphaProvider = { dynamicFrameProvider().meltTailAlpha },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
             }
 
-            // Brief 1:1 launch/landing thumbnail crossfade aligned to innerCardRect top-center
-            // for a 0px resting MiniPlayerBar seam without exposing underlying capsule text.
             if (flyingPainter != null) {
                 Box(
                     modifier = Modifier
                         .size(launchSquareSizeDp)
                         .graphicsLayer {
-                            val frame = dynamicFrameProvider()
-                            val thumbAlpha = frame.launchThumbCrossfadeAlpha
-                            if (thumbAlpha <= 0.002f) {
+                            val dyn = dynamicFrameProvider()
+                            val thumbAlpha = dyn.launchThumbCrossfadeAlpha
+                            if (dyn.dynamicLayerHandoffAlpha <= 0.002f || thumbAlpha <= 0.002f) {
                                 alpha = 0f
                             } else {
-                                val rect = frame.innerCardRect
-                                val safeW = size.width.coerceAtLeast(1f)
-                                val safeH = size.height.coerceAtLeast(1f)
-                                val s = maxOf(rect.width / safeW, rect.height / safeH).coerceIn(0.01f, 4f)
-                                transformOrigin = TransformOrigin(0.5f, 0f)
-                                translationX = rect.center.x - safeW * 0.5f
-                                translationY = rect.top
-                                scaleX = s
-                                scaleY = s
+                                val frame = frameProvider()
+                                val transform = MiniPlayerMorphEngine.computeMorphArtworkTransform(
+                                    artworkRect = frame.artworkRect,
+                                    baseWidthPx = size.width,
+                                    baseHeightPx = size.height,
+                                )
+                                transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                translationX = transform.translationX
+                                translationY = transform.translationY
+                                scaleX = transform.scale
+                                scaleY = transform.scale
                                 alpha = thumbAlpha
                             }
                         },
@@ -246,20 +279,28 @@ internal fun MiniPlayerDynamicTallCardLayer(
                 }
             }
 
-            // Resting 1dp thumbnail hairline matching MiniPlayerBar at p = 0f and dissolving cleanly.
             Spacer(
                 modifier = Modifier
                     .fillMaxSize()
                     .drawWithCache {
                         val borderStroke = Stroke(width = 1.dp.toPx())
                         onDrawBehind {
-                            val frame = dynamicFrameProvider()
-                            val thumbAlpha = frame.launchThumbCrossfadeAlpha
-                            if (thumbAlpha <= 0.002f) return@onDrawBehind
-                            val rect = frame.innerCardRect
+                            val dyn = dynamicFrameProvider()
+                            val thumbAlpha = dyn.launchThumbCrossfadeAlpha
+                            if (dyn.dynamicLayerHandoffAlpha <= 0.002f || thumbAlpha <= 0.002f) {
+                                return@onDrawBehind
+                            }
+                            val frame = frameProvider()
+                            val rect = frame.artworkRect
                             val w = rect.width.coerceAtLeast(1f)
                             val h = rect.height.coerceAtLeast(1f)
-                            val crPx = frame.cardCornerPx.coerceIn(0f, minOf(w, h) * 0.5f)
+                            val minDim = minOf(w, h)
+                            val maxSquirclePx = maxOf(
+                                MiniPlayerMorphEngine.MINI_ARTWORK_CORNER_DP.dp.toPx(),
+                                minDim * MiniPlayerDynamicMorphMath.MAX_DYNAMIC_ARTWORK_CORNER_RATIO,
+                            )
+                            val crPx = frame.artworkCornerDp.dp.toPx()
+                                .coerceIn(0f, minOf(maxSquirclePx, minDim * 0.5f))
                             val baseColor = borderColorProvider()
                             drawRoundRect(
                                 color = baseColor.copy(alpha = (baseColor.alpha * thumbAlpha).coerceIn(0f, 1f)),
@@ -276,8 +317,9 @@ internal fun MiniPlayerDynamicTallCardLayer(
 }
 
 /**
- * Shared resting MiniPlayer title/artist/controls row rendered at crisp 1:1 scale either inside
- * Layer 2 (dynamic tall-card mode, strictly behind Layer 2.5) or Layer 3 (static / compact mode).
+ * Shared resting MiniPlayer title/artist/controls row rendered at crisp 1:1 scale inside Layer 3
+ * for both static and dynamic artwork modes, shifting smoothly via `coverClearanceShift` (LTR/RTL)
+ * so revealing title text never collides with the flying artwork.
  */
 @Composable
 internal fun MorphMiniChromeLayer(
@@ -287,13 +329,9 @@ internal fun MorphMiniChromeLayer(
     miniHeightDp: Dp,
     miniChromeStartDp: Dp,
     artworkGapDp: Dp,
-    inOuterVessel: Boolean,
     isOccludedByModal: Boolean,
     frameProvider: () -> MiniPlayerMorphFrame,
     backdropDarknessProvider: () -> Float?,
-    dynamicMorphFrameProvider: (() -> MiniPlayerDynamicMorphFrame?)? = null,
-    progressProvider: (() -> Float)? = null,
-    directionProvider: (() -> MiniPlayerMorphDirection)? = null,
 ) {
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Row(
@@ -302,51 +340,19 @@ internal fun MorphMiniChromeLayer(
             .height(miniHeightDp)
             .graphicsLayer {
                 val frame = frameProvider()
-                val dynamicFrame = if (inOuterVessel) dynamicMorphFrameProvider?.invoke() else null
-                val vesselRect = dynamicFrame?.outerVesselRect ?: frame.containerRect
+                val vesselRect = frame.containerRect
                 val maxRowTop = (vesselRect.bottom - size.height).coerceAtLeast(vesselRect.top)
-                if (inOuterVessel) {
-                    val baseRowLeft = MiniPlayerDynamicChromeMath.computeMiniChromeRowLeft(
-                        containerRect = vesselRect,
-                        rowWidthPx = size.width,
-                        isRtl = isRtl,
-                    )
-                    alpha = if (dynamicFrame != null) {
-                        val gapPx = artworkGapDp.toPx()
-                        val textStartX = MiniPlayerDynamicChromeMath.computeMiniChromeTextStartX(
-                            containerRect = vesselRect,
-                            rowWidthPx = size.width,
-                            miniChromeStartPx = miniChromeStartDp.toPx(),
-                            isRtl = isRtl,
-                        )
-                        MiniPlayerDynamicChromeMath.computeDynamicMiniChromeAlpha(
-                            progress = progressProvider?.invoke() ?: 0f,
-                            direction = directionProvider?.invoke() ?: MiniPlayerMorphDirection.COLLAPSING,
-                            baseMiniChromeAlpha = frame.miniChromeAlpha,
-                            innerCardRightPx = dynamicFrame.innerCardRect.right,
-                            textStartX = textStartX,
-                            clearanceMarginPx = MiniPlayerDynamicChromeMath.defaultClearanceMarginPx(gapPx),
-                            fadeSpanPx = MiniPlayerDynamicChromeMath.defaultClearanceFadeSpanPx(gapPx),
-                            innerCardLeftPx = dynamicFrame.innerCardRect.left,
-                            isRtl = isRtl,
-                        )
-                    } else {
-                        frame.miniChromeAlpha
-                    }
-                    translationX = baseRowLeft
-                    translationY = (vesselRect.center.y - size.height * 0.5f)
-                        .coerceIn(vesselRect.top, maxRowTop)
-                } else {
-                    val extraW = (vesselRect.width - size.width).coerceAtLeast(0f)
-                    val baseRowLeft = vesselRect.left + extraW * 0.5f
-                    alpha = frame.miniChromeAlpha
-                    val coverClearanceShift = (
-                        frame.artworkRect.right + artworkGapDp.toPx() - (baseRowLeft + miniChromeStartDp.toPx())
-                        ).coerceAtLeast(0f)
-                    translationX = baseRowLeft + coverClearanceShift
-                    translationY = (frame.artworkRect.center.y - size.height * 0.5f)
-                        .coerceIn(vesselRect.top, maxRowTop)
-                }
+                alpha = frame.miniChromeAlpha
+                translationX = MiniPlayerDynamicMorphMath.computeMorphMiniChromeTranslationX(
+                    containerRect = vesselRect,
+                    artworkRect = frame.artworkRect,
+                    rowWidthPx = size.width,
+                    miniChromeStartPx = miniChromeStartDp.toPx(),
+                    artworkGapPx = artworkGapDp.toPx(),
+                    isRtl = isRtl,
+                )
+                translationY = (frame.artworkRect.center.y - size.height * 0.5f)
+                    .coerceIn(vesselRect.top, maxRowTop)
             }
             .padding(start = miniChromeStartDp, end = MiniPlayerChromeSpec.HORIZONTAL_END_PADDING_DP.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -365,9 +371,9 @@ internal fun MorphMiniChromeLayer(
 }
 
 /**
- * Unclipped front dual-contrast glass contour (0.75dp dark contour + Fresnel specular ring +
- * 0.5dp contact hairline) matching [MiniPlayerBar]'s `onDrawFront` 1:1 while modulated by
- * [outerVesselAlphaProvider] in dynamic tall-card mode.
+ * Unclipped Layer 4 front dual-contrast glass contour (0.75dp dark contour + Fresnel specular ring
+ * + 0.5dp contact hairline) matching [MiniPlayerBar]'s `onDrawFront` 1:1 across static and dynamic
+ * artwork modes.
  */
 @Composable
 internal fun MorphVesselFrontContourLayer(
@@ -377,18 +383,15 @@ internal fun MorphVesselFrontContourLayer(
     highlightTuning: LiquidPressHighlightTuning,
     frameProvider: () -> MiniPlayerMorphFrame,
     opticalStateProvider: (MiniPlayerMorphFrame) -> MiniPlayerVesselOpticalState,
-    outerVesselAlphaProvider: () -> Float,
     backdropDarknessProvider: () -> Float?,
     restingGlassTokensProvider: () -> MiniPlayerRestingGlassTokens,
-    vesselRectProvider: ((MiniPlayerMorphFrame) -> Rect)? = null,
-    vesselCornerProvider: ((MiniPlayerMorphFrame) -> Float)? = null,
 ) {
     Spacer(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
                 val f = frameProvider()
-                val rect = vesselRectProvider?.invoke(f) ?: f.containerRect
+                val rect = f.containerRect
                 val jelly = f.containerJelly
                 val applyJellyTranslationY = sheetState.geometryDirection != MiniPlayerMorphDirection.COLLAPSING
                 transformOrigin = TransformOrigin(
@@ -403,13 +406,12 @@ internal fun MorphVesselFrontContourLayer(
             .drawBehind {
                 val f = frameProvider()
                 val optical = opticalStateProvider(f)
-                val contourWeight = (optical.highlightWeight * f.morphSurfaceAlpha * outerVesselAlphaProvider())
-                    .coerceIn(0f, 1f)
+                val contourWeight = (optical.highlightWeight * f.morphSurfaceAlpha).coerceIn(0f, 1f)
                 if (optical.vesselLayerAlpha <= 0.001f || contourWeight <= 0.002f) return@drawBehind
-                val rect = vesselRectProvider?.invoke(f) ?: f.containerRect
+                val rect = f.containerRect
                 if (rect.width <= 2f || rect.height <= 2f) return@drawBehind
                 val maxR = (minOf(rect.width, rect.height) * 0.5f).coerceAtLeast(0f)
-                val cr = (vesselCornerProvider?.invoke(f) ?: f.containerCornerRadiusPx).coerceIn(0f, maxR)
+                val cr = f.containerCornerRadiusPx.coerceIn(0f, maxR)
                 val darkness = backdropDarknessProvider()
                 val contactStroke = resolveLiquidGlassOuterContactStrokeColor(
                     isDarkSurface = isDarkSurface,
