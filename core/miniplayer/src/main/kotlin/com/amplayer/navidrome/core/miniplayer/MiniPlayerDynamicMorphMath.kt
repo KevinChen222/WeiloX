@@ -88,6 +88,8 @@ object MiniPlayerDynamicMorphMath {
     const val OUTER_VESSEL_COLLAPSE_LOW: Float = MiniPlayerDynamicVesselMath.DYNAMIC_COLLAPSE_VESSEL_END_PROGRESS
     const val VESSEL_COLLAPSE_PREMOUNT_PROGRESS: Float = MiniPlayerDynamicVesselMath.DYNAMIC_COLLAPSE_VESSEL_PREMOUNT_PROGRESS
     const val VESSEL_DRAG_LENS_MAX_PROGRESS: Float = 0.25f
+    const val VESSEL_COLLAPSE_LENS_MAX_PROGRESS: Float = 0.24f
+    const val VESSEL_LENS_MIN_ALPHA: Float = 0.02f
 
     const val LAUNCH_THUMB_EXPAND_END: Float = 0.20f
     const val LAUNCH_THUMB_COLLAPSE_HIGH: Float = 0.22f
@@ -339,25 +341,25 @@ object MiniPlayerDynamicMorphMath {
         return computeOuterVesselAlpha(progress, direction) > 0.002f
     }
 
-    /**
-     * Computes live edge-refraction lens weight (`0f` disables the 3-shader lens pyramid so the
-     * vessel uses single-pass pre-baked `0.5x` blur). Enabled only for finger-driven drags near
-     * the docked pill (`isDragging && p < 0.25f`) outside dynamic tall-card mode.
-     */
-    fun resolveMorphVesselDragLensWeight(
+    /** Live edge-refraction lens weight (`0f` uses pre-baked `0.5x` blur); active on drags (`p < 0.25f`) & collapse landings (`p < 0.24f`). */
+    fun resolveMorphVesselLensWeight(
         progress: Float,
         opticalLensWeight: Float,
         vesselAlpha: Float,
+        direction: MiniPlayerMorphDirection,
         isDynamicTallCardMode: Boolean,
         isDragging: Boolean,
+        reduceMotion: Boolean = false,
     ): Float {
-        if (isDynamicTallCardMode || !isDragging) return 0f
+        if ((reduceMotion && !isDragging) || (!isDragging && direction != MiniPlayerMorphDirection.COLLAPSING)) return 0f
         if (!progress.isFinite() || !opticalLensWeight.isFinite() || !vesselAlpha.isFinite()) return 0f
-        if (progress >= VESSEL_DRAG_LENS_MAX_PROGRESS || vesselAlpha <= 0.001f || opticalLensWeight <= 0.002f) {
-            return 0f
-        }
-        val dragWindow = 1f - AmJellyPhysics.smootherstep((progress / VESSEL_DRAG_LENS_MAX_PROGRESS).coerceIn(0f, 1f))
-        return (opticalLensWeight.coerceIn(0f, 1f) * dragWindow).coerceIn(0f, 1f)
+        if (vesselAlpha <= VESSEL_LENS_MIN_ALPHA || opticalLensWeight <= 0.002f) return 0f
+        val clampedP = progress.coerceIn(0f, 1f)
+        val baseMax = if (isDragging) VESSEL_DRAG_LENS_MAX_PROGRESS else VESSEL_COLLAPSE_LENS_MAX_PROGRESS
+        val maxProgress = if (isDynamicTallCardMode && direction == MiniPlayerMorphDirection.COLLAPSING) minOf(baseMax, OUTER_VESSEL_COLLAPSE_HIGH) else baseMax
+        if (clampedP >= maxProgress) return 0f
+        val window = 1f - AmJellyPhysics.smootherstep((clampedP / maxProgress).coerceIn(0f, 1f))
+        return (opticalLensWeight.coerceIn(0f, 1f) * window).coerceIn(0f, 1f)
     }
 
     private fun clampInnerCardToEnvelope(

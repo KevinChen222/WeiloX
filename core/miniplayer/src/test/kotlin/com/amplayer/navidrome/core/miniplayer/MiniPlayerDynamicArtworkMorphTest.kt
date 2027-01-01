@@ -827,7 +827,7 @@ class MiniPlayerDynamicArtworkMorphTest {
     }
 
     @Test
-    fun `vessel backdrop pre-mounts silently at collapse p up to 0_34 honors reduceMotion and gates live lens to static drags under 0_25`() {
+    fun `vessel backdrop pre-mounts silently at collapse p up to 0_34 honors reduceMotion and fades in edge lens on collapse and drag`() {
         // Silent pre-mount window during dynamic tall-card collapse: p in (0.26, 0.34]
         assertFalse(
             MiniPlayerDynamicMorphMath.shouldMountVesselBackdrop(
@@ -891,60 +891,205 @@ class MiniPlayerDynamicArtworkMorphTest {
             )
         }
 
-        // Live refraction lens disabled in dynamic tall-card mode and all non-dragging flights
-        assertEquals(
-            0f,
-            MiniPlayerDynamicMorphMath.resolveMorphVesselDragLensWeight(
-                progress = 0.0f,
-                opticalLensWeight = 1f,
+        // Static & dynamic spring collapse: 0f at p=0.24, smooth ramp through mid-landing, 1.0f at p=0 and cushion dip p=-0.04
+        for (dynamicMode in listOf(false, true)) {
+            assertEquals(
+                0f,
+                MiniPlayerDynamicMorphMath.resolveMorphVesselLensWeight(
+                    progress = MiniPlayerDynamicMorphMath.VESSEL_COLLAPSE_LENS_MAX_PROGRESS,
+                    opticalLensWeight = 1f,
+                    vesselAlpha = 1f,
+                    direction = MiniPlayerMorphDirection.COLLAPSING,
+                    isDynamicTallCardMode = dynamicMode,
+                    isDragging = false,
+                ),
+                1e-6f,
+            )
+            val midCollapse = MiniPlayerDynamicMorphMath.resolveMorphVesselLensWeight(
+                progress = 0.12f,
+                opticalLensWeight = 0.9f,
                 vesselAlpha = 1f,
-                isDynamicTallCardMode = true,
-                isDragging = true,
-            ),
-            1e-6f,
-        )
-        assertEquals(
-            0f,
-            MiniPlayerDynamicMorphMath.resolveMorphVesselDragLensWeight(
-                progress = 0.0f,
-                opticalLensWeight = 1f,
-                vesselAlpha = 1f,
-                isDynamicTallCardMode = false,
+                direction = MiniPlayerMorphDirection.COLLAPSING,
+                isDynamicTallCardMode = dynamicMode,
                 isDragging = false,
-            ),
-            1e-6f,
-        )
-        assertEquals(
-            0f,
-            MiniPlayerDynamicMorphMath.resolveMorphVesselDragLensWeight(
-                progress = 0.25f,
-                opticalLensWeight = 0.5f,
-                vesselAlpha = 1f,
-                isDynamicTallCardMode = false,
-                isDragging = true,
-            ),
-            1e-6f,
-        )
-        // Static finger drag near docked state retains exact 1.0f lens weight at p=0 and tapers smoothly to 0 by p=0.25
-        assertEquals(
-            1f,
-            MiniPlayerDynamicMorphMath.resolveMorphVesselDragLensWeight(
-                progress = 0.0f,
-                opticalLensWeight = 1f,
-                vesselAlpha = 1f,
-                isDynamicTallCardMode = false,
-                isDragging = true,
-            ),
-            1e-6f,
-        )
-        val midDragLens = MiniPlayerDynamicMorphMath.resolveMorphVesselDragLensWeight(
-            progress = 0.125f,
-            opticalLensWeight = 0.9f,
-            vesselAlpha = 1f,
-            isDynamicTallCardMode = false,
-            isDragging = true,
-        )
-        assertTrue("Static drag at p=0.125 must retain positive lens weight (actual=$midDragLens)", midDragLens in 0.4f..0.5f)
+            )
+            assertEquals("Mid-landing collapse lens weight (dynamic=$dynamicMode)", 0.45f, midCollapse, 1e-4f)
+            assertEquals(
+                1f,
+                MiniPlayerDynamicMorphMath.resolveMorphVesselLensWeight(
+                    progress = 0.0f,
+                    opticalLensWeight = 1f,
+                    vesselAlpha = 1f,
+                    direction = MiniPlayerMorphDirection.COLLAPSING,
+                    isDynamicTallCardMode = dynamicMode,
+                    isDragging = false,
+                ),
+                1e-6f,
+            )
+            assertEquals(
+                1f,
+                MiniPlayerDynamicMorphMath.resolveMorphVesselLensWeight(
+                    progress = -0.04f,
+                    opticalLensWeight = 1f,
+                    vesselAlpha = 1f,
+                    direction = MiniPlayerMorphDirection.COLLAPSING,
+                    isDynamicTallCardMode = dynamicMode,
+                    isDragging = false,
+                ),
+                1e-6f,
+            )
+
+            // Monotonic C1 collapse fade-in coupled with optical lens weight & outerVesselAlpha
+            var prevWeight = 0f
+            for (step in 24 downTo 0) {
+                val p = step / 100f
+                val opt = MiniPlayerMorphEngine.computeVesselOpticalState(p, clipContainer = true, activeOwner = true)
+                val alpha = opt.vesselLayerAlpha * if (dynamicMode) {
+                    MiniPlayerDynamicMorphMath.computeOuterVesselAlpha(p, MiniPlayerMorphDirection.COLLAPSING)
+                } else {
+                    1f
+                }
+                val w = MiniPlayerDynamicMorphMath.resolveMorphVesselLensWeight(
+                    progress = p,
+                    opticalLensWeight = opt.lensWeight,
+                    vesselAlpha = alpha,
+                    direction = MiniPlayerMorphDirection.COLLAPSING,
+                    isDynamicTallCardMode = dynamicMode,
+                    isDragging = false,
+                )
+                assertTrue("Collapse lens weight must ramp monotonically at p=$p (dynamic=$dynamicMode, prev=$prevWeight, cur=$w)", w >= prevWeight - 1e-6f)
+                prevWeight = w
+            }
+            assertEquals("Collapse lens weight must settle at 1.0f at p=0 (dynamic=$dynamicMode)", 1f, prevWeight, 1e-6f)
+
+            // Programmatic expand stays 0f across entire flight (keeps cold-mount expand free of mid-blur bakes)
+            for (expandP in listOf(-0.04f, 0f, 0.05f, 0.12f, 0.24f)) {
+                assertEquals(
+                    "Programmatic expand must stay 0f at p=$expandP (dynamic=$dynamicMode)",
+                    0f,
+                    MiniPlayerDynamicMorphMath.resolveMorphVesselLensWeight(
+                        progress = expandP,
+                        opticalLensWeight = 1f,
+                        vesselAlpha = 1f,
+                        direction = MiniPlayerMorphDirection.EXPANDING,
+                        isDynamicTallCardMode = dynamicMode,
+                        isDragging = false,
+                    ),
+                    1e-6f,
+                )
+            }
+
+            // Interactive drag (static & dynamic, both directions) locks at 1f at p<=0 and tapers smoothly to 0f at p=0.25
+            for (dir in MiniPlayerMorphDirection.entries) {
+                assertEquals(
+                    0f,
+                    MiniPlayerDynamicMorphMath.resolveMorphVesselLensWeight(
+                        progress = MiniPlayerDynamicMorphMath.VESSEL_DRAG_LENS_MAX_PROGRESS,
+                        opticalLensWeight = 0.5f,
+                        vesselAlpha = 1f,
+                        direction = dir,
+                        isDynamicTallCardMode = dynamicMode,
+                        isDragging = true,
+                    ),
+                    1e-6f,
+                )
+                assertEquals(
+                    1f,
+                    MiniPlayerDynamicMorphMath.resolveMorphVesselLensWeight(
+                        progress = 0.0f,
+                        opticalLensWeight = 1f,
+                        vesselAlpha = 1f,
+                        direction = dir,
+                        isDynamicTallCardMode = dynamicMode,
+                        isDragging = true,
+                    ),
+                    1e-6f,
+                )
+                assertEquals(
+                    1f,
+                    MiniPlayerDynamicMorphMath.resolveMorphVesselLensWeight(
+                        progress = -0.04f,
+                        opticalLensWeight = 1f,
+                        vesselAlpha = 1f,
+                        direction = dir,
+                        isDynamicTallCardMode = dynamicMode,
+                        isDragging = true,
+                    ),
+                    1e-6f,
+                )
+                val midDragLens = MiniPlayerDynamicMorphMath.resolveMorphVesselLensWeight(
+                    progress = 0.125f,
+                    opticalLensWeight = 0.9f,
+                    vesselAlpha = 1f,
+                    direction = dir,
+                    isDynamicTallCardMode = dynamicMode,
+                    isDragging = true,
+                )
+                assertEquals("Interactive drag mid lens weight (dynamic=$dynamicMode, dir=$dir)", 0.45f, midDragLens, 1e-4f)
+            }
+
+            // reduceMotion = true suppresses non-dragging collapse lens while allowing active drag
+            assertEquals(
+                0f,
+                MiniPlayerDynamicMorphMath.resolveMorphVesselLensWeight(
+                    progress = 0.0f,
+                    opticalLensWeight = 1f,
+                    vesselAlpha = 1f,
+                    direction = MiniPlayerMorphDirection.COLLAPSING,
+                    isDynamicTallCardMode = dynamicMode,
+                    isDragging = false,
+                    reduceMotion = true,
+                ),
+                1e-6f,
+            )
+            assertEquals(
+                1f,
+                MiniPlayerDynamicMorphMath.resolveMorphVesselLensWeight(
+                    progress = 0.0f,
+                    opticalLensWeight = 1f,
+                    vesselAlpha = 1f,
+                    direction = MiniPlayerMorphDirection.COLLAPSING,
+                    isDynamicTallCardMode = dynamicMode,
+                    isDragging = true,
+                    reduceMotion = true,
+                ),
+                1e-6f,
+            )
+
+            // Low vesselAlpha <= 0.02f, low opticalLensWeight <= 0.002f, and non-finite inputs stay 0f
+            for (lowAlpha in listOf(0.02f, 0.01f, 0f, -0.1f)) {
+                assertEquals(
+                    "Low vesselAlpha=$lowAlpha must stay 0f (dynamic=$dynamicMode)",
+                    0f,
+                    MiniPlayerDynamicMorphMath.resolveMorphVesselLensWeight(
+                        progress = 0.0f,
+                        opticalLensWeight = 1f,
+                        vesselAlpha = lowAlpha,
+                        direction = MiniPlayerMorphDirection.COLLAPSING,
+                        isDynamicTallCardMode = dynamicMode,
+                        isDragging = false,
+                    ),
+                    1e-6f,
+                )
+            }
+            assertEquals(
+                0f,
+                MiniPlayerDynamicMorphMath.resolveMorphVesselLensWeight(
+                    progress = 0.0f,
+                    opticalLensWeight = 0.002f,
+                    vesselAlpha = 1f,
+                    direction = MiniPlayerMorphDirection.COLLAPSING,
+                    isDynamicTallCardMode = dynamicMode,
+                    isDragging = false,
+                ),
+                1e-6f,
+            )
+            for (bad in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {
+                assertEquals(0f, MiniPlayerDynamicMorphMath.resolveMorphVesselLensWeight(bad, 1f, 1f, MiniPlayerMorphDirection.COLLAPSING, dynamicMode, false), 1e-6f)
+                assertEquals(0f, MiniPlayerDynamicMorphMath.resolveMorphVesselLensWeight(0f, bad, 1f, MiniPlayerMorphDirection.COLLAPSING, dynamicMode, false), 1e-6f)
+                assertEquals(0f, MiniPlayerDynamicMorphMath.resolveMorphVesselLensWeight(0f, 1f, bad, MiniPlayerMorphDirection.COLLAPSING, dynamicMode, false), 1e-6f)
+            }
+        }
     }
 
     @Test

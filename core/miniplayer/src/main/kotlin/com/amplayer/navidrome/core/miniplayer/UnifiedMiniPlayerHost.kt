@@ -633,15 +633,14 @@ fun UnifiedMiniPlayerHost(
                             },
                             lensFrameProvider = {
                                 val p = sheetState.progress
-                                if (isDynamicTallCardMode || !sheetState.isDragging || !p.isFinite() || p >= MiniPlayerDynamicMorphMath.VESSEL_DRAG_LENS_MAX_PROGRESS) {
-                                    null
-                                } else {
+                                val drag = sheetState.isDragging
+                                val dir = sheetState.morphDirection
+                                val maxP = if (drag) MiniPlayerDynamicMorphMath.VESSEL_DRAG_LENS_MAX_PROGRESS else MiniPlayerDynamicMorphMath.VESSEL_COLLAPSE_LENS_MAX_PROGRESS
+                                if (!p.isFinite() || p >= maxP || (!drag && (reduceMotion || dir != MiniPlayerMorphDirection.COLLAPSING))) null else {
                                     val f = currentFrame()
                                     val opt = currentVesselOpticalState(f, p)
-                                    val w = MiniPlayerDynamicMorphMath.resolveMorphVesselDragLensWeight(
-                                        p, opt.lensWeight, opt.vesselLayerAlpha * currentOuterVesselAlpha(), false, true,
-                                    )
-                                    if (w > 0.002f) LiquidMorphVesselLensFrame(f.containerRect, f.containerCornerRadiusPx, w) else null
+                                    val w = MiniPlayerDynamicMorphMath.resolveMorphVesselLensWeight(p, opt.lensWeight, opt.vesselLayerAlpha * currentOuterVesselAlpha(), dir, isDynamicTallCardMode, drag, reduceMotion)
+                                    if (w > 0.002f) LiquidMorphVesselLensFrame(activeVesselRect(f), activeVesselCornerPx(f), w) else null
                                 }
                             },
                             fallback = {
