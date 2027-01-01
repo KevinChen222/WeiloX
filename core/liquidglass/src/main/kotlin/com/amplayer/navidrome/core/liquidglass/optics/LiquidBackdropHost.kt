@@ -94,12 +94,8 @@ internal const val LAYER0_INITIAL_WARMUP_GRACE_NS: Long = 2_500_000_000L
 
 /**
  * Pure gate deciding whether [SharedBlurredBackdropNode]'s `OnPreDrawListener` should re-bake the
- * shared offscreen blurred strip on the current frame.
- *
- * Returns `true` only when Layer 0 recorded a new draw epoch since the last bake OR is within an
- * active Layer-0 scroll / fling / touch / transition grace window, so Layer-1-only animations above
- * the dock (such as `MiniPlayerBar` marquee scrolling or buffering spinners) do not unnecessarily
- * re-run Layer-0 replay, Gaussian blur, and multi-capsule AGSL refraction while Layer 0 is static.
+ * shared offscreen blurred strip on the current frame. Returns `true` on slot rebake or new Layer-0
+ * draw epoch, `false` when Layer 0 is frozen, else checks the active Layer-0 grace window.
  */
 internal fun shouldRefreshSharedBackdropOnPreDraw(
     layer0DrawEpoch: Long,
@@ -107,10 +103,12 @@ internal fun shouldRefreshSharedBackdropOnPreDraw(
     nowNs: Long,
     layer0ActiveUntilNs: Long,
     pendingSlotRebake: Boolean = false,
-): Boolean =
-    pendingSlotRebake ||
-        layer0DrawEpoch != lastBakedDrawEpoch ||
-        (layer0ActiveUntilNs > 0L && nowNs <= layer0ActiveUntilNs)
+    isLayer0Frozen: Boolean = false,
+): Boolean {
+    if (pendingSlotRebake || layer0DrawEpoch != lastBakedDrawEpoch) return true
+    if (isLayer0Frozen) return false
+    return layer0ActiveUntilNs > 0L && nowNs <= layer0ActiveUntilNs
+}
 
 /**
  * Pure gate deciding whether consumers may sample [FreezableLayerBackdrop.graphicsLayer].

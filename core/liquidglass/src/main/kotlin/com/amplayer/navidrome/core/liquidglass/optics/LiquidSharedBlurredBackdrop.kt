@@ -374,6 +374,14 @@ internal fun shouldUnregisterCapsuleFromSharedStrip(
     hasStripRecorded: Boolean,
 ): Boolean = !registeredInSharedStrip && isSourceEnabled && hasStripRecorded
 
+internal fun shouldSkipFrozenSharedBackdropRedraw(
+    hasRecorded: Boolean,
+    pendingSlotRebake: Boolean,
+    isLayer0Frozen: Boolean,
+    layer0DrawEpoch: Long,
+    lastBakedDrawEpoch: Long,
+): Boolean = hasRecorded && !pendingSlotRebake && isLayer0Frozen && layer0DrawEpoch == lastBakedDrawEpoch
+
 /**
  * Records a single shared `0.5x` blurred + multi-capsule refracted backdrop strip covering this
  * container's bounds plus [extraMargin] on every side (accommodating press swell and
@@ -537,23 +545,17 @@ private class SharedBlurredBackdropNode(
             val halfBlurSrc = halfBlurSourceLayer
             val rawSource = sourceBackdrop.raw
             if (
-                baked != null &&
-                !baked.isReleased &&
-                blurSrc != null &&
-                !blurSrc.isReleased &&
-                halfBlurSrc != null &&
-                !halfBlurSrc.isReleased &&
-                canSampleFreezableBackdrop(
-                    isSourceEnabled = rawSource.isSourceEnabled,
-                    hasRecorded = rawSource.hasRecorded,
-                    isReleased = rawSource.graphicsLayer.isReleased,
-                ) &&
+                baked != null && !baked.isReleased &&
+                blurSrc != null && !blurSrc.isReleased &&
+                halfBlurSrc != null && !halfBlurSrc.isReleased &&
+                canSampleFreezableBackdrop(rawSource.isSourceEnabled, rawSource.hasRecorded, rawSource.graphicsLayer.isReleased) &&
                 shouldRefreshSharedBackdropOnPreDraw(
                     layer0DrawEpoch = rawSource.layer0DrawEpoch,
                     lastBakedDrawEpoch = lastBakedLayer0DrawEpoch,
                     nowNs = System.nanoTime(),
                     layer0ActiveUntilNs = rawSource.layer0ActiveUntilNs,
                     pendingSlotRebake = pendingSlotRebake,
+                    isLayer0Frozen = rawSource.isRecordingFrozen,
                 )
             ) {
                 if (pendingSlotRebake) {
@@ -728,11 +730,7 @@ private class SharedBlurredBackdropNode(
             targetCoords.isAttached &&
             sourceCoords != null &&
             sourceCoords.isAttached &&
-            canSampleFreezableBackdrop(
-                isSourceEnabled = rawSource.isSourceEnabled,
-                hasRecorded = rawSource.hasRecorded,
-                isReleased = rawSource.graphicsLayer.isReleased,
-            ) &&
+            canSampleFreezableBackdrop(rawSource.isSourceEnabled, rawSource.hasRecorded, rawSource.graphicsLayer.isReleased) &&
             !LiquidBackdropRecordingGuard.isRecording(sourceBackdrop.recordingToken) &&
             width.isFinite() && height.isFinite() && width >= 4f && height >= 4f &&
             (canSampleBackdrop?.invoke() != false)
@@ -751,7 +749,8 @@ private class SharedBlurredBackdropNode(
             val halfH = ceil(layerH * blurScale).toInt().coerceAtLeast(1)
             val halfLayerSize = IntSize(halfW, halfH)
 
-            val alreadyBakedThisFrame = didBakeOnCurrentPreDraw &&
+            val alreadyBakedThisFrame =
+                (didBakeOnCurrentPreDraw || shouldSkipFrozenSharedBackdropRedraw(sharedBackdrop.hasRecorded, pendingSlotRebake, rawSource.isRecordingFrozen, rawSource.layer0DrawEpoch, lastBakedLayer0DrawEpoch)) &&
                 !pendingFullRecord &&
                 lastLayerSize == layerSize &&
                 lastHalfLayerSize == halfLayerSize &&
@@ -835,6 +834,7 @@ private class SharedBlurredBackdropNode(
                 pendingFullRecord = false
                 pendingSlotRebake = false
             }
+            if ((didBakeOnCurrentPreDraw || !alreadyBakedThisFrame) && DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_GLASS_BACKDROP)) LiquidGlassDiagnosticsBridge.recordSharedBake(LiquidGlassDiagnosticsBridge.backdropIdFor(rawSource.recordingToken), lastBakedLayer0DrawEpoch, blurPx, samplingScale)
             didBakeOnCurrentPreDraw = false
             sharedBackdrop.sourceBackdrop = sourceBackdrop
             sharedBackdrop.blurredLayer = baked
@@ -844,7 +844,6 @@ private class SharedBlurredBackdropNode(
             sharedBackdrop.extraMarginPx = marginPx
             sharedBackdrop.scaledPadPx = scaledPad
             sharedBackdrop.hasRecorded = true
-            if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_GLASS_BACKDROP)) LiquidGlassDiagnosticsBridge.recordSharedBake(LiquidGlassDiagnosticsBridge.backdropIdFor(rawSource.recordingToken), lastBakedLayer0DrawEpoch, blurPx, samplingScale)
         } else {
             lastLayerSize = IntSize.Zero
             lastHalfLayerSize = IntSize.Zero

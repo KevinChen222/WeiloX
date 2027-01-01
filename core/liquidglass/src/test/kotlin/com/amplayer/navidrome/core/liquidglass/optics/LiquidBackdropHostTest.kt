@@ -97,4 +97,120 @@ class LiquidBackdropHostTest {
         lastRecorded = Long.MIN_VALUE
         assertTrue(isBackdropInvalidationEpochDirty(0, lastRecorded))
     }
+
+    @Test
+    fun `shouldRefreshSharedBackdropOnPreDraw suppresses warmup grace rebakes while Layer 0 is frozen`() {
+        val t0 = 50_000_000_000L
+        val warmupUntil = t0 + LAYER0_INITIAL_WARMUP_GRACE_NS
+        val midWarmupNow = t0 + 500_000_000L
+
+        // Frozen Layer 0 inside 2.5s warmup grace with same epoch and no pending slot rebake -> false
+        assertFalse(
+            shouldRefreshSharedBackdropOnPreDraw(
+                layer0DrawEpoch = 3L,
+                lastBakedDrawEpoch = 3L,
+                nowNs = midWarmupNow,
+                layer0ActiveUntilNs = warmupUntil,
+                pendingSlotRebake = false,
+                isLayer0Frozen = true,
+            ),
+        )
+
+        // Frozen Layer 0 with genuine draw epoch change (e.g. invalidateFrozenCapture) -> true
+        assertTrue(
+            shouldRefreshSharedBackdropOnPreDraw(
+                layer0DrawEpoch = 4L,
+                lastBakedDrawEpoch = 3L,
+                nowNs = midWarmupNow,
+                layer0ActiveUntilNs = warmupUntil,
+                pendingSlotRebake = false,
+                isLayer0Frozen = true,
+            ),
+        )
+
+        // Frozen Layer 0 with pending slot geometry/recipe rebake -> true
+        assertTrue(
+            shouldRefreshSharedBackdropOnPreDraw(
+                layer0DrawEpoch = 3L,
+                lastBakedDrawEpoch = 3L,
+                nowNs = midWarmupNow,
+                layer0ActiveUntilNs = warmupUntil,
+                pendingSlotRebake = true,
+                isLayer0Frozen = true,
+            ),
+        )
+
+        // Unfrozen Layer 0 inside 2.5s warmup grace -> true
+        assertTrue(
+            shouldRefreshSharedBackdropOnPreDraw(
+                layer0DrawEpoch = 3L,
+                lastBakedDrawEpoch = 3L,
+                nowNs = midWarmupNow,
+                layer0ActiveUntilNs = warmupUntil,
+                pendingSlotRebake = false,
+                isLayer0Frozen = false,
+            ),
+        )
+
+        // Unfrozen Layer 0 after warmup grace expires -> false
+        assertFalse(
+            shouldRefreshSharedBackdropOnPreDraw(
+                layer0DrawEpoch = 3L,
+                lastBakedDrawEpoch = 3L,
+                nowNs = warmupUntil + 1L,
+                layer0ActiveUntilNs = warmupUntil,
+                pendingSlotRebake = false,
+                isLayer0Frozen = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `shouldSkipFrozenSharedBackdropRedraw skips only when recorded, frozen, clean slot, and same epoch`() {
+        assertTrue(
+            shouldSkipFrozenSharedBackdropRedraw(
+                hasRecorded = true,
+                pendingSlotRebake = false,
+                isLayer0Frozen = true,
+                layer0DrawEpoch = 7L,
+                lastBakedDrawEpoch = 7L,
+            ),
+        )
+        assertFalse(
+            shouldSkipFrozenSharedBackdropRedraw(
+                hasRecorded = false,
+                pendingSlotRebake = false,
+                isLayer0Frozen = true,
+                layer0DrawEpoch = 7L,
+                lastBakedDrawEpoch = 7L,
+            ),
+        )
+        assertFalse(
+            shouldSkipFrozenSharedBackdropRedraw(
+                hasRecorded = true,
+                pendingSlotRebake = true,
+                isLayer0Frozen = true,
+                layer0DrawEpoch = 7L,
+                lastBakedDrawEpoch = 7L,
+            ),
+        )
+        assertFalse(
+            shouldSkipFrozenSharedBackdropRedraw(
+                hasRecorded = true,
+                pendingSlotRebake = false,
+                isLayer0Frozen = false,
+                layer0DrawEpoch = 7L,
+                lastBakedDrawEpoch = 7L,
+            ),
+        )
+        assertFalse(
+            shouldSkipFrozenSharedBackdropRedraw(
+                hasRecorded = true,
+                pendingSlotRebake = false,
+                isLayer0Frozen = true,
+                layer0DrawEpoch = 8L,
+                lastBakedDrawEpoch = 7L,
+            ),
+        )
+    }
 }
