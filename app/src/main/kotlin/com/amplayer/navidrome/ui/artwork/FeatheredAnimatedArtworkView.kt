@@ -43,100 +43,103 @@ import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkOwner
 import kotlin.math.abs
 
-/** Reduced `256px` capture cap (2.25x fewer pixels than `384px`) for confirmed close-morph readbacks. */
-internal const val CLOSE_MORPH_FROZEN_FRAME_MAX_DIM_PX: Int = 256
+/** Reduced `192px` capture cap (4.0x fewer pixels than `384px`) for confirmed close-morph readbacks. */
+internal const val CLOSE_MORPH_FROZEN_FRAME_MAX_DIM_PX: Int = 192
 
-/** Selects `384px` for interactive drag/rebound captures and `256px` for confirmed close captures. */
+/** Selects `384px` for interactive drag/rebound captures and `192px` for confirmed close captures. */
 internal fun resolveAlbumDetailTransitionCaptureMaxDimPx(forDragging: Boolean): Int =
     if (forDragging) MORPH_FROZEN_FRAME_MAX_DIM_PX else CLOSE_MORPH_FROZEN_FRAME_MAX_DIM_PX
 
-/** Selects `256px` when entering confirmed `CLOSING` without drag, keeping `384px` for drag/preemption. */
+/** Selects `192px` when entering confirmed `CLOSING` without drag, keeping `384px` for drag/preemption. */
 internal fun resolveAlbumDetailSyncFreezeCaptureMaxDimPx(enteringClosing: Boolean, isDragging: Boolean): Int =
     if (enteringClosing && !isDragging) CLOSE_MORPH_FROZEN_FRAME_MAX_DIM_PX else MORPH_FROZEN_FRAME_MAX_DIM_PX
+
+internal data class FeatheredStageRenderMode(
+    val directOpaque: Boolean, val textureOpaque: Boolean, val attachAgslEffect: Boolean,
+    val useSaveLayerDstIn: Boolean, val paintInverseFeatherOverlay: Boolean,
+)
+
+internal fun resolveFeatheredStageRenderMode(
+    directOpaqueBackingArgb: Int?, renderEffectEnabled: Boolean, featherBottomFraction: Float, supportsAgsl: Boolean,
+): FeatheredStageRenderMode {
+    val hasFeather = featherBottomFraction.isFinite() && featherBottomFraction > 0.005f
+    if (directOpaqueBackingArgb != null) return FeatheredStageRenderMode(true, true, false, false, hasFeather)
+    val agsl = supportsAgsl && renderEffectEnabled && hasFeather
+    return FeatheredStageRenderMode(false, false, agsl, hasFeather && !agsl, false)
+}
+
+internal fun shouldRebuildInverseFeatherShader(
+    cachedHeight: Int, cachedFraction: Float, cachedBackingArgb: Int?,
+    viewHeight: Int, featherBottomFraction: Float, backingArgb: Int,
+): Boolean = cachedHeight != viewHeight || abs(cachedFraction - featherBottomFraction) >= 0.001f || cachedBackingArgb != backingArgb
 
 /** Lightweight direct handle to the mounted [FeatheredAnimatedArtworkView] for zero-traversal live readback. */
 internal class FeatheredArtworkStageHandle {
     private var hostView: FeatheredAnimatedArtworkView? = null
     private var committedLiveFrameState by mutableStateOf(false)
-
-    val hasCommittedLiveFrame: Boolean
-        get() = committedLiveFrameState && hostView?.hasCommittedLiveFrame == true
+    val hasCommittedLiveFrame: Boolean get() = committedLiveFrameState && hostView?.hasCommittedLiveFrame == true
 
     internal fun attach(view: FeatheredAnimatedArtworkView) {
-        if (hostView !== view) {
-            hostView?.setCommittedFrameListener(null)
-            hostView = view
-        }
+        if (hostView !== view) { hostView?.setCommittedFrameListener(null); hostView = view }
         view.setCommittedFrameListener(::onCommittedLiveFrameChanged)
         onCommittedLiveFrameChanged(view.hasCommittedLiveFrame)
     }
 
     internal fun detach(view: FeatheredAnimatedArtworkView?) {
         if (view == null || hostView === view) {
-            hostView?.setCommittedFrameListener(null)
-            hostView = null
-            onCommittedLiveFrameChanged(false)
+            hostView?.setCommittedFrameListener(null); hostView = null; onCommittedLiveFrameChanged(false)
         }
     }
 
-    internal fun onCommittedLiveFrameChanged(committed: Boolean) {
-        if (committedLiveFrameState != committed) committedLiveFrameState = committed
-    }
-
+    internal fun onCommittedLiveFrameChanged(committed: Boolean) { if (committedLiveFrameState != committed) committedLiveFrameState = committed }
     fun captureLiveFrameBitmap(maxDimPx: Int): ImageBitmap? = hostView?.captureLiveFrameBitmap(maxDimPx)
 }
 
 /**
  * Hardware-composited single feathered stage holding both live `TextureView` and unfeathered
- * [AnimatedArtworkFrozenOverlayView] inside an internal `stageContentFrame`:
- * 1. Preserves aspect ratio via identical trimmed center-crop [Matrix] on both children.
- * 2. Applies a cached API 33+ AGSL progressive bottom blur on `stageContentFrame` (covering both
- *    live video and frozen overlay identically) followed by a SINGLE `DST_IN` bottom feather in
- *    [dispatchDraw] so frozen -> live dissolves have zero bottom-band double-alpha flash.
- * 3. Keeps `TextureView` mounted (`View.VISIBLE`, toggled via `alpha` only) and re-verifies
- *    surface validity on Compose updates so `SurfaceTexture` stays warm without recreation.
+ * [AnimatedArtworkFrozenOverlayView] inside `stageContentFrame` (supports zero-FBO direct opaque
+ * inverse-feather mode for AlbumDetail and AGSL progressive bottom blur for NowPlaying).
  */
-internal class FeatheredAnimatedArtworkView(
-    context: Context,
-) : FrameLayout(context) {
-
+internal class FeatheredAnimatedArtworkView(context: Context) : FrameLayout(context) {
     private val textureView = TextureView(context).apply {
-        isOpaque = false
-        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER)
+        isOpaque = false; layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER)
     }
     private val frozenOverlayView = AnimatedArtworkFrozenOverlayView(context).apply {
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER)
     }
     private val stageContentFrame = FrameLayout(context).apply {
-        clipChildren = true
-        clipToPadding = true
-        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        clipChildren = true; clipToPadding = true; layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
     }
 
-    private val dstInPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-    }
+    private val dstInPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
+    private val inverseFeatherPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val transformMatrix = Matrix()
 
-    private var activeSurface: Surface? = null
-    private var lastAttachedSurface: Surface? = null
-    private var attachCallback: ((Surface) -> Unit)? = null
-    private var detachCallback: ((Surface?) -> Unit)? = null
-    private var frameUpdatedCallback: (() -> Unit)? = null
-    private var committedFrameListener: ((Boolean) -> Unit)? = null
-    private var mediaKey: String? = null
-    private var videoAspectRatio: Float? = null
+    private var activeSurface: Surface? = null; private var lastAttachedSurface: Surface? = null
+    private var attachCallback: ((Surface) -> Unit)? = null; private var detachCallback: ((Surface?) -> Unit)? = null
+    private var frameUpdatedCallback: (() -> Unit)? = null; private var committedFrameListener: ((Boolean) -> Unit)? = null
+    private var mediaKey: String? = null; private var videoAspectRatio: Float? = null
     private var edgeMargins: VideoEdgeMargins = VideoEdgeMargins()
     private var featherBottomFraction: Float = DEFAULT_FEATHER_BOTTOM_FRACTION
-    private var agslCombinedFeatherActive: Boolean = false
-    private var renderEffectEnabled: Boolean = true
+    private var agslCombinedFeatherActive: Boolean = false; private var renderEffectEnabled: Boolean = true
     private var stageDrawSuppressed: Boolean = false
-    private var cachedShaderHeight: Int = -1
-    private var cachedShaderFraction: Float = -1f
-    private var cachedBlurWidth: Int = -1
-    private var cachedBlurHeight: Int = -1
-    private var cachedBlurFraction: Float = -1f
-    private var cachedAgslFeatherFraction: Float = -1f
+    private var cachedShaderHeight: Int = -1; private var cachedShaderFraction: Float = -1f
+    private var cachedInverseHeight: Int = -1; private var cachedInverseFraction: Float = -1f
+    private var cachedInverseBackingArgb: Int? = null
+    private var cachedBlurWidth: Int = -1; private var cachedBlurHeight: Int = -1
+    private var cachedBlurFraction: Float = -1f; private var cachedAgslFeatherFraction: Float = -1f
+
+    /** When non-null (AlbumDetail), detaches AGSL `RenderEffect`, sets opaque `TextureView`, and paints a single-pass inverse feather. */
+    var directOpaqueBackingArgb: Int? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            val directOpaque = value != null
+            if (textureView.isOpaque != directOpaque) textureView.isOpaque = directOpaque
+            if (directOpaque) detachBottomProgressiveBlur()
+            else { cachedInverseBackingArgb = null; if (width > 0 && height > 0) updateBottomProgressiveBlur(width, height) }
+            invalidate()
+        }
 
     @Volatile
     var hasCommittedLiveFrame: Boolean = false
@@ -190,7 +193,7 @@ internal class FeatheredAnimatedArtworkView(
         frozenOverlayView.configureTransform(videoAspectRatio = videoAspectRatio, edgeMargins = edgeMargins)
         if (ratioChanged && textureView.width > 0 && textureView.height > 0) applyCenterCropTransform(textureView.width, textureView.height)
         if (featherChanged) {
-            cachedShaderHeight = -1; cachedBlurHeight = -1; cachedAgslFeatherFraction = -1f
+            cachedShaderHeight = -1; cachedInverseHeight = -1; cachedBlurHeight = -1; cachedAgslFeatherFraction = -1f
             updateBottomProgressiveBlur(width, height); invalidate()
         }
         val surface = activeSurface
@@ -247,23 +250,26 @@ internal class FeatheredAnimatedArtworkView(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        cachedShaderHeight = -1; cachedBlurHeight = -1
+        cachedShaderHeight = -1; cachedInverseHeight = -1; cachedBlurHeight = -1
         if (w > 0 && h > 0) { applyCenterCropTransform(w, h); updateBottomProgressiveBlur(w, h) }
     }
 
     override fun dispatchDraw(canvas: Canvas) {
         if (stageDrawSuppressed) return
-        val w = width.toFloat()
-        val h = height.toFloat()
-        if (w <= 1f || h <= 1f || featherBottomFraction <= 0.005f || agslCombinedFeatherActive) {
+        val w = width.toFloat(); val h = height.toFloat()
+        if (w <= 1f || h <= 1f || featherBottomFraction <= 0.005f) { super.dispatchDraw(canvas); return }
+        val backingArgb = directOpaqueBackingArgb
+        if (backingArgb != null) {
             super.dispatchDraw(canvas)
+            ensureInverseFeatherShader(height, backingArgb)
+            canvas.drawRect(0f, h * (1f - featherBottomFraction), w, h, inverseFeatherPaint)
             return
         }
+        if (agslCombinedFeatherActive) { super.dispatchDraw(canvas); return }
         ensureFeatherShader(height)
         val saveCount = canvas.saveLayer(0f, 0f, w, h, null)
         super.dispatchDraw(canvas)
-        val featherStartY = h * (1f - featherBottomFraction)
-        canvas.drawRect(0f, featherStartY, w, h, dstInPaint)
+        canvas.drawRect(0f, h * (1f - featherBottomFraction), w, h, dstInPaint)
         canvas.restoreToCount(saveCount)
     }
 
@@ -286,6 +292,16 @@ internal class FeatheredAnimatedArtworkView(
         )
     }
 
+    private fun ensureInverseFeatherShader(viewHeight: Int, backingArgb: Int) {
+        if (!shouldRebuildInverseFeatherShader(cachedInverseHeight, cachedInverseFraction, cachedInverseBackingArgb, viewHeight, featherBottomFraction, backingArgb)) return
+        cachedInverseHeight = viewHeight; cachedInverseFraction = featherBottomFraction; cachedInverseBackingArgb = backingArgb
+        val h = viewHeight.toFloat()
+        inverseFeatherPaint.shader = LinearGradient(
+            0f, h * (1f - featherBottomFraction), 0f, h,
+            AnimatedArtworkEdgeSampler.buildInverseFeatherBackingStopColors(backingArgb), FEATHER_STOP_FRACTIONS, Shader.TileMode.CLAMP,
+        )
+    }
+
     private fun detachBottomProgressiveBlur() {
         if (cachedBlurWidth != 0 || cachedBlurHeight != 0 || agslCombinedFeatherActive) {
             cachedBlurWidth = 0; cachedBlurHeight = 0; cachedBlurFraction = 0f; cachedAgslFeatherFraction = 0f
@@ -296,17 +312,12 @@ internal class FeatheredAnimatedArtworkView(
 
     /**
      * Applies a single-pass API 33+ AGSL progressive blur + 8-stop bottom feather on
-     * [stageContentFrame] (eliminating `dispatchDraw`'s duplicate full-stage `canvas.saveLayer`
-     * FBO while covering both live video and frozen overlay identically).
+     * [stageContentFrame] when not using direct opaque backing mode.
      */
     private fun updateBottomProgressiveBlur(viewWidth: Int, viewHeight: Int) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            agslCombinedFeatherActive = false
-            return
-        }
-        if (!renderEffectEnabled || viewWidth <= 1 || viewHeight <= 1 || featherBottomFraction <= 0.005f) {
-            detachBottomProgressiveBlur()
-            return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) { agslCombinedFeatherActive = false; return }
+        if (directOpaqueBackingArgb != null || !renderEffectEnabled || viewWidth <= 1 || viewHeight <= 1 || featherBottomFraction <= 0.005f) {
+            detachBottomProgressiveBlur(); return
         }
         val blurBandFraction = computeProgressiveBlurBandFraction(featherBottomFraction)
         if (cachedBlurWidth == viewWidth && cachedBlurHeight == viewHeight &&
@@ -334,25 +345,20 @@ internal class FeatheredAnimatedArtworkView(
 
     companion object {
         const val DEFAULT_FEATHER_BOTTOM_FRACTION: Float = AnimatedArtworkEdgeSampler.FEATHER_BOTTOM_FRACTION
-        internal val FEATHER_STOP_FRACTIONS: FloatArray
-            get() = AnimatedArtworkEdgeSampler.FEATHER_STOP_FRACTIONS
-        internal val FEATHER_STOP_ALPHAS: FloatArray
-            get() = AnimatedArtworkEdgeSampler.FEATHER_STOP_ALPHAS
+        internal val FEATHER_STOP_FRACTIONS: FloatArray get() = AnimatedArtworkEdgeSampler.FEATHER_STOP_FRACTIONS
+        internal val FEATHER_STOP_ALPHAS: FloatArray get() = AnimatedArtworkEdgeSampler.FEATHER_STOP_ALPHAS
         private val FEATHER_STOP_COLORS: IntArray = IntArray(AnimatedArtworkEdgeSampler.FEATHER_STOP_ALPHAS.size) { idx ->
-            val alphaByte = (AnimatedArtworkEdgeSampler.FEATHER_STOP_ALPHAS[idx] * 255f + 0.5f).toInt().coerceIn(0, 255)
-            (alphaByte shl 24) or 0x00FFFFFF
+            ((AnimatedArtworkEdgeSampler.FEATHER_STOP_ALPHAS[idx] * 255f + 0.5f).toInt().coerceIn(0, 255) shl 24) or 0x00FFFFFF
         }
         internal const val PROGRESSIVE_BLUR_BAND_RATIO: Float = 0.82f
         internal const val MAX_PROGRESSIVE_BLUR_BAND_FRACTION: Float = 0.24f
 
         internal fun computeProgressiveBlurBandFraction(featherBottomFraction: Float): Float =
-            (featherBottomFraction.coerceIn(0f, 0.45f) * PROGRESSIVE_BLUR_BAND_RATIO)
-                .coerceAtMost(MAX_PROGRESSIVE_BLUR_BAND_FRACTION)
+            (featherBottomFraction.coerceIn(0f, 0.45f) * PROGRESSIVE_BLUR_BAND_RATIO).coerceAtMost(MAX_PROGRESSIVE_BLUR_BAND_FRACTION)
 
         /** Computes center-crop `(scaleX, scaleY)` for `TextureView.setTransform` without edge trim. */
         fun computeCenterCropScale(viewWidth: Int, viewHeight: Int, videoAspectRatio: Float?): Pair<Float, Float> =
-            AnimatedArtworkTopBorderDetector.computeTrimmedCenterCropTransform(viewWidth, viewHeight, videoAspectRatio)
-                .let { it.scaleX to it.scaleY }
+            AnimatedArtworkTopBorderDetector.computeTrimmedCenterCropTransform(viewWidth, viewHeight, videoAspectRatio).let { it.scaleX to it.scaleY }
 
         private val LIVE_FRAME_SAMPLE_FRACTIONS: FloatArray = floatArrayOf(0.20f, 0.50f, 0.80f)
         internal const val MIN_LIVE_FRAME_SAMPLE_ALPHA: Int = 8
@@ -393,10 +399,10 @@ private fun applyFeatheredArtworkViewBinding(
     view: FeatheredAnimatedArtworkView, hostRef: Array<FeatheredAnimatedArtworkView?>,
     stageHandle: FeatheredArtworkStageHandle?, runtime: AnimatedArtworkRuntime, owner: AnimatedArtworkOwner,
     videoAspectRatio: Float?, featherBottomFraction: Float, edgeMargins: VideoEdgeMargins,
-    mediaKey: String?, androidFrozenBitmap: Bitmap?, renderEffectEnabled: Boolean,
+    mediaKey: String?, androidFrozenBitmap: Bitmap?, renderEffectEnabled: Boolean, directOpaqueBackingArgb: Int?,
 ) {
-    hostRef[0] = view
-    stageHandle?.attach(view)
+    hostRef[0] = view; stageHandle?.attach(view)
+    view.directOpaqueBackingArgb = directOpaqueBackingArgb
     view.configure(
         videoAspectRatio = videoAspectRatio, featherBottomFraction = featherBottomFraction,
         onAttachSurface = { surface -> runtime.videoPool.attachSurface(owner, surface) },
@@ -416,6 +422,7 @@ internal fun AnimatedArtworkTextureLayer(
     liveVisibleProvider: () -> Boolean = { true }, frozenOverlayAlphaProvider: () -> Float = { 0f },
     stageHandle: FeatheredArtworkStageHandle? = null, mediaKey: String? = null,
     renderEffectEnabled: Boolean = true, suppressDrawProvider: () -> Boolean = { false },
+    directOpaqueBackingArgb: Int? = null,
 ) {
     val hostRef = remember { arrayOfNulls<FeatheredAnimatedArtworkView>(1) }
     val androidFrozenBitmap = remember(frozenBitmap) {
@@ -425,27 +432,24 @@ internal fun AnimatedArtworkTextureLayer(
     }
     DisposableEffect(runtime, owner, stageHandle) {
         onDispose {
-            val host = hostRef[0]
-            stageHandle?.detach(host)
-            host?.setFrozenOverlayBitmap(null)
-            host?.releaseBoundSurface()
-            hostRef[0] = null
+            val host = hostRef[0]; stageHandle?.detach(host)
+            host?.setFrozenOverlayBitmap(null); host?.releaseBoundSurface(); hostRef[0] = null
         }
     }
     AndroidView(
         factory = { ctx ->
             FeatheredAnimatedArtworkView(ctx).also { view ->
                 applyFeatheredArtworkViewBinding(
-                    view, hostRef, stageHandle, runtime, owner, videoAspectRatio,
-                    featherBottomFraction, edgeMargins, mediaKey, androidFrozenBitmap, renderEffectEnabled,
+                    view, hostRef, stageHandle, runtime, owner, videoAspectRatio, featherBottomFraction,
+                    edgeMargins, mediaKey, androidFrozenBitmap, renderEffectEnabled, directOpaqueBackingArgb,
                 )
                 view.setStageVisibility(liveVisible = liveVisibleProvider(), frozenOverlayAlpha = frozenOverlayAlphaProvider())
             }
         },
         update = { view ->
             applyFeatheredArtworkViewBinding(
-                view, hostRef, stageHandle, runtime, owner, videoAspectRatio,
-                featherBottomFraction, edgeMargins, mediaKey, androidFrozenBitmap, renderEffectEnabled,
+                view, hostRef, stageHandle, runtime, owner, videoAspectRatio, featherBottomFraction,
+                edgeMargins, mediaKey, androidFrozenBitmap, renderEffectEnabled, directOpaqueBackingArgb,
             )
             view.setStageVisibility(liveVisible = liveVisibleProvider(), frozenOverlayAlpha = frozenOverlayAlphaProvider())
         },

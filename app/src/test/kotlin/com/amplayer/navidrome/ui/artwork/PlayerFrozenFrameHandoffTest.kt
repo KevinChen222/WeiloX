@@ -251,8 +251,8 @@ class PlayerFrozenFrameHandoffTest {
     }
 
     @Test
-    fun `WS4-B 256px close capture reduces pixel area by 2_25x while keeping 384px for drag and rebound`() {
-        assertEquals(256, CLOSE_MORPH_FROZEN_FRAME_MAX_DIM_PX)
+    fun `WS4-B 192px close capture reduces pixel area by 4_0x while keeping 384px for drag and rebound`() {
+        assertEquals(192, CLOSE_MORPH_FROZEN_FRAME_MAX_DIM_PX)
         assertEquals(384, MORPH_FROZEN_FRAME_MAX_DIM_PX)
         assertEquals(MORPH_FROZEN_FRAME_MAX_DIM_PX, resolveAlbumDetailTransitionCaptureMaxDimPx(forDragging = true))
         assertEquals(CLOSE_MORPH_FROZEN_FRAME_MAX_DIM_PX, resolveAlbumDetailTransitionCaptureMaxDimPx(forDragging = false))
@@ -263,15 +263,15 @@ class PlayerFrozenFrameHandoffTest {
         val drag3x4 = computeFrozenFrameCaptureSize(1080, 1498, 0.75f, resolveAlbumDetailTransitionCaptureMaxDimPx(forDragging = true))
         val close3x4 = computeFrozenFrameCaptureSize(1080, 1498, 0.75f, resolveAlbumDetailTransitionCaptureMaxDimPx(forDragging = false))
         assertEquals(288 to 384, drag3x4)
-        assertEquals(192 to 256, close3x4)
+        assertEquals(144 to 192, close3x4)
         val ratio3x4 = (drag3x4.first * drag3x4.second).toFloat() / (close3x4.first * close3x4.second).toFloat()
-        assertEquals(2.25f, ratio3x4, 1e-4f)
+        assertEquals(4.0f, ratio3x4, 1e-4f)
 
         val drag1x1 = computeFrozenFrameCaptureSize(1080, 1080, 1f, resolveAlbumDetailTransitionCaptureMaxDimPx(forDragging = true))
         val close1x1 = computeFrozenFrameCaptureSize(1080, 1080, 1f, resolveAlbumDetailTransitionCaptureMaxDimPx(forDragging = false))
         assertEquals(384 to 384, drag1x1)
-        assertEquals(256 to 256, close1x1)
+        assertEquals(192 to 192, close1x1)
         val ratio1x1 = (drag1x1.first * drag1x1.second).toFloat() / (close1x1.first * close1x1.second).toFloat()
-        assertEquals(2.25f, ratio1x1, 1e-4f)
+        assertEquals(4.0f, ratio1x1, 1e-4f)
     }
 }

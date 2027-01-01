@@ -21,10 +21,15 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -3058,5 +3063,191 @@ class AlbumZoomControllerTransitionTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun `B2-a predictive back pre-captures once, skips duplicate capture and 1-frame stagger on commit, resumes on repeated cancel, and keeps button-back stagger`() {
+        val clock = ManualFrameClock()
+        val (zoom, scope) = createController(clock)
+        zoom.densityPxPerDp = 3f
+        try {
+            val anchor = testAnchor("grid_pred_back", top = 1200f, left = 60f, size = 420f)
+            zoom.open(testAlbum("alb-pred-back"), anchor)
+            zoom.setHeroArtworkComposed(true)
+            zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
+            clock.advanceFrames(120)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+
+            var captureCalls = 0
+            var resumeCalls = 0
+            val captured1 = fakeDynamicFrameBitmap()
+            val captured2 = fakeDynamicFrameBitmap()
+            val captured3 = fakeDynamicFrameBitmap()
+            val frames = ArrayDeque(listOf(captured1, captured2, captured3))
+            zoom.activeDynamicArtworkProgress = 1f
+            zoom.activeDynamicFrameBitmap = fakeDynamicFrameBitmap()
+            zoom.activeDetailIdleDynamicAtTop = true
+            zoom.activeDynamicLiveFrameCapture = { isDragging ->
+                assertFalse("Predictive back pre-capture must pass isDragging=false", isDragging)
+                captureCalls++
+                frames.removeFirstOrNull()
+            }
+            zoom.activeDynamicResumeAfterPredictiveBackCancel = { resumeCalls++ }
+
+            // 1. First predictive back gesture -> pre-captures once; repeated calls while latched are no-ops
+            zoom.prepareDynamicFrameForPredictiveBack()
+            zoom.prepareDynamicFrameForPredictiveBack()
+            assertTrue(zoom.hasPredictiveBackPreCapturedFrame)
+            assertEquals(1, captureCalls)
+            assertTrue(zoom.activeDynamicFrameBitmap === captured1)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+
+            // 2. Cancel gesture -> clears flag & invokes resume callback; duplicate cancel is a no-op
+            zoom.cancelPredictiveBackPreCapture()
+            zoom.cancelPredictiveBackPreCapture()
+            assertFalse(zoom.hasPredictiveBackPreCapturedFrame)
+            assertEquals(1, resumeCalls)
+
+            // 3. Second predictive back gesture -> captures fresh frame 2 -> cancel resumes again
+            zoom.prepareDynamicFrameForPredictiveBack()
+            assertTrue(zoom.hasPredictiveBackPreCapturedFrame)
+            assertEquals(2, captureCalls)
+            assertTrue(zoom.activeDynamicFrameBitmap === captured2)
+            zoom.cancelPredictiveBackPreCapture()
+            assertFalse(zoom.hasPredictiveBackPreCapturedFrame)
+            assertEquals(2, resumeCalls)
+
+            // 4. Third predictive back gesture -> commits via dismissWithSpring():
+            //    0 duplicate captures, skips 1-frame stagger, immediately enters CLOSING with Layer 0 frozen through flight!
+            zoom.prepareDynamicFrameForPredictiveBack()
+            assertTrue(zoom.hasPredictiveBackPreCapturedFrame)
+            assertEquals(3, captureCalls)
+            assertTrue(zoom.activeDynamicFrameBitmap === captured3)
+
+            zoom.dismissWithSpring()
+            assertFalse("Commit must consume hasPredictiveBackPreCapturedFrame", zoom.hasPredictiveBackPreCapturedFrame)
+            assertFalse("Predictive back commit must skip 1-frame stagger", zoom.pendingDynamicCloseDismiss)
+            assertEquals("Commit must NOT call captureLiveDynamicFrameBeforeTransition again", 3, captureCalls)
+            assertEquals("Commit must NOT invoke cancel resume callback", 2, resumeCalls)
+            assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
+            assertTrue(zoom.hasActiveDynamicClosingCard)
+
+            // Full-flight Layer 0 freeze stays true throughout CLOSING, then unfreezes cleanly after clearState()
+            var checkedMidCloseFreeze = false
+            repeat(140) {
+                if (zoom.isActive && zoom.phase == JellyZoomPhase.CLOSING) {
+                    val frozen = shouldFreezeBrowseBackdropForAlbumZoom(
+                        phase = zoom.phase, hasRetiringFlights = zoom.retiringFlights.isNotEmpty(),
+                        isHandingOffToNavPush = zoom.isHandingOffToNavPush,
+                        activeDetailIdleDynamicAtTop = zoom.activeDetailIdleDynamicAtTop,
+                        pendingDynamicCloseDismiss = zoom.pendingDynamicCloseDismiss,
+                        hasDynamicClosingCard = zoom.hasActiveDynamicClosingCard,
+                        isOffscreenDissolving = zoom.isOffscreenDissolving,
+                        closeProgress = zoom.effectiveVisualProgress, isUserScrolling = false,
+                        targetBottomInHostPx = 2100f, viewportHeightPx = 2400f, dockExclusionHeightPx = 528f,
+                    )
+                    assertTrue("Layer 0 must stay frozen during dynamic CLOSING at p=${zoom.effectiveVisualProgress}", frozen)
+                    if (zoom.effectiveVisualProgress in 0.15f..0.75f) checkedMidCloseFreeze = true
+                }
+                clock.advanceFrame()
+            }
+            assertTrue(checkedMidCloseFreeze)
+            assertFalse(zoom.isActive)
+            assertNull(zoom.activeDynamicResumeAfterPredictiveBackCancel)
+            assertFalse(zoom.hasPredictiveBackPreCapturedFrame)
+            assertFalse(
+                "Layer 0 must unfreeze cleanly once CLOSING finishes and clearState() runs",
+                shouldFreezeBrowseBackdropForAlbumZoom(
+                    phase = zoom.phase, hasRetiringFlights = false, isHandingOffToNavPush = false,
+                    activeDetailIdleDynamicAtTop = zoom.activeDetailIdleDynamicAtTop,
+                    pendingDynamicCloseDismiss = zoom.pendingDynamicCloseDismiss,
+                    hasDynamicClosingCard = zoom.hasActiveDynamicClosingCard,
+                    isOffscreenDissolving = zoom.isOffscreenDissolving,
+                    closeProgress = zoom.effectiveVisualProgress, isUserScrolling = false,
+                    targetBottomInHostPx = Float.NaN, viewportHeightPx = 2400f, dockExclusionHeightPx = 528f,
+                ),
+            )
+
+            // 5. Null capture failure leaves flag false; beginCoverDrag / open / dismissImmediately reset flag cleanly
+            zoom.open(testAlbum("alb-pred-reset"), anchor)
+            zoom.setHeroArtworkComposed(true)
+            zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
+            clock.advanceFrames(120)
+            zoom.activeDynamicArtworkProgress = 1f
+            zoom.activeDynamicLiveFrameCapture = { null }
+            zoom.prepareDynamicFrameForPredictiveBack()
+            assertFalse("Failed capture must not latch hasPredictiveBackPreCapturedFrame", zoom.hasPredictiveBackPreCapturedFrame)
+
+            zoom.activeDynamicLiveFrameCapture = { captured1 }
+            zoom.prepareDynamicFrameForPredictiveBack()
+            assertTrue(zoom.hasPredictiveBackPreCapturedFrame)
+            assertTrue(zoom.beginCoverDrag())
+            assertFalse("beginCoverDrag must clear hasPredictiveBackPreCapturedFrame", zoom.hasPredictiveBackPreCapturedFrame)
+            zoom.endCoverDrag(Offset(0f, 80f), Offset.Zero, 3f)
+            clock.advanceFrames(90)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+
+            zoom.prepareDynamicFrameForPredictiveBack()
+            assertTrue(zoom.hasPredictiveBackPreCapturedFrame)
+            zoom.dismissImmediately()
+            assertFalse("dismissImmediately must clear hasPredictiveBackPreCapturedFrame", zoom.hasPredictiveBackPreCapturedFrame)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `B2-a handleAlbumZoomPredictiveBackProgress triggers pre-capture past 0_01, commits on completion, and cancels cleanly`() = runBlocking {
+        // 1. Standard predictive swipe commit: pre-captures once at first progress > 0.01f, then commits
+        var prepares = 0; var commits = 0; var cancels = 0
+        handleAlbumZoomPredictiveBackProgress(
+            progressEvents = flowOf(Float.NaN, -0.1f, 0f, 0.01f, 0.02f, 0.25f, 0.60f),
+            onPreparePreCapture = { prepares++ },
+            onCommitDismiss = { commits++ },
+            onCancelPreCapture = { cancels++ },
+        )
+        assertEquals(1, prepares); assertEquals(1, commits); assertEquals(0, cancels)
+
+        // 2. Cancelled swipe after pre-capture: runs cancel callback once and rethrows CancellationException
+        prepares = 0; commits = 0; cancels = 0
+        var caughtCancel = false
+        try {
+            handleAlbumZoomPredictiveBackProgress(
+                progressEvents = flow { emit(0.005f); emit(0.05f); emit(0.12f); throw CancellationException("user cancelled") },
+                onPreparePreCapture = { prepares++ },
+                onCommitDismiss = { commits++ },
+                onCancelPreCapture = { cancels++ },
+            )
+        } catch (_: CancellationException) {
+            caughtCancel = true
+        }
+        assertTrue(caughtCancel)
+        assertEquals(1, prepares); assertEquals(0, commits); assertEquals(1, cancels)
+
+        // 3. Cancelled swipe before reaching 0.01f threshold: neither prepares nor cancels
+        prepares = 0; commits = 0; cancels = 0
+        caughtCancel = false
+        try {
+            handleAlbumZoomPredictiveBackProgress(
+                progressEvents = flow { emit(0.005f); throw CancellationException("tiny edge touch") },
+                onPreparePreCapture = { prepares++ },
+                onCommitDismiss = { commits++ },
+                onCancelPreCapture = { cancels++ },
+            )
+        } catch (_: CancellationException) {
+            caughtCancel = true
+        }
+        assertTrue(caughtCancel)
+        assertEquals(0, prepares); assertEquals(0, commits); assertEquals(0, cancels)
+
+        // 4. Zero-event completion (API < 34 or 3-button / key back): commits directly without pre-capture
+        prepares = 0; commits = 0; cancels = 0
+        handleAlbumZoomPredictiveBackProgress(
+            progressEvents = emptyFlow(),
+            onPreparePreCapture = { prepares++ },
+            onCommitDismiss = { commits++ },
+            onCancelPreCapture = { cancels++ },
+        )
+        assertEquals(0, prepares); assertEquals(1, commits); assertEquals(0, cancels)
     }
 }

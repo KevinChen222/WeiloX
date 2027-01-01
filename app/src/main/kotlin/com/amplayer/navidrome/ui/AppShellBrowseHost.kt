@@ -53,6 +53,7 @@ import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
+import com.amplayer.navidrome.ui.navigation.AlbumZoomPredictiveBackHandler
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTarget
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTransitionHost
 import com.amplayer.navidrome.ui.navigation.AnchorCardRegistry
@@ -956,7 +957,11 @@ private fun SignedInBrowseHost(
                     }
                 }
             }
-            BackHandler(enabled = albumZoomController.isBlockingBackNavigation && !navState.isModalOpen && !contextMenuState.isVisible && !playerSheetState.isExpanded) { albumZoomController.dismissWithSpring() }
+            AlbumZoomPredictiveBackHandler(
+                albumZoomController = albumZoomController,
+                enabled = albumZoomController.isBlockingBackNavigation && !navState.isModalOpen && !contextMenuState.isVisible && !playerSheetState.isExpanded,
+                reduceMotion = reduceMotion,
+            )
         }
 
         if (signedInServer.isPlugin || pluginAuthLauncher.visible) {
@@ -985,19 +990,9 @@ private fun SignedInBrowseBackHandler(
 ) {
     val isSearchRoot = navState.selectedTab == AmTabDestination.SEARCH && !navState.canPopBrowseRoute
     BackHandler(
-        enabled = (
-            albumZoomController.isBlockingBackNavigation ||
-                navState.canPopBrowseRoute ||
-                isSearchRoot
-            ) &&
-            !navState.isModalOpen &&
-            !contextMenuState.isVisible &&
-            !playerSheetState.isExpanded &&
-            !(
-                excludePredictiveAnchorBack &&
-                    navState.canPopBrowseRoute &&
-                    !albumZoomController.isBlockingBackNavigation
-                ),
+        enabled = (albumZoomController.isBlockingBackNavigation || navState.canPopBrowseRoute || isSearchRoot) &&
+            !navState.isModalOpen && !contextMenuState.isVisible && !playerSheetState.isExpanded &&
+            !(excludePredictiveAnchorBack && navState.canPopBrowseRoute && !albumZoomController.isBlockingBackNavigation),
         onBack = {
             when {
                 albumZoomController.isBlockingBackNavigation -> albumZoomController.dismissWithSpring()

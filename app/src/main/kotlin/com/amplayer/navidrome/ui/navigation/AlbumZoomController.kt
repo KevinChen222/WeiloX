@@ -244,6 +244,8 @@ class AlbumZoomController(
     internal var activeDynamicFrameBitmap: ImageBitmap? by mutableStateOf(null)
     internal var activeDynamicEdgeMargins: VideoEdgeMargins by mutableStateOf(VideoEdgeMargins())
     internal var activeDynamicLiveFrameCapture: ((isDragging: Boolean) -> ImageBitmap?)? = null
+    internal var activeDynamicResumeAfterPredictiveBackCancel: (() -> Unit)? = null
+    internal var hasPredictiveBackPreCapturedFrame: Boolean = false
     internal var activeDetailIdleDynamicAtTop: Boolean by mutableStateOf(false)
     internal var pendingDynamicCloseDismiss: Boolean by mutableStateOf(false)
         private set
@@ -251,10 +253,27 @@ class AlbumZoomController(
         get() = phase == JellyZoomPhase.CLOSING && !closingFromScrolledHero &&
             activeDynamicFrameBitmap != null && activeDynamicArtworkProgress > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD
 
-    private fun captureLiveDynamicFrameBeforeTransition(isDragging: Boolean) {
-        if (activeDynamicArtworkProgress <= AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD) return
-        val captured = activeDynamicLiveFrameCapture?.invoke(isDragging) ?: return
+    private fun captureLiveDynamicFrameBeforeTransition(isDragging: Boolean): Boolean {
+        if (activeDynamicArtworkProgress <= AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD) return false
+        val captured = activeDynamicLiveFrameCapture?.invoke(isDragging) ?: return false
         if (activeDynamicFrameBitmap !== captured) activeDynamicFrameBitmap = captured
+        return true
+    }
+
+    /** Pre-captures the frozen dynamic frame & pauses 24fps decode during predictive-back lead-in. */
+    fun prepareDynamicFrameForPredictiveBack() {
+        if (!isActive || phase != JellyZoomPhase.SETTLED || hasPredictiveBackPreCapturedFrame ||
+            pendingDynamicCloseDismiss || navPushHandoffTargetEntryId != null ||
+            activeDynamicArtworkProgress <= AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD
+        ) return
+        if (captureLiveDynamicFrameBeforeTransition(isDragging = false)) hasPredictiveBackPreCapturedFrame = true
+    }
+
+    /** Clears pre-capture latch and resumes paused `ALBUM` 24fps decode when predictive back cancels. */
+    fun cancelPredictiveBackPreCapture() {
+        if (!hasPredictiveBackPreCapturedFrame) return
+        hasPredictiveBackPreCapturedFrame = false
+        activeDynamicResumeAfterPredictiveBackCancel?.invoke()
     }
 
     internal fun dynamicSharedCoverAlpha(): Float = computeAlbumZoomDynamicSharedCoverAlpha(
@@ -558,48 +577,16 @@ class AlbumZoomController(
         val dy = bounds.top + (dstH - drawH) * 0.5f
         val clip = placement.viewportClipInBackdrop
         if (clip != null) {
-            drawScope.clipRect(
-                left = clip.left,
-                top = clip.top,
-                right = clip.right,
-                bottom = clip.bottom,
-            ) {
-                drawPatchedPainter(
-                    painter = painter,
-                    dx = dx,
-                    dy = dy,
-                    drawW = drawW,
-                    drawH = drawH,
-                    alpha = placement.alpha,
-                )
+            drawScope.clipRect(clip.left, clip.top, clip.right, clip.bottom) {
+                drawPatchedPainter(painter, dx, dy, drawW, drawH, placement.alpha)
             }
         } else {
-            drawScope.drawPatchedPainter(
-                painter = painter,
-                dx = dx,
-                dy = dy,
-                drawW = drawW,
-                drawH = drawH,
-                alpha = placement.alpha,
-            )
+            drawScope.drawPatchedPainter(painter, dx, dy, drawW, drawH, placement.alpha)
         }
     }
 
-    private fun DrawScope.drawPatchedPainter(
-        painter: Painter,
-        dx: Float,
-        dy: Float,
-        drawW: Float,
-        drawH: Float,
-        alpha: Float,
-    ) {
-        clipPath(backdropPatchClipPath) {
-            translate(left = dx, top = dy) {
-                with(painter) {
-                    draw(size = Size(drawW, drawH), alpha = alpha)
-                }
-            }
-        }
+    private fun DrawScope.drawPatchedPainter(painter: Painter, dx: Float, dy: Float, drawW: Float, drawH: Float, alpha: Float) {
+        clipPath(backdropPatchClipPath) { translate(left = dx, top = dy) { with(painter) { draw(size = Size(drawW, drawH), alpha = alpha) } } }
     }
 
     internal fun setHeroArtworkComposed(composed: Boolean) {
@@ -980,13 +967,12 @@ class AlbumZoomController(
         val myEpoch = transitionEpoch + 1L
         transitionEpoch = myEpoch
         activeJob?.cancel(); dissolveJob?.cancel(); dissolveJob = null
-        pendingDynamicCloseDismiss = false; activeDetailIdleDynamicAtTop = false
+        pendingDynamicCloseDismiss = false; activeDetailIdleDynamicAtTop = false; hasPredictiveBackPreCapturedFrame = false
 
         if (canReverseSameClosingTarget) {
             if (!detailStillMounted) {
-                openSessionId += 1L
-                isHeroArtworkComposed = false
-                activeDynamicLiveFrameCapture = null
+                openSessionId += 1L; isHeroArtworkComposed = false
+                activeDynamicLiveFrameCapture = null; activeDynamicResumeAfterPredictiveBackCancel = null
             }
             reversingFromTightClose = !closingFromMidOpen
             closingFromMidOpen = false; closingFromScrolledHero = false
@@ -1019,7 +1005,7 @@ class AlbumZoomController(
             activeCoverPainter = pickedRetiring.coverPainter
             activeCardBackingColor = pickedRetiring.cardBackingColor
             activeCardIsLightBackdrop = pickedRetiring.isLightBackdrop
-            activeDynamicArtworkProgress = 0f; activeDynamicBackdropColor = null; activeDynamicFrameBitmap = null; activeDynamicEdgeMargins = VideoEdgeMargins(); activeDynamicLiveFrameCapture = null
+            activeDynamicArtworkProgress = 0f; activeDynamicBackdropColor = null; activeDynamicFrameBitmap = null; activeDynamicEdgeMargins = VideoEdgeMargins(); activeDynamicLiveFrameCapture = null; activeDynamicResumeAfterPredictiveBackCancel = null
             isHeroArtworkComposed = false; isSourceArtworkComposed = true
             closingFromScrolledHero = false; closingFromMidOpen = false
             fallbackCloseAnchorInRoot = null
@@ -1050,7 +1036,7 @@ class AlbumZoomController(
         }
 
         openSessionId += 1L; activeCoverPainter = null
-        activeDynamicArtworkProgress = 0f; activeDynamicBackdropColor = null; activeDynamicFrameBitmap = null; activeDynamicEdgeMargins = VideoEdgeMargins(); activeDynamicLiveFrameCapture = null
+        activeDynamicArtworkProgress = 0f; activeDynamicBackdropColor = null; activeDynamicFrameBitmap = null; activeDynamicEdgeMargins = VideoEdgeMargins(); activeDynamicLiveFrameCapture = null; activeDynamicResumeAfterPredictiveBackCancel = null
         isHeroArtworkComposed = false; isSourceArtworkComposed = true
         closingFromScrolledHero = false; closingFromMidOpen = false; reversingFromTightClose = false
         isOffscreenDissolving = false; navPushHandoffTargetEntryId = null
@@ -1185,7 +1171,9 @@ class AlbumZoomController(
         val currentP = progress.coerceIn(0f, 1f); val currentOff = offsetPx
         val wasOpening = phase == JellyZoomPhase.OPENING; val wasReversingTight = reversingFromTightClose
         val anchor = activeAnchor
-        val deferOneFrameForDynamicClose = phase == JellyZoomPhase.SETTLED && activeDynamicArtworkProgress > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD
+        val usedPredictivePreCapture = hasPredictiveBackPreCapturedFrame; hasPredictiveBackPreCapturedFrame = false
+        val deferOneFrameForDynamicClose = !usedPredictivePreCapture &&
+            phase == JellyZoomPhase.SETTLED && activeDynamicArtworkProgress > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD
         if (deferOneFrameForDynamicClose) {
             captureLiveDynamicFrameBeforeTransition(isDragging = false)
             val myEpoch = transitionEpoch + 1L; transitionEpoch = myEpoch
@@ -1216,7 +1204,7 @@ class AlbumZoomController(
             wasOpening && !wasReversingTight && currentP < 0.99f &&
             hostViewportSize.width > 1f && hostViewportSize.height > 1f && anchor != null
         ) anchor.openingBoundsInRoot?.takeIf { !it.isEmpty }?.let { anchor to it } else null
-        if (!wasOpening && activeDynamicArtworkProgress > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD) {
+        if (!wasOpening && !usedPredictivePreCapture && activeDynamicArtworkProgress > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD) {
             captureLiveDynamicFrameBeforeTransition(isDragging = false)
         }
         activeDetailIdleDynamicAtTop = false
@@ -1272,7 +1260,7 @@ class AlbumZoomController(
         val currentP = progress.coerceIn(0f, 1f); val currentOff = offsetPx
         val myEpoch = transitionEpoch + 1L; transitionEpoch = myEpoch
         activeJob?.cancel(); activeJob = null; dissolveJob?.cancel(); dissolveJob = null
-        activeDetailIdleDynamicAtTop = false; pendingDynamicCloseDismiss = false
+        activeDetailIdleDynamicAtTop = false; pendingDynamicCloseDismiss = false; hasPredictiveBackPreCapturedFrame = false
         closingFromScrolledHero = false; closingFromMidOpen = false; reversingFromTightClose = false
         isOffscreenDissolving = false; fallbackCloseAnchorInRoot = null; closingOriginRect = null; closingOriginCornerPx = null
         pendingInitialProgress = currentP; pendingInitialOffset = currentOff
@@ -1393,7 +1381,7 @@ class AlbumZoomController(
         if (!isActive) return
         val myEpoch = transitionEpoch + 1L; transitionEpoch = myEpoch
         activeJob?.cancel(); activeJob = null; dissolveJob?.cancel(); dissolveJob = null
-        activeDetailIdleDynamicAtTop = false; pendingDynamicCloseDismiss = false
+        activeDetailIdleDynamicAtTop = false; pendingDynamicCloseDismiss = false; hasPredictiveBackPreCapturedFrame = false
         closingFromScrolledHero = false; closingFromMidOpen = false; reversingFromTightClose = false
         isOffscreenDissolving = false; fallbackCloseAnchorInRoot = null; closingOriginRect = null; closingOriginCornerPx = null
         pendingInitialProgress = 1f; pendingInitialOffset = Offset.Zero
@@ -1567,8 +1555,8 @@ class AlbumZoomController(
     private fun clearState() {
         activeTarget = null; activeAnchor = null; activeCoverPainter = null
         activeCardBackingColor = Color.Transparent; activeCardIsLightBackdrop = false
-        activeDynamicArtworkProgress = 0f; activeDynamicBackdropColor = null; activeDynamicFrameBitmap = null; activeDynamicEdgeMargins = VideoEdgeMargins(); activeDynamicLiveFrameCapture = null
-        activeDetailIdleDynamicAtTop = false; pendingDynamicCloseDismiss = false
+        activeDynamicArtworkProgress = 0f; activeDynamicBackdropColor = null; activeDynamicFrameBitmap = null; activeDynamicEdgeMargins = VideoEdgeMargins(); activeDynamicLiveFrameCapture = null; activeDynamicResumeAfterPredictiveBackCancel = null
+        activeDetailIdleDynamicAtTop = false; pendingDynamicCloseDismiss = false; hasPredictiveBackPreCapturedFrame = false
         liveActiveAnchorBoundsInRoot = null; liveActiveAnchorVisibleBoundsInRoot = null
         fallbackCloseAnchorInRoot = null; heroArtworkBoundsInRoot = null
         isHeroArtworkComposed = false; isSourceArtworkComposed = true

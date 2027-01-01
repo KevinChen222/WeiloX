@@ -67,6 +67,11 @@ object AnimatedArtworkEdgeSampler {
         floatArrayOf(0.00f, 0.16f, 0.34f, 0.52f, 0.70f, 0.85f, 0.95f, 1.00f)
     val FEATHER_STOP_ALPHAS: FloatArray =
         floatArrayOf(1.000f, 0.949f, 0.820f, 0.600f, 0.322f, 0.102f, 0.000f, 0.000f)
+
+    /** Builds `SRC_OVER` inverse-feather backing stop colors (`alpha = 1 - FEATHER_STOP_ALPHAS`) for zero-FBO fade. */
+    fun buildInverseFeatherBackingStopColors(backingArgb: Int): IntArray = IntArray(FEATHER_STOP_ALPHAS.size) { idx ->
+        (((1f - FEATHER_STOP_ALPHAS[idx]) * 255f + 0.5f).toInt().coerceIn(0, 255) shl 24) or (backingArgb and 0x00FFFFFF)
+    }
     const val TOP_SCRIM_LUMINANCE_THRESHOLD: Float = 0.78f
     private const val TOP_SCRIM_BRIGHT_PEAK_ALPHA: Float = 0.20f
     private const val MIN_WHITE_INK_CONTRAST: Double = 4.5
@@ -297,7 +302,7 @@ object AnimatedArtworkEdgeSampler {
         val s2 = (stage * 0.82f).coerceIn(s1 + 0.01f, 0.95f)
         val s3 = (stage * 0.91f).coerceIn(s2 + 0.01f, 0.97f)
         val s4 = (stage * 0.97f).coerceIn(s3 + 0.01f, 0.985f)
-        val s5 = (stage * 1.02f).coerceIn(s4 + 0.01f, 0.995f)
+        val s5 = (stage * 0.995f).coerceIn(s4 + 0.005f, 0.995f)
         return listOf(
             MeltGradientStop(0.00f, base.copy(alpha = 0.00f)), MeltGradientStop(s0, base.copy(alpha = 0.00f)),
             MeltGradientStop(s1, base.copy(alpha = 0.14f)), MeltGradientStop(s2, base.copy(alpha = 0.38f)),

@@ -542,23 +542,28 @@ class AlbumZoomDynamicHandoffMathTest {
                 isUserScrolling = false, targetBottomInHostPx = Float.NaN, viewportHeightPx = viewportH, dockExclusionHeightPx = dockH,
             ),
         )
-        // 6. Dynamic CLOSING full-occlusion top window (p >= 0.85f) freezes, unfreezes at 0.84f, and never freezes when offscreen dissolving or static
-        assertTrue(
-            shouldFreezeBrowseBackdropForAlbumZoom(
-                phase = JellyZoomPhase.CLOSING, hasRetiringFlights = false, isHandingOffToNavPush = false,
-                activeDetailIdleDynamicAtTop = false, hasDynamicClosingCard = true, isOffscreenDissolving = false,
-                closeProgress = 0.85f, isUserScrolling = false, targetBottomInHostPx = behindDockBottom,
-                viewportHeightPx = viewportH, dockExclusionHeightPx = dockH,
-            ),
-        )
-        assertFalse(
-            shouldFreezeBrowseBackdropForAlbumZoom(
-                phase = JellyZoomPhase.CLOSING, hasRetiringFlights = false, isHandingOffToNavPush = false,
-                activeDetailIdleDynamicAtTop = false, hasDynamicClosingCard = true, isOffscreenDissolving = false,
-                closeProgress = 0.84f, isUserScrolling = false, targetBottomInHostPx = behindDockBottom,
-                viewportHeightPx = viewportH, dockExclusionHeightPx = dockH,
-            ),
-        )
+        // 6. B2-b: Dynamic CLOSING stays frozen across the ENTIRE flight (p = 0.95, 0.80, 0.40, 0.05) until clearState(),
+        //    while immediately unfreezing on user scroll, offscreen dissolve, or static close outside close-tail.
+        for (p in listOf(1.0f, 0.95f, 0.85f, 0.84f, 0.80f, 0.40f, 0.15f, 0.05f, 0.0f)) {
+            assertTrue(
+                "Dynamic CLOSING must keep Layer 0 frozen throughout flight at p=$p",
+                shouldFreezeBrowseBackdropForAlbumZoom(
+                    phase = JellyZoomPhase.CLOSING, hasRetiringFlights = false, isHandingOffToNavPush = false,
+                    activeDetailIdleDynamicAtTop = false, hasDynamicClosingCard = true, isOffscreenDissolving = false,
+                    closeProgress = p, isUserScrolling = false, targetBottomInHostPx = behindDockBottom,
+                    viewportHeightPx = viewportH, dockExclusionHeightPx = dockH,
+                ),
+            )
+            assertFalse(
+                "User scrolling during dynamic CLOSING must immediately unfreeze at p=$p",
+                shouldFreezeBrowseBackdropForAlbumZoom(
+                    phase = JellyZoomPhase.CLOSING, hasRetiringFlights = false, isHandingOffToNavPush = false,
+                    activeDetailIdleDynamicAtTop = false, hasDynamicClosingCard = true, isOffscreenDissolving = false,
+                    closeProgress = p, isUserScrolling = true, targetBottomInHostPx = behindDockBottom,
+                    viewportHeightPx = viewportH, dockExclusionHeightPx = dockH,
+                ),
+            )
+        }
         assertFalse(
             shouldFreezeBrowseBackdropForAlbumZoom(
                 phase = JellyZoomPhase.CLOSING, hasRetiringFlights = false, isHandingOffToNavPush = false,
@@ -620,29 +625,27 @@ class AlbumZoomDynamicHandoffMathTest {
     }
 
     @Test
-    fun `WS4-C computeEffectiveAlbumZoomUnderlayBlurDp returns 0f on 100pct occluded CLOSING Frame 0 and preserves continuity elsewhere`() {
-        // 100%-occluded CLOSING Frame 0 skips mochiBlur FBO cold-start
+    fun `WS4-C and B2-b computeEffectiveAlbumZoomUnderlayBlurDp skips blur for p at or above 0_94 and preserves continuity elsewhere`() {
+        // Near-full-occlusion CLOSING (p >= 0.94f) skips mochiBlur FBO cold-start
+        for (p in listOf(1.0f, 0.99f, 0.95f, 0.94f)) {
+            assertEquals(
+                "Expected 0f blur for occluded CLOSING at p=$p",
+                0f,
+                computeEffectiveAlbumZoomUnderlayBlurDp(
+                    isActive = true, phase = JellyZoomPhase.CLOSING, isHandingOffToNavPush = false,
+                    progress = p, dissolveAlpha = 1.0f, reduceMotion = false,
+                ),
+                1e-5f,
+            )
+        }
+        // Below 0.94f (edges uncovering) delegates directly to computeAlbumZoomUnderlayBlurDp
         assertEquals(
-            0f,
-            computeEffectiveAlbumZoomUnderlayBlurDp(
-                isActive = true, phase = JellyZoomPhase.CLOSING, isHandingOffToNavPush = false,
-                progress = 1.0f, dissolveAlpha = 1.0f, reduceMotion = false,
-            ),
+            computeAlbumZoomUnderlayBlurDp(true, JellyZoomPhase.CLOSING, false, 0.93f, 1f, false),
+            computeEffectiveAlbumZoomUnderlayBlurDp(true, JellyZoomPhase.CLOSING, false, 0.93f, 1f, false),
             1e-5f,
         )
-        assertEquals(
-            0f,
-            computeEffectiveAlbumZoomUnderlayBlurDp(
-                isActive = true, phase = JellyZoomPhase.CLOSING, isHandingOffToNavPush = false,
-                progress = 0.99f, dissolveAlpha = 1.0f, reduceMotion = false,
-            ),
-            1e-5f,
-        )
-        // Below 0.99f (edges uncovering) delegates directly to computeAlbumZoomUnderlayBlurDp
-        assertEquals(
-            computeAlbumZoomUnderlayBlurDp(true, JellyZoomPhase.CLOSING, false, 0.95f, 1f, false),
-            computeEffectiveAlbumZoomUnderlayBlurDp(true, JellyZoomPhase.CLOSING, false, 0.95f, 1f, false),
-            1e-5f,
+        assertTrue(
+            computeEffectiveAlbumZoomUnderlayBlurDp(true, JellyZoomPhase.CLOSING, false, 0.93f, 1f, false) > 5f,
         )
         // Non-zero drag offset or active retiring flight or offscreen dissolve still blurs normally
         assertTrue(

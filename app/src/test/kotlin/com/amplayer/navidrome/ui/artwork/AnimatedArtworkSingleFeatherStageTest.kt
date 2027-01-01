@@ -688,4 +688,62 @@ class AnimatedArtworkSingleFeatherStageTest {
         // CLOSING where Layer B itself must remain visible (no Layer C frame, not suppressed, on-screen) preserves RenderEffect.
         assertFalse(shouldDisableAlbumDetailStageRenderEffect(isClosing = true, isBackingSuppressed = false, hasClosingControllerFrame = false, stageClearedOffScreen = false))
     }
+
+    @Test
+    fun `B1-a direct opaque stage detaches AGSL RenderEffect, sets opaque TextureView, skips saveLayer, and rebuilds gradient on theme or height changes`() {
+        val backingArgb = 0xFF1E2F4A.toInt()
+        val darkMode = resolveFeatheredStageRenderMode(
+            directOpaqueBackingArgb = backingArgb, renderEffectEnabled = true,
+            featherBottomFraction = FeatheredAnimatedArtworkView.DEFAULT_FEATHER_BOTTOM_FRACTION, supportsAgsl = true,
+        )
+        assertTrue(darkMode.directOpaque)
+        assertTrue(darkMode.textureOpaque)
+        assertFalse("AlbumDetail direct opaque stage must NOT attach full-stage AGSL RenderEffect", darkMode.attachAgslEffect)
+        assertFalse("AlbumDetail direct opaque stage must use ZERO canvas.saveLayer", darkMode.useSaveLayerDstIn)
+        assertTrue(darkMode.paintInverseFeatherOverlay)
+
+        // Zero feather disables inverse overlay while staying direct opaque
+        val noFeather = resolveFeatheredStageRenderMode(backingArgb, renderEffectEnabled = true, featherBottomFraction = 0f, supportsAgsl = true)
+        assertTrue(noFeather.directOpaque && noFeather.textureOpaque)
+        assertFalse(noFeather.paintInverseFeatherOverlay)
+
+        // NowPlaying (directOpaqueBackingArgb == null) preserves AGSL RenderEffect + non-opaque TextureView
+        val nowPlayingAgsl = resolveFeatheredStageRenderMode(
+            directOpaqueBackingArgb = null, renderEffectEnabled = true,
+            featherBottomFraction = 0.22f, supportsAgsl = true,
+        )
+        assertFalse(nowPlayingAgsl.directOpaque)
+        assertFalse(nowPlayingAgsl.textureOpaque)
+        assertTrue(nowPlayingAgsl.attachAgslEffect)
+        assertFalse(nowPlayingAgsl.useSaveLayerDstIn)
+        assertFalse(nowPlayingAgsl.paintInverseFeatherOverlay)
+
+        // Pre-API-33 NowPlaying falls back cleanly to saveLayer DST_IN
+        val nowPlayingLegacy = resolveFeatheredStageRenderMode(
+            directOpaqueBackingArgb = null, renderEffectEnabled = true,
+            featherBottomFraction = 0.22f, supportsAgsl = false,
+        )
+        assertFalse(nowPlayingLegacy.directOpaque || nowPlayingLegacy.attachAgslEffect)
+        assertTrue(nowPlayingLegacy.useSaveLayerDstIn)
+
+        // Cached inverse-feather LinearGradient invalidates on height, feather fraction, or backing color / theme changes
+        val lightThemeBacking = 0xFF3E4A5C.toInt()
+        assertFalse(shouldRebuildInverseFeatherShader(1404, 0.26f, backingArgb, 1404, 0.26f, backingArgb))
+        assertTrue("Backing color / theme change must rebuild shader", shouldRebuildInverseFeatherShader(1404, 0.26f, backingArgb, 1404, 0.26f, lightThemeBacking))
+        assertTrue("Initial null cached backing must build shader", shouldRebuildInverseFeatherShader(-1, -1f, null, 1404, 0.26f, backingArgb))
+        assertTrue("Viewport height change must rebuild shader", shouldRebuildInverseFeatherShader(1404, 0.26f, backingArgb, 1480, 0.26f, backingArgb))
+        assertTrue("Feather fraction change must rebuild shader", shouldRebuildInverseFeatherShader(1404, 0.26f, backingArgb, 1404, 0.22f, backingArgb))
+
+        // Mathematical equivalence: SRC_OVER inverse-feather backing over opaque live video equals DST_IN feathered video over backing
+        val stops = com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler.buildInverseFeatherBackingStopColors(backingArgb)
+        val alphas = FeatheredAnimatedArtworkView.FEATHER_STOP_ALPHAS
+        val videoChannel = 200f
+        val backingChannel = (backingArgb and 0xFF).toFloat()
+        for (i in alphas.indices) {
+            val invA = ((stops[i] ushr 24) and 0xFF) / 255f
+            val directOpaqueOut = invA * backingChannel + (1f - invA) * videoChannel
+            val dstInOut = alphas[i] * videoChannel + (1f - alphas[i]) * backingChannel
+            assertEquals("Direct opaque SRC_OVER must match DST_IN over backing at stop $i", dstInOut, directOpaqueOut, 1.0f)
+        }
+    }
 }
