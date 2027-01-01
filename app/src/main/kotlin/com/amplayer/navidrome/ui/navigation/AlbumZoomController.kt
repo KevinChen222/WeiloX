@@ -676,11 +676,11 @@ class AlbumZoomController(
         isActive && phase != JellyZoomPhase.CLOSING && !pendingDynamicCloseDismiss && navPushHandoffTargetEntryId == null
     }
 
-    /** True while the zoom card is flying or being dragged (gates heavy nested backdrop blurs). */
+    /** True while the zoom card is flying, pending Frame-0 dynamic close, or being dragged. */
     val isTransitioning: Boolean by derivedStateOf {
         isActive &&
             navPushHandoffTargetEntryId == null &&
-            (!settledHandoffLatched || phase != JellyZoomPhase.SETTLED)
+            (!settledHandoffLatched || phase != JellyZoomPhase.SETTLED || pendingDynamicCloseDismiss)
     }
 
     /**

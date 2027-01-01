@@ -95,6 +95,7 @@ import com.amplayer.navidrome.ui.artwork.SyncAlbumDetailIdleDynamicAtTop
 import com.amplayer.navidrome.ui.artwork.computeAlbumDetailBackdropPatchEpoch
 import com.amplayer.navidrome.ui.artwork.drawSuppressedDynamicBackdropTopBand
 import com.amplayer.navidrome.ui.artwork.rememberAlbumDetailAnimatedArtworkState
+import com.amplayer.navidrome.ui.artwork.shouldAllowAlbumDetailIdleDynamicFreeze
 import com.amplayer.navidrome.ui.artwork.rememberAlbumDetailCornerGlassSpecProvider
 import com.amplayer.navidrome.ui.artwork.rememberAlbumDetailScrollOffsetProvider
 import com.amplayer.navidrome.ui.artwork.resolveAlbumBackdropWithAnimatedHandoff
@@ -472,12 +473,19 @@ fun AlbumDetailScreen(
             SyncAlbumDetailIdleDynamicAtTop(
                 zoomController = zoomController,
                 isCandidateIdleDynamicAtTopProvider = {
-                    zoomController != null && zoomController.phase == JellyZoomPhase.SETTLED && zoomController.settledHandoffLatched &&
-                        !zoomController.isHandingOffToNavPush && !listState.isScrollInProgress && isListSettledAtTop() &&
-                        !isBackdropCrossfading && !isNavTransitioning && !showArtworkViewer &&
-                        animatedArtworkState.isDecoderActivelyDecoding && animatedArtworkState.handoffProgressProvider() >= 0.99f
+                    shouldAllowAlbumDetailIdleDynamicFreeze(
+                        hasZoomController = zoomController != null, zoomPhase = zoomController?.phase,
+                        settledHandoffLatched = zoomController?.settledHandoffLatched == true,
+                        isHandingOffToNavPush = zoomController?.isHandingOffToNavPush == true,
+                        isScrollInProgress = listState.isScrollInProgress, isListSettledAtTop = isListSettledAtTop(),
+                        isBackdropCrossfading = isBackdropCrossfading, isNavTransitioning = isNavTransitioning,
+                        showArtworkViewer = showArtworkViewer, isLoading = isLoading, isLoadingMoreSongs = isLoadingMoreSongs,
+                        isDecoderActivelyDecoding = animatedArtworkState.isDecoderActivelyDecoding,
+                        handoffProgress = animatedArtworkState.handoffProgressProvider(),
+                    )
                 },
                 isDarkTheme = isDarkTheme, isOledMode = colors.isOled, backdropColor = albumBackdrop.backgroundColor,
+                contentKey = if (errorMessage.isNullOrBlank()) songs.size else -songs.size - 1,
             )
             val backingVisibilityModifier = if (suppressDynamicStageBackingProvider != null) {
                 Modifier.fillMaxSize().graphicsLayer { alpha = if (suppressDynamicStageBackingProvider()) 0f else 1f }

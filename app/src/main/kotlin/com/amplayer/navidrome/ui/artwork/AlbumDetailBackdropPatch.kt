@@ -24,6 +24,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSample
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkTopBorderDetector
 import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
+import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import kotlin.math.roundToInt
 
@@ -185,9 +186,43 @@ internal fun DrawScope.drawSuppressedDynamicBackdropTopBand(
 }
 
 /**
+ * Pure gate deciding whether `AlbumDetailScreen` is eligible to latch Layer-0 idle dynamic freeze:
+ * requires settled non-handoff `SETTLED` zoom, list settled at top, no palette crossfade, no active
+ * initial/pagination track loading (Plugin-First), no artwork viewer, and live decoding at handoff >= 0.99f.
+ */
+internal fun shouldAllowAlbumDetailIdleDynamicFreeze(
+    hasZoomController: Boolean,
+    zoomPhase: JellyZoomPhase?,
+    settledHandoffLatched: Boolean,
+    isHandingOffToNavPush: Boolean,
+    isScrollInProgress: Boolean,
+    isListSettledAtTop: Boolean,
+    isBackdropCrossfading: Boolean,
+    isNavTransitioning: Boolean,
+    showArtworkViewer: Boolean,
+    isLoading: Boolean,
+    isLoadingMoreSongs: Boolean,
+    isDecoderActivelyDecoding: Boolean,
+    handoffProgress: Float,
+): Boolean = hasZoomController &&
+    zoomPhase == JellyZoomPhase.SETTLED &&
+    settledHandoffLatched &&
+    !isHandingOffToNavPush &&
+    !isScrollInProgress &&
+    isListSettledAtTop &&
+    !isBackdropCrossfading &&
+    !isNavTransitioning &&
+    !showArtworkViewer &&
+    !isLoading &&
+    !isLoadingMoreSongs &&
+    isDecoderActivelyDecoding &&
+    handoffProgress.isFinite() &&
+    handoffProgress >= 0.99f
+
+/**
  * Synchronizes `AlbumDetailScreen`'s idle-at-top dynamic playback flag into [AlbumZoomController]
  * with a 1-frame settle grace (so bottom-dock Liquid Glass completes its final settled blur before
- * Layer 0 freezes) while immediately clearing on scroll, crossfade, theme change, exit, or dispose.
+ * Layer 0 freezes) while immediately clearing on scroll, crossfade, theme/content change, exit, or dispose.
  */
 @Composable
 internal fun SyncAlbumDetailIdleDynamicAtTop(
@@ -196,6 +231,7 @@ internal fun SyncAlbumDetailIdleDynamicAtTop(
     isDarkTheme: Boolean,
     isOledMode: Boolean,
     backdropColor: Color,
+    contentKey: Any? = null,
 ) {
     if (zoomController == null) return
     val latestCandidateProvider by rememberUpdatedState(isCandidateIdleDynamicAtTopProvider)
@@ -207,7 +243,7 @@ internal fun SyncAlbumDetailIdleDynamicAtTop(
             zoomController.activeDetailIdleDynamicAtTop = false
         }
     }
-    LaunchedEffect(zoomController, isCandidate, isDarkTheme, isOledMode, backdropColor) {
+    LaunchedEffect(zoomController, isCandidate, isDarkTheme, isOledMode, backdropColor, contentKey) {
         zoomController.activeDetailIdleDynamicAtTop = false
         if (!isCandidate) return@LaunchedEffect
         withFrameNanos { }

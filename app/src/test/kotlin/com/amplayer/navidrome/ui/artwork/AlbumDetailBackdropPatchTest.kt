@@ -3,7 +3,9 @@ package com.amplayer.navidrome.ui.artwork
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkTopBorderDetector
 import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
+import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -98,5 +100,55 @@ class AlbumDetailBackdropPatchTest {
         assertNull(computeSuppressedDynamicBackdropFramePlacement(0f, viewportH, 384, 512, 0.75f, VideoEdgeMargins()))
         assertNull(computeSuppressedDynamicBackdropFramePlacement(viewportW, Float.NaN, 384, 512, 0.75f, VideoEdgeMargins()))
         assertNull(computeSuppressedDynamicBackdropFramePlacement(viewportW, viewportH, 0, 512, 0.75f, VideoEdgeMargins()))
+    }
+
+    @Test
+    fun `shouldAllowAlbumDetailIdleDynamicFreeze blocks while tracks are loading or scrolling and allows settled idle dynamic at top`() {
+        fun eval(
+            hasZoomController: Boolean = true,
+            zoomPhase: JellyZoomPhase? = JellyZoomPhase.SETTLED,
+            settledHandoffLatched: Boolean = true,
+            isHandingOffToNavPush: Boolean = false,
+            isScrollInProgress: Boolean = false,
+            isListSettledAtTop: Boolean = true,
+            isBackdropCrossfading: Boolean = false,
+            isNavTransitioning: Boolean = false,
+            showArtworkViewer: Boolean = false,
+            isLoading: Boolean = false,
+            isLoadingMoreSongs: Boolean = false,
+            isDecoderActivelyDecoding: Boolean = true,
+            handoffProgress: Float = 1f,
+        ): Boolean = shouldAllowAlbumDetailIdleDynamicFreeze(
+            hasZoomController = hasZoomController,
+            zoomPhase = zoomPhase,
+            settledHandoffLatched = settledHandoffLatched,
+            isHandingOffToNavPush = isHandingOffToNavPush,
+            isScrollInProgress = isScrollInProgress,
+            isListSettledAtTop = isListSettledAtTop,
+            isBackdropCrossfading = isBackdropCrossfading,
+            isNavTransitioning = isNavTransitioning,
+            showArtworkViewer = showArtworkViewer,
+            isLoading = isLoading,
+            isLoadingMoreSongs = isLoadingMoreSongs,
+            isDecoderActivelyDecoding = isDecoderActivelyDecoding,
+            handoffProgress = handoffProgress,
+        )
+
+        assertTrue(eval())
+        assertTrue(eval(handoffProgress = 0.99f))
+        assertFalse("Must NOT freeze Layer 0 while plugin album tracks are still loading", eval(isLoading = true))
+        assertFalse("Must NOT freeze Layer 0 while paginating more tracks", eval(isLoadingMoreSongs = true))
+        assertFalse(eval(isScrollInProgress = true))
+        assertFalse(eval(isListSettledAtTop = false))
+        assertFalse(eval(isBackdropCrossfading = true))
+        assertFalse(eval(isNavTransitioning = true))
+        assertFalse(eval(showArtworkViewer = true))
+        assertFalse(eval(isDecoderActivelyDecoding = false))
+        assertFalse(eval(handoffProgress = 0.98f))
+        assertFalse(eval(handoffProgress = Float.NaN))
+        assertFalse(eval(hasZoomController = false))
+        assertFalse(eval(zoomPhase = JellyZoomPhase.CLOSING))
+        assertFalse(eval(settledHandoffLatched = false))
+        assertFalse(eval(isHandingOffToNavPush = true))
     }
 }

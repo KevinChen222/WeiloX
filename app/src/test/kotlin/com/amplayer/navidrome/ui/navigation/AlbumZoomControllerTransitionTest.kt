@@ -2933,6 +2933,7 @@ class AlbumZoomControllerTransitionTest {
             zoom.dismissWithSpring()
             assertEquals("Frame 0 keeps SETTLED while capture/freeze completes", JellyZoomPhase.SETTLED, zoom.phase)
             assertTrue("Frame 0 sets pendingDynamicCloseDismiss re-entry guard", zoom.pendingDynamicCloseDismiss)
+            assertTrue("Frame 0 pending close must report isTransitioning=true for Automation settled gate", zoom.isTransitioning)
             assertFalse("Pending close does not swallow subsequent Back", zoom.isBlockingBackNavigation)
             assertFalse("Pending close blocks new cover drag during Frame 0", zoom.canBeginCoverDrag())
             assertTrue("Frame 0 keeps idle Layer-0 freeze latched during capture", zoom.activeDetailIdleDynamicAtTop)
@@ -2986,8 +2987,10 @@ class AlbumZoomControllerTransitionTest {
             zoom.activeDetailIdleDynamicAtTop = true
             zoom.dismissWithSpring()
             assertTrue(zoom.pendingDynamicCloseDismiss)
+            assertTrue(zoom.isTransitioning)
             zoom.dismissImmediately()
             assertFalse(zoom.pendingDynamicCloseDismiss)
+            assertFalse(zoom.isTransitioning)
             assertFalse(zoom.activeDetailIdleDynamicAtTop)
             assertFalse(zoom.isActive)
             clock.advanceFrames(10)
