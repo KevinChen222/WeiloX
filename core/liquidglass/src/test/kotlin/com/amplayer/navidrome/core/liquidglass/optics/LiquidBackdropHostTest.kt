@@ -213,4 +213,104 @@ class LiquidBackdropHostTest {
             ),
         )
     }
+
+    @Test
+    fun `shouldInvalidateSharedBackdropOnLayer0Invalidation invalidates only when attached, recorded, and epoch diverged`() {
+        // Unfreeze recorded fresh Layer-0 epoch 6 while shared dock still holds stale epoch 5 -> invalidateDraw
+        assertTrue(
+            shouldInvalidateSharedBackdropOnLayer0Invalidation(
+                isAttached = true,
+                hasRecorded = true,
+                lastBakedDrawEpoch = 5L,
+                layer0DrawEpoch = 6L,
+            ),
+        )
+
+        // Matching epoch -> no-op
+        assertFalse(
+            shouldInvalidateSharedBackdropOnLayer0Invalidation(
+                isAttached = true,
+                hasRecorded = true,
+                lastBakedDrawEpoch = 5L,
+                layer0DrawEpoch = 5L,
+            ),
+        )
+
+        // Strip has not recorded yet -> no-op
+        assertFalse(
+            shouldInvalidateSharedBackdropOnLayer0Invalidation(
+                isAttached = true,
+                hasRecorded = false,
+                lastBakedDrawEpoch = -1L,
+                layer0DrawEpoch = 6L,
+            ),
+        )
+
+        // Detached node -> no-op
+        assertFalse(
+            shouldInvalidateSharedBackdropOnLayer0Invalidation(
+                isAttached = false,
+                hasRecorded = true,
+                lastBakedDrawEpoch = 5L,
+                layer0DrawEpoch = 6L,
+            ),
+        )
+    }
+
+    @Test
+    fun `shared backdrop consumer invalidates draw on Layer-0 unfreeze epoch advance and stays no-op otherwise`() {
+        val registry = Layer0DrawObserverRegistry()
+        var isAttached = true
+        var hasRecorded = true
+        var lastBakedEpoch = 5L
+        var layer0Epoch = 5L
+        var drawInvalidations = 0
+
+        val sharedConsumer = object : Layer0BackdropConsumer {
+            override fun onLayer0Draw(layer0DrawEpoch: Long) = Unit
+
+            override fun onLayer0Invalidated() {
+                if (shouldInvalidateSharedBackdropOnLayer0Invalidation(isAttached, hasRecorded, lastBakedEpoch, layer0Epoch)) {
+                    drawInvalidations += 1
+                }
+            }
+        }
+
+        registry.register(sharedConsumer)
+
+        // Regular Layer-0 draw notifications are no-op (zero scroll/idle overhead)
+        registry.notifyDraw(6L)
+        assertTrue(drawInvalidations == 0)
+
+        // Invalidation while epochs still match (pre-draw) is a no-op
+        registry.notifyInvalidated()
+        assertTrue(drawInvalidations == 0)
+
+        // Unfreeze records fresh browse grid (epoch 5 -> 6) then calls invalidateConsumers() -> invalidates once
+        layer0Epoch = 6L
+        registry.notifyInvalidated()
+        assertTrue(drawInvalidations == 1)
+
+        // Once dock re-bakes epoch 6, duplicate invalidation is a no-op
+        lastBakedEpoch = 6L
+        registry.notifyInvalidated()
+        assertTrue(drawInvalidations == 1)
+
+        // Unrecorded strip ignores invalidation even when epoch diverges
+        hasRecorded = false
+        layer0Epoch = 7L
+        registry.notifyInvalidated()
+        assertTrue(drawInvalidations == 1)
+
+        // Detached or unregistered consumer ignores invalidation
+        hasRecorded = true
+        isAttached = false
+        registry.notifyInvalidated()
+        assertTrue(drawInvalidations == 1)
+
+        isAttached = true
+        registry.unregister(sharedConsumer)
+        registry.notifyInvalidated()
+        assertTrue(drawInvalidations == 1)
+    }
 }

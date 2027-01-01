@@ -239,7 +239,7 @@ internal class FreezableLayerBackdropElement(
         node.maxRecordHeightPxProvider = maxRecordHeightPxProvider
         node.invalidationEpoch = invalidationEpoch
         node.syncStandaloneConsumers = syncStandaloneConsumers
-        node.lastFreezeState = nextFrozen
+        if (!enabled || !unfroze || backdropChanged) node.lastFreezeState = nextFrozen
         if (backdrop != null) {
             if (backdrop.isSourceEnabled != enabled) backdrop.isSourceEnabled = enabled
             backdrop.isRecordingFrozen = nextFrozen
@@ -367,10 +367,7 @@ internal class FreezableLayerBackdropNode(
         pass: PointerEventPass,
         bounds: IntSize,
     ) {
-        if (!enabled) return
-        if (pass == PointerEventPass.Initial) {
-            backdrop?.markLayer0Active(LAYER0_DRAW_ACTIVITY_GRACE_NS)
-        }
+        if (enabled && pass == PointerEventPass.Initial) backdrop?.markLayer0Active(LAYER0_DRAW_ACTIVITY_GRACE_NS)
     }
 
     override fun onCancelPointerInput() {
@@ -384,6 +381,7 @@ internal class FreezableLayerBackdropNode(
             return
         }
         val isFrozen = freezeRecording?.invoke() == true
+        val unfroze = lastFreezeState && !isFrozen
         lastFreezeState = isFrozen
         activeBackdrop.isRecordingFrozen = isFrozen
         if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_GLASS_BACKDROP)) LiquidGlassDiagnosticsBridge.recordFreezeState(LiquidGlassDiagnosticsBridge.backdropIdFor(activeBackdrop.recordingToken), isFrozen)
@@ -415,6 +413,7 @@ internal class FreezableLayerBackdropNode(
             lastRecordedInvalidationEpoch = invalidationEpoch.toLong()
             if (!activeBackdrop.hasRecorded) activeBackdrop.hasRecorded = true
             activeBackdrop.markLayer0Draw()
+            if (unfroze || epochDirty) activeBackdrop.invalidateConsumers()
             drawLayer(activeBackdrop.graphicsLayer)
             return
         }
@@ -444,6 +443,7 @@ internal class FreezableLayerBackdropNode(
         lastRecordedInvalidationEpoch = invalidationEpoch.toLong()
         if (!activeBackdrop.hasRecorded) activeBackdrop.hasRecorded = true
         activeBackdrop.markLayer0Draw()
+        if (unfroze || epochDirty) activeBackdrop.invalidateConsumers()
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
