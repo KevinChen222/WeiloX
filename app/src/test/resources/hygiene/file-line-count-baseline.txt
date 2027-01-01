@@ -118,12 +118,12 @@ core/designsystem-am/src/main/kotlin/com/amplayer/navidrome/core/designsystem/th
 core/jelly/src/main/kotlin/com/amplayer/navidrome/core/jelly/JellyZoomTransitionMath.kt=704
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/components/LiquidGlassButton.kt=712
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/BackdropLuminanceSampler.kt=770
-core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/HalfResLiquidBackdropNode.kt=1021
-core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidBackdropHost.kt=586
+core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/HalfResLiquidBackdropNode.kt=1020
+core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidBackdropHost.kt=579
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidGlassLensPrimitive.kt=619
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidMorphVesselBackdropNode.kt=815
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidProgressiveBlur.kt=688
-core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidSharedBlurredBackdrop.kt=1516
+core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidSharedBlurredBackdrop.kt=1494
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidSlidingLens.kt=1054
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/physics/LiquidInteractiveHighlight.kt=1285
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/tuning/LiquidGlassTuning.kt=717
