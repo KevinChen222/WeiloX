@@ -247,7 +247,7 @@ internal class HalfResLiquidBackdropNode(
             val baked = bakedBackdropLayers.currentBaked
             val src = bakedBackdropLayers.currentSource
             if (baked != null && !baked.isReleased && src != null && !src.isReleased) {
-                standaloneFrozen.invalidate()
+                val hadFrozen = standaloneFrozen.frozenBitmap != null; standaloneFrozen.invalidate(); if (hadFrozen) invalidateDraw()
                 baked.record(density = requireDensity(), layoutDirection = requireLayoutDirection(), size = IntSize(layerW, layerH)) { drawLayer(src) }
                 standaloneRecordCache.markPreDrawRefreshed(rawSource.layer0DrawEpoch)
                 didRefreshStandaloneOnPreDraw = true

@@ -10,6 +10,8 @@ import android.hardware.HardwareBuffer
 import android.os.Build
 import android.os.Process
 import androidx.annotation.RequiresApi
+import androidx.compose.runtime.MonotonicFrameClock
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas
@@ -27,15 +29,18 @@ import androidx.compose.ui.unit.LayoutDirection
 import java.time.Duration
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 internal fun shouldUseStandaloneFrozenBitmap(
     isLayer0Frozen: Boolean,
@@ -193,6 +198,23 @@ internal fun shouldRequestFrozenBackdropBitmap(
  * detaching the frozen `Offscreen` layer graph from HWUI's active DisplayList so unrelated 24fps
  * `TextureView` updates elsewhere in Layer 0 cannot propagate dirty flags into the dock blur strip.
  */
+internal suspend fun awaitSettledFramesForFrozenSnapshot(frames: Int = 2) {
+    if (frames <= 0) return
+    if (coroutineContext[MonotonicFrameClock] != null) repeat(frames) { withFrameNanos { } } else delay(frames * 17L)
+}
+
+internal fun runSafeApi34SnapshotTeardown(
+    discardRootDisplayList: () -> Unit,
+    detachRendererContentRoot: () -> Unit,
+    closeRenderer: () -> Unit,
+    closeBuffer: () -> Unit,
+) {
+    try { discardRootDisplayList() } catch (_: Throwable) {}
+    try { detachRendererContentRoot() } catch (_: Throwable) {}
+    try { closeRenderer() } catch (_: Throwable) {}
+    try { closeBuffer() } catch (_: Throwable) {}
+}
+
 internal class FrozenBackdropBitmapCache {
     private var capturedEpoch: Long = Long.MIN_VALUE
     private var capturedSlotGen: Long = Long.MIN_VALUE
@@ -206,9 +228,6 @@ internal class FrozenBackdropBitmapCache {
     private var inFlightHeight: Int = 0
     private var captureJob: Job? = null
 
-    private val executorLock = Any()
-    private var released: Boolean = false
-    private var executor: ExecutorService? = null
     private val canvasDrawScope = CanvasDrawScope()
 
     fun hasValidSnapshotFor(epoch: Long, slotGen: Long, size: IntSize): Boolean =
@@ -227,11 +246,7 @@ internal class FrozenBackdropBitmapCache {
 
     internal fun recordAttemptCompletion(epoch: Long, slotGen: Long, size: IntSize, isStillValid: Boolean): Boolean {
         if (!isStillValid) return false
-        capturedEpoch = epoch
-        capturedSlotGen = slotGen
-        capturedWidth = size.width
-        capturedHeight = size.height
-        hasCaptured = true
+        capturedEpoch = epoch; capturedSlotGen = slotGen; capturedWidth = size.width; capturedHeight = size.height; hasCaptured = true
         return true
     }
 
@@ -253,68 +268,38 @@ internal class FrozenBackdropBitmapCache {
     ) {
         if (
             !shouldRequestFrozenBackdropBitmap(
-                isAttached = isAttached,
-                isLayer0Frozen = isLayer0Frozen,
-                hasRecorded = hasRecorded,
-                pendingFullRecord = pendingFullRecord,
-                pendingSlotRebake = pendingSlotRebake,
-                layerWidth = size.width,
-                layerHeight = size.height,
-                hasValidSnapshotForKey = hasValidSnapshotFor(epoch, slotGen, size),
-                isCaptureInFlightForKey = isCaptureInFlightFor(epoch, slotGen, size),
+                isAttached, isLayer0Frozen, hasRecorded, pendingFullRecord, pendingSlotRebake,
+                size.width, size.height, hasValidSnapshotFor(epoch, slotGen, size), isCaptureInFlightFor(epoch, slotGen, size),
             )
         ) {
             return
         }
         captureJob?.cancel()
-        inFlightEpoch = epoch
-        inFlightSlotGen = slotGen
-        inFlightWidth = size.width
-        inFlightHeight = size.height
-        captureJob = scope.launch(Dispatchers.Main.immediate) {
-            val bitmap = try {
-                captureHardwareBitmap(bakedLayer, size.width, size.height, density, layoutDirection)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                null
+        inFlightEpoch = epoch; inFlightSlotGen = slotGen; inFlightWidth = size.width; inFlightHeight = size.height
+        captureJob = scope.launch {
+            awaitSettledFramesForFrozenSnapshot(SETTLE_FRAMES_BEFORE_CAPTURE)
+            if (!isStillValid()) return@launch
+            val bitmap = captureMutex.withLock {
+                if (!isStillValid()) return@withLock null
+                try {
+                    captureHardwareBitmap(bakedLayer, size.width, size.height, density, layoutDirection)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
+                }
             }
-            if (recordAttemptCompletion(epoch, slotGen, size, isStillValid()) && bitmap != null) {
-                onCaptured(bitmap)
-            }
+            if (recordAttemptCompletion(epoch, slotGen, size, isStillValid()) && bitmap != null) onCaptured(bitmap)
         }
     }
 
     fun invalidate(onCleared: () -> Unit) {
-        captureJob?.cancel()
-        captureJob = null
-        inFlightEpoch = Long.MIN_VALUE
-        hasCaptured = false
-        capturedEpoch = Long.MIN_VALUE
+        captureJob?.cancel(); captureJob = null
+        inFlightEpoch = Long.MIN_VALUE; hasCaptured = false; capturedEpoch = Long.MIN_VALUE
         onCleared()
     }
 
-    fun release(onCleared: () -> Unit) {
-        invalidate(onCleared)
-        val toShutdown = synchronized(executorLock) {
-            released = true
-            executor.also { executor = null }
-        }
-        toShutdown?.shutdown()
-    }
-
-    private fun ensureExecutor(): ExecutorService? = synchronized(executorLock) {
-        if (released) return null
-        executor ?: Executors.newSingleThreadExecutor { runnable ->
-            Thread(
-                {
-                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-                    runnable.run()
-                },
-                "am-frozen-glass-snap",
-            ).apply { isDaemon = true }
-        }.also { executor = it }
-    }
+    fun release(onCleared: () -> Unit) = invalidate(onCleared)
 
     private suspend fun captureHardwareBitmap(
         bakedLayer: GraphicsLayer,
@@ -403,6 +388,14 @@ internal class FrozenBackdropBitmapCache {
     }
 
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun detachAndCloseApi34Resources(res: Api34SnapshotResources) = runSafeApi34SnapshotTeardown(
+        discardRootDisplayList = { res.rootNode.discardDisplayList() },
+        detachRendererContentRoot = { if (!res.renderer.isClosed) res.renderer.setContentRoot(RenderNode("am-frozen-glass-detach")) },
+        closeRenderer = { if (!res.renderer.isClosed) res.renderer.close() },
+        closeBuffer = { if (!res.buffer.isClosed) res.buffer.close() },
+    )
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     private fun completeApi34SnapshotResult(
         result: HardwareBufferRenderer.RenderResult,
         res: Api34SnapshotResources,
@@ -418,15 +411,11 @@ internal class FrozenBackdropBitmapCache {
         }
         if (result.status == HardwareBufferRenderer.RenderResult.SUCCESS && isCallerActive && !res.buffer.isClosed) {
             Bitmap.wrapHardwareBuffer(res.buffer, ColorSpace.get(ColorSpace.Named.SRGB))?.asImageBitmap()
-        } else {
-            null
-        }
+        } else null
     } catch (_: Throwable) {
         null
     } finally {
-        if (!res.renderer.isClosed) res.renderer.close()
-        res.rootNode.discardDisplayList()
-        if (!res.buffer.isClosed) res.buffer.close()
+        detachAndCloseApi34Resources(res)
     }
 
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
@@ -437,7 +426,7 @@ internal class FrozenBackdropBitmapCache {
         density: Density,
         layoutDirection: LayoutDirection,
     ): ImageBitmap? {
-        val bgExecutor = ensureExecutor() ?: return null
+        val bgExecutor = sharedExecutor
         val res = prepareApi34Resources(bakedLayer, width, height, density, layoutDirection) ?: return null
         return suspendCancellableCoroutine { cont ->
             val submitted = try {
@@ -450,23 +439,26 @@ internal class FrozenBackdropBitmapCache {
                     }
                 true
             } catch (ce: CancellationException) {
-                if (!res.renderer.isClosed) res.renderer.close()
-                res.rootNode.discardDisplayList()
-                if (!res.buffer.isClosed) res.buffer.close()
+                detachAndCloseApi34Resources(res)
                 throw ce
             } catch (_: Throwable) {
                 false
             }
             if (!submitted) {
-                if (!res.renderer.isClosed) res.renderer.close()
-                res.rootNode.discardDisplayList()
-                if (!res.buffer.isClosed) res.buffer.close()
+                detachAndCloseApi34Resources(res)
                 if (cont.isActive) cont.resume(null)
             }
         }
     }
 
-    private companion object {
+    internal companion object {
         private const val FENCE_AWAIT_TIMEOUT_MS: Long = 250L
+        internal const val SETTLE_FRAMES_BEFORE_CAPTURE: Int = 2
+        internal val captureMutex: Mutex = Mutex()
+        private val sharedExecutor: ExecutorService by lazy {
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread({ Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND); runnable.run() }, "am-frozen-glass-snap").apply { isDaemon = true }
+            }
+        }
     }
 }

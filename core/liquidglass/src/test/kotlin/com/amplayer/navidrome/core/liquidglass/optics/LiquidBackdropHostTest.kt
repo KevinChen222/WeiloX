@@ -454,4 +454,45 @@ class LiquidBackdropHostTest {
         assertTrue(state.contentGen > gen1)
         assertTrue(state.frozenBitmap == null)
     }
+
+    @Test
+    fun `runSafeApi34SnapshotTeardown detaches rootNode before closing HardwareBufferRenderer and closes buffer last`() {
+        val order = mutableListOf<String>()
+        runSafeApi34SnapshotTeardown(
+            discardRootDisplayList = { order += "discard" },
+            detachRendererContentRoot = { order += "detach" },
+            closeRenderer = { order += "closeRenderer" },
+            closeBuffer = { order += "closeBuffer" },
+        )
+        assertTrue(
+            "Expected strict teardown order [discard, detach, closeRenderer, closeBuffer], got $order",
+            order == listOf("discard", "detach", "closeRenderer", "closeBuffer"),
+        )
+
+        // Fault in an earlier step still runs remaining teardown steps cleanly
+        val faultOrder = mutableListOf<String>()
+        runSafeApi34SnapshotTeardown(
+            discardRootDisplayList = { faultOrder += "discard"; throw IllegalStateException("discard") },
+            detachRendererContentRoot = { faultOrder += "detach" },
+            closeRenderer = { faultOrder += "closeRenderer" },
+            closeBuffer = { faultOrder += "closeBuffer" },
+        )
+        assertTrue(faultOrder == listOf("discard", "detach", "closeRenderer", "closeBuffer"))
+    }
+
+    @Test
+    fun `awaitSettledFramesForFrozenSnapshot waits 2 MonotonicFrameClock frames and never runs synchronously`() {
+        var frameTicks = 0
+        val fakeClock = object : androidx.compose.runtime.MonotonicFrameClock {
+            override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+                frameTicks += 1
+                return onFrame(frameTicks * 16_666_666L)
+            }
+        }
+        kotlinx.coroutines.runBlocking(fakeClock) {
+            awaitSettledFramesForFrozenSnapshot(FrozenBackdropBitmapCache.SETTLE_FRAMES_BEFORE_CAPTURE)
+        }
+        assertTrue("Expected 2 settled frames before GPU capture, got $frameTicks", frameTicks == 2)
+        assertFalse(FrozenBackdropBitmapCache.captureMutex.isLocked)
+    }
 }
