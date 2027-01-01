@@ -3,7 +3,10 @@ package com.amplayer.navidrome.core.miniplayer
 import androidx.compose.ui.geometry.Rect
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTallCardMorphMath
 import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.hypot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -37,6 +40,7 @@ class MiniPlayerDynamicArtworkMorphTest {
         d: Float = density,
         isDragging: Boolean = false,
         latched: Boolean = false,
+        useFullBleedStageCurve: Boolean = true,
     ): MiniPlayerMorphFrame {
         val stageRect = MiniPlayerDynamicMorphMath.computeDynamicStageRect(fullContainer, stageFraction)
         return MiniPlayerMorphEngine.computeFrame(
@@ -55,6 +59,7 @@ class MiniPlayerDynamicArtworkMorphTest {
             useCompactArtworkAnchor = false,
             expandedHandoffLatched = latched,
             maxArtworkCornerRatio = MiniPlayerDynamicMorphMath.MAX_DYNAMIC_ARTWORK_CORNER_RATIO,
+            useFullBleedStageCurve = useFullBleedStageCurve,
         )
     }
 
@@ -165,6 +170,23 @@ class MiniPlayerDynamicArtworkMorphTest {
                         dyn.dynamicLayerHandoffAlpha in 0f..1f,
                 )
 
+                val collapseGeom = MiniPlayerDynamicMorphMath.computeDynamicCollapseGeometry(
+                    u = bad,
+                    targetRect = stageRect,
+                    miniArtworkRect = regularMiniArtwork,
+                    coverDipYPx = bad,
+                )
+                assertTrue(
+                    "Dynamic collapse geometry must stay finite for $bad",
+                    collapseGeom.containerTopT in 0f..1f &&
+                        collapseGeom.containerSideT in 0f..1f &&
+                        collapseGeom.sizeT in 0f..1f &&
+                        collapseGeom.artworkRect.left.isFinite() &&
+                        collapseGeom.artworkRect.top.isFinite() &&
+                        collapseGeom.artworkRect.width >= 1f &&
+                        collapseGeom.artworkRect.height >= 1f,
+                )
+
                 val engineFrame = MiniPlayerMorphEngine.computeFrame(
                     rawProgress = bad,
                     direction = dir,
@@ -179,6 +201,7 @@ class MiniPlayerDynamicArtworkMorphTest {
                     densityPxPerDp = density,
                     isDragging = false,
                     maxArtworkCornerRatio = bad,
+                    useFullBleedStageCurve = true,
                 )
                 assertTrue("Engine artworkCornerDp must be finite >= 0 for $bad", engineFrame.artworkCornerDp.isFinite() && engineFrame.artworkCornerDp >= 0f)
             }
@@ -708,5 +731,289 @@ class MiniPlayerDynamicArtworkMorphTest {
         )
         assertEquals(MiniPlayerDynamicMorphIntent.COLLAPSE_OR_DRAG_FROM_EXPANDED, cache.latchedIntent)
         assertEquals(2, recordedIntents.size)
+    }
+
+    @Test
+    fun `dynamic collapse descends monotonically with straight trajectory and zero top hard-clamping across layouts and stageFractions`() {
+        data class CollapseLayout(
+            val label: String,
+            val miniContainer: Rect,
+            val miniArtwork: Rect,
+            val isRtl: Boolean,
+        )
+
+        val layouts = listOf(
+            CollapseLayout("regular-ltr", regularMiniContainer, regularMiniArtwork, isRtl = false),
+            CollapseLayout("compact-ltr", compactMiniContainer, compactMiniArtwork, isRtl = false),
+            CollapseLayout("regular-rtl", mirrorRtl(regularMiniContainer), mirrorRtl(regularMiniArtwork), isRtl = true),
+            CollapseLayout("compact-rtl", mirrorRtl(compactMiniContainer), mirrorRtl(compactMiniArtwork), isRtl = true),
+        )
+        val stageFractions = listOf(0.50f, 0.58f, 0.64f, 0.68f, 0.72f)
+        val steps = 200
+
+        for (layout in layouts) {
+            for (sf in stageFractions) {
+                val stageRect = MiniPlayerDynamicMorphMath.computeDynamicStageRect(fullRect, sf)
+                var prevTop = Float.NEGATIVE_INFINITY
+                var prevBottom = Float.NEGATIVE_INFINITY
+                var prevCenterY = Float.NEGATIVE_INFINITY
+                var prevStMidY = Float.NEGATIVE_INFINITY
+                var prevCenterX = if (layout.isRtl) Float.NEGATIVE_INFINITY else Float.POSITIVE_INFINITY
+                var prevCx = Float.NaN
+                var prevCy = Float.NaN
+                var minAngleDeg = Double.POSITIVE_INFINITY
+                var maxAngleDeg = Double.NEGATIVE_INFINITY
+
+                for (step in steps downTo 0) {
+                    val p = step.toFloat() / steps.toFloat()
+                    val u = (1f - p).coerceIn(0f, 1f)
+                    val frame = computeDynamicEngineFrame(
+                        rawProgress = p,
+                        direction = MiniPlayerMorphDirection.COLLAPSING,
+                        miniContainer = layout.miniContainer,
+                        miniArtwork = layout.miniArtwork,
+                        stageFraction = sf,
+                    )
+                    val art = frame.artworkRect
+                    val stageT = MiniPlayerDynamicMorphMath.computeDynamicStageTransform(
+                        artworkRect = art,
+                        stageWidthPx = stageRect.width,
+                        stageHeightPx = stageRect.height,
+                        progress = p,
+                    )
+                    val stMidY = stageT.translationY + stageRect.height * stageT.scale * 0.5f
+
+                    if (step < steps) {
+                        assertTrue(
+                            "${layout.label} sf=$sf p=$p artwork.top reversed ($prevTop -> ${art.top})",
+                            art.top - prevTop >= -0.05f,
+                        )
+                        assertTrue(
+                            "${layout.label} sf=$sf p=$p artwork.bottom reversed ($prevBottom -> ${art.bottom})",
+                            art.bottom - prevBottom >= -0.05f,
+                        )
+                        assertTrue(
+                            "${layout.label} sf=$sf p=$p artwork.center.y reversed ($prevCenterY -> ${art.center.y})",
+                            art.center.y - prevCenterY >= -0.05f,
+                        )
+                        assertTrue(
+                            "${layout.label} sf=$sf p=$p stMidY reversed ($prevStMidY -> $stMidY)",
+                            stMidY - prevStMidY >= -0.05f,
+                        )
+                        if (layout.isRtl) {
+                            assertTrue(
+                                "${layout.label} sf=$sf p=$p RTL center.x reversed ($prevCenterX -> ${art.center.x})",
+                                art.center.x - prevCenterX >= -0.05f,
+                            )
+                        } else {
+                            assertTrue(
+                                "${layout.label} sf=$sf p=$p LTR center.x reversed ($prevCenterX -> ${art.center.x})",
+                                art.center.x - prevCenterX <= 0.05f,
+                            )
+                        }
+
+                        val dx = (art.center.x - prevCx).toDouble()
+                        val dy = (art.center.y - prevCy).toDouble()
+                        if (hypot(dx, dy) > 0.1) {
+                            val angleDeg = atan2(dy, dx) * (180.0 / PI)
+                            minAngleDeg = minOf(minAngleDeg, angleDeg)
+                            maxAngleDeg = maxOf(maxAngleDeg, angleDeg)
+                        }
+                    }
+
+                    if (p in 0.05f..0.95f) {
+                        assertTrue(
+                            "${layout.label} sf=$sf p=$p artwork.top (${art.top}) too close to container.top (${frame.containerRect.top})",
+                            art.top > frame.containerRect.top + 1f,
+                        )
+                        val raw = MiniPlayerDynamicMorphMath.computeDynamicCollapseGeometry(
+                            u = u,
+                            targetRect = stageRect,
+                            miniArtworkRect = layout.miniArtwork,
+                            coverDipYPx = 0f,
+                        ).artworkRect
+                        assertEquals("${layout.label} sf=$sf p=$p zero clamp left", raw.left, art.left, 1e-3f)
+                        assertEquals("${layout.label} sf=$sf p=$p zero clamp top", raw.top, art.top, 1e-3f)
+                        assertEquals("${layout.label} sf=$sf p=$p zero clamp right", raw.right, art.right, 1e-3f)
+                        assertEquals("${layout.label} sf=$sf p=$p zero clamp bottom", raw.bottom, art.bottom, 1e-3f)
+                    }
+
+                    prevTop = art.top
+                    prevBottom = art.bottom
+                    prevCenterY = art.center.y
+                    prevStMidY = stMidY
+                    prevCenterX = art.center.x
+                    prevCx = art.center.x
+                    prevCy = art.center.y
+                }
+
+                val angleSpanDeg = maxAngleDeg - minAngleDeg
+                assertTrue(
+                    "${layout.label} sf=$sf trajectory angle span exceeded 2.0 deg (actual=$angleSpanDeg)",
+                    angleSpanDeg <= 2.0,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `dynamic collapse landing cushion stays contained with zero clamp and rebounds cleanly to rest`() {
+        val layouts = listOf(
+            Triple("regular-ltr", regularMiniContainer, regularMiniArtwork),
+            Triple("compact-ltr", compactMiniContainer, compactMiniArtwork),
+            Triple("regular-rtl", mirrorRtl(regularMiniContainer), mirrorRtl(regularMiniArtwork)),
+            Triple("compact-rtl", mirrorRtl(compactMiniContainer), mirrorRtl(compactMiniArtwork)),
+        )
+        val stageRect = MiniPlayerDynamicMorphMath.computeDynamicStageRect(fullRect, defaultStageFraction)
+
+        for ((label, miniContainer, miniArt) in layouts) {
+            var prevDipTop = miniArt.top
+            for (rawP in listOf(-0.003f, -0.02f, -0.05f, -0.14f)) {
+                val frame = computeDynamicEngineFrame(
+                    rawProgress = rawP,
+                    direction = MiniPlayerMorphDirection.COLLAPSING,
+                    miniContainer = miniContainer,
+                    miniArtwork = miniArt,
+                )
+                val lowerBreach = AmJellyPhysics.decomposeOvershoot(rawP).lowerBreach
+                val rawBottomDipPx = lowerBreach * 84f * density
+                val maxBottomDipPx = MiniPlayerMorphEngine.MAX_COLLAPSE_CUSHION_BOTTOM_DIP_DP * density
+                val cushionScale = if (rawBottomDipPx > maxBottomDipPx && rawBottomDipPx > 0f) maxBottomDipPx / rawBottomDipPx else 1f
+                val expectedDipY = lowerBreach * 80f * density * cushionScale
+                val raw = MiniPlayerDynamicMorphMath.computeDynamicCollapseGeometry(
+                    u = 1f,
+                    targetRect = stageRect,
+                    miniArtworkRect = miniArt,
+                    coverDipYPx = expectedDipY,
+                ).artworkRect
+
+                assertTrue("$label rawP=$rawP artwork must dip downward cleanly", frame.artworkRect.top > prevDipTop - 1e-3f)
+                assertTrue("$label rawP=$rawP artwork inside container.top", frame.artworkRect.top >= frame.containerRect.top + 1f)
+                assertTrue("$label rawP=$rawP artwork inside container.bottom", frame.artworkRect.bottom <= frame.containerRect.bottom - 1f)
+                assertEquals("$label rawP=$rawP zero cushion clamp left", raw.left, frame.artworkRect.left, 1e-3f)
+                assertEquals("$label rawP=$rawP zero cushion clamp top", raw.top, frame.artworkRect.top, 1e-3f)
+                assertEquals("$label rawP=$rawP zero cushion clamp right", raw.right, frame.artworkRect.right, 1e-3f)
+                assertEquals("$label rawP=$rawP zero cushion clamp bottom", raw.bottom, frame.artworkRect.bottom, 1e-3f)
+                prevDipTop = frame.artworkRect.top
+            }
+
+            val settled = computeDynamicEngineFrame(
+                rawProgress = 0f,
+                direction = MiniPlayerMorphDirection.COLLAPSING,
+                miniContainer = miniContainer,
+                miniArtwork = miniArt,
+            )
+            assertEquals("$label rest rebound top", miniArt.top, settled.artworkRect.top, 1e-3f)
+            assertEquals("$label rest rebound bottom", miniArt.bottom, settled.artworkRect.bottom, 1e-3f)
+        }
+    }
+
+    @Test
+    fun `static collapse curve and expanding geometry remain bit-for-bit unchanged and cancel rebound stays C0 continuous`() {
+        val heroArtwork = Rect(84f, 300f, 996f, 1212f)
+        val stageRect = MiniPlayerDynamicMorphMath.computeDynamicStageRect(fullRect, defaultStageFraction)
+
+        // 1. Default and explicit useFullBleedStageCurve=false keep exact legacy static COLLAPSING geometry
+        for (step in 0..100) {
+            val p = step / 100f
+            val defaultFrame = MiniPlayerMorphEngine.computeFrame(
+                rawProgress = p,
+                direction = MiniPlayerMorphDirection.COLLAPSING,
+                miniContainerRect = regularMiniContainer,
+                miniArtworkRect = regularMiniArtwork,
+                fullContainerRect = fullRect,
+                targetArtworkRect = heroArtwork,
+                miniCornerRadiusPx = regularMiniContainer.height * 0.5f,
+                screenCornerRadiusPx = screenCornerPx,
+                targetArtworkScale = 1f,
+                targetArtworkCornerDp = 12f,
+                densityPxPerDp = density,
+                isDragging = false,
+            )
+            val explicitFalse = MiniPlayerMorphEngine.computeFrame(
+                rawProgress = p,
+                direction = MiniPlayerMorphDirection.COLLAPSING,
+                miniContainerRect = regularMiniContainer,
+                miniArtworkRect = regularMiniArtwork,
+                fullContainerRect = fullRect,
+                targetArtworkRect = heroArtwork,
+                miniCornerRadiusPx = regularMiniContainer.height * 0.5f,
+                screenCornerRadiusPx = screenCornerPx,
+                targetArtworkScale = 1f,
+                targetArtworkCornerDp = 12f,
+                densityPxPerDp = density,
+                isDragging = false,
+                useFullBleedStageCurve = false,
+            )
+            assertEquals("Default param must match useFullBleedStageCurve=false at p=$p", explicitFalse, defaultFrame)
+
+            // Verify legacy static topCollapseT (c1=0.24, c2=0.86) is untouched
+            val u = 1f - p
+            val expectedTop = fullRect.top + (regularMiniContainer.top - fullRect.top) * AmJellyPhysics.cubicBezier1D(u, 0.24f, 0.86f)
+            assertEquals("Static container top curve must stay unchanged at p=$p", expectedTop, defaultFrame.containerRect.top, 1e-3f)
+        }
+
+        // 2. EXPANDING is bit-for-bit identical regardless of useFullBleedStageCurve
+        for (rawP in listOf(0f, 0.08f, 0.25f, 0.50f, 0.75f, 0.95f, 0.996f, 1f, 1.04f)) {
+            val expTrue = computeDynamicEngineFrame(rawP, MiniPlayerMorphDirection.EXPANDING, useFullBleedStageCurve = true)
+            val expFalse = computeDynamicEngineFrame(rawP, MiniPlayerMorphDirection.EXPANDING, useFullBleedStageCurve = false)
+            assertEquals("EXPANDING must be unchanged at p=$rawP", expFalse, expTrue)
+        }
+
+        // 3. Mid-collapse drag & predictive-back cancel rebound across Regular/Compact x LTR/RTL maintains < 0.01px C0 continuity
+        val manualDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) = Unit
+        }
+        val state = MiniPlayerSheetState(
+            scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + manualDispatcher),
+        )
+        val layouts = listOf(
+            Triple("regular-ltr", regularMiniContainer, regularMiniArtwork),
+            Triple("compact-ltr", compactMiniContainer, compactMiniArtwork),
+            Triple("regular-rtl", mirrorRtl(regularMiniContainer), mirrorRtl(regularMiniArtwork)),
+            Triple("compact-rtl", mirrorRtl(compactMiniContainer), mirrorRtl(compactMiniArtwork)),
+        )
+        for ((label, miniContainer, miniArt) in layouts) {
+            for (cancelP in listOf(0.96f, 0.75f, 0.55f, 0.48f, 0.25f)) {
+                state.beginInteractiveDrag(fromExpanded = true)
+                kotlinx.coroutines.runBlocking { state.snapProgress(cancelP) }
+                val pre = computeDynamicEngineFrame(
+                    rawProgress = cancelP,
+                    direction = state.geometryDirection,
+                    miniContainer = miniContainer,
+                    miniArtwork = miniArt,
+                    isDragging = state.isDragging,
+                    latched = state.expandedHandoffLatched,
+                )
+                state.cancelCollapseToExpanded()
+                val post = computeDynamicEngineFrame(
+                    rawProgress = cancelP,
+                    direction = state.geometryDirection,
+                    miniContainer = miniContainer,
+                    miniArtwork = miniArt,
+                    isDragging = state.isDragging,
+                    latched = state.expandedHandoffLatched,
+                )
+                assertEquals("$label cancel p=$cancelP container.left", pre.containerRect.left, post.containerRect.left, 0.01f)
+                assertEquals("$label cancel p=$cancelP container.top", pre.containerRect.top, post.containerRect.top, 0.01f)
+                assertEquals("$label cancel p=$cancelP container.right", pre.containerRect.right, post.containerRect.right, 0.01f)
+                assertEquals("$label cancel p=$cancelP container.bottom", pre.containerRect.bottom, post.containerRect.bottom, 0.01f)
+                assertEquals("$label cancel p=$cancelP artwork.left", pre.artworkRect.left, post.artworkRect.left, 0.01f)
+                assertEquals("$label cancel p=$cancelP artwork.top", pre.artworkRect.top, post.artworkRect.top, 0.01f)
+                assertEquals("$label cancel p=$cancelP artwork.right", pre.artworkRect.right, post.artworkRect.right, 0.01f)
+                assertEquals("$label cancel p=$cancelP artwork.bottom", pre.artworkRect.bottom, post.artworkRect.bottom, 0.01f)
+                assertEquals("$label cancel p=$cancelP artworkCornerDp", pre.artworkCornerDp, post.artworkCornerDp, 0.01f)
+
+                val settledBack = computeDynamicEngineFrame(
+                    rawProgress = 1f,
+                    direction = state.geometryDirection,
+                    miniContainer = miniContainer,
+                    miniArtwork = miniArt,
+                    isDragging = false,
+                    latched = true,
+                )
+                assertEquals("$label cancel settle stageRect", stageRect, settledBack.artworkRect)
+            }
+        }
     }
 }

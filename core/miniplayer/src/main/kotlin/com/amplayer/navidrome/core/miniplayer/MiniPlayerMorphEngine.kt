@@ -213,6 +213,7 @@ object MiniPlayerMorphEngine {
         useCompactArtworkAnchor: Boolean = false,
         expandedHandoffLatched: Boolean = false,
         maxArtworkCornerRatio: Float = 0.5f,
+        useFullBleedStageCurve: Boolean = false,
     ): MiniPlayerMorphFrame {
         @Suppress("UNUSED_VARIABLE")
         val keepCompatParam = horizontalProgress
@@ -301,21 +302,20 @@ object MiniPlayerMorphEngine {
             morphSurfaceAlpha = 1f
         } else {
             val u = (1f - p).coerceIn(0f, 1f)
-            val topCollapseT = AmJellyPhysics.cubicBezier1D(u, 0.24f, 0.86f)
-            val sideCollapseT = AmJellyPhysics.smootherstep((u / 0.90f).coerceIn(0f, 1f))
+            val rawBottomDipPx = lowerBreach * 84f * dp
+            val maxBottomDipPx = MAX_COLLAPSE_CUSHION_BOTTOM_DIP_DP * dp
+            val cushionScale = if (rawBottomDipPx > maxBottomDipPx && rawBottomDipPx > 0f) maxBottomDipPx / rawBottomDipPx else 1f
+            val coverDipYPx = lowerBreach * 80f * dp * cushionScale
+            val dynamicCollapse = if (useFullBleedStageCurve) {
+                MiniPlayerDynamicMorphMath.computeDynamicCollapseGeometry(u, effTargetRect, miniArtworkRect, coverDipYPx)
+            } else null
+            val topCollapseT = dynamicCollapse?.containerTopT ?: AmJellyPhysics.cubicBezier1D(u, 0.24f, 0.86f)
+            val sideCollapseT = dynamicCollapse?.containerSideT ?: AmJellyPhysics.smootherstep((u / 0.90f).coerceIn(0f, 1f))
             // Clear the bottom dock zone before the dock emerges into its resting position.
             val bottomCollapseT = AmJellyPhysics.smootherstep((u / 0.65f).coerceIn(0f, 1f))
-            val smoothLowerBreach = lowerBreach
-            val rawBottomDipPx = smoothLowerBreach * 84f * dp
-            val maxBottomDipPx = MAX_COLLAPSE_CUSHION_BOTTOM_DIP_DP * dp
-            val cushionScale = if (rawBottomDipPx > maxBottomDipPx && rawBottomDipPx > 0f) {
-                maxBottomDipPx / rawBottomDipPx
-            } else {
-                1f
-            }
-            val topDipPx = smoothLowerBreach * 76f * dp * cushionScale
+            val topDipPx = lowerBreach * 76f * dp * cushionScale
             val bottomJellyCradlePx = rawBottomDipPx * cushionScale
-            val sideJellySpreadPx = smoothLowerBreach * 5.0f * dp * cushionScale
+            val sideJellySpreadPx = lowerBreach * 5.0f * dp * cushionScale
 
             val baseLeft = lerp(fullContainerRect.left, miniContainerRect.left, sideCollapseT)
             val baseRight = lerp(fullContainerRect.right, miniContainerRect.right, sideCollapseT)
@@ -327,7 +327,7 @@ object MiniPlayerMorphEngine {
             val cTop = baseTop + topDipPx
             val cBottom = (baseBottom + bottomJellyCradlePx).coerceAtMost(fullContainerRect.bottom)
             containerRect = Rect(cLeft, cTop, cRight.coerceAtLeast(cLeft + 1f), cBottom.coerceAtLeast(cTop + 1f))
-            containerJelly = AmJellyPhysics.computeCollapseBoundaryJelly(smoothLowerBreach)
+            containerJelly = AmJellyPhysics.computeCollapseBoundaryJelly(lowerBreach)
 
             val midCorner = maxOf(miniCornerRadiusPx, screenCornerRadiusPx)
             val rawCorner = if (u < 0.5f) {
@@ -343,20 +343,19 @@ object MiniPlayerMorphEngine {
                 rawCorner.coerceIn(0f, maxLegalCorner)
             }
 
-            // Cover glides directly & cleanly into resting MiniPlayer thumbnail slot (zero sideways
-            // J-hook detour), staying above the fading title row early (`c1 = 0.10`) before
-            // matching containerRect's downward momentum (`c2 = 0.84`) into the landing cushion.
-            val coverXCollapseT = AmJellyPhysics.smootherstep(u)
-            val coverYCollapseT = AmJellyPhysics.cubicBezier1D(u, 0.10f, 0.84f)
-            sizeT = AmJellyPhysics.smootherstep(p)
-
-            val coverDipYPx = smoothLowerBreach * 80f * dp * cushionScale
-
-            val cx = lerp(effTargetRect.center.x, miniArtworkRect.center.x, coverXCollapseT)
-            val cy = lerp(effTargetRect.center.y, miniArtworkRect.center.y, coverYCollapseT) + coverDipYPx
-            val w = lerp(miniArtworkRect.width, effTargetRect.width, sizeT)
-            val h = lerp(miniArtworkRect.height, effTargetRect.height, sizeT)
-            rawArtworkRect = Rect(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f)
+            if (dynamicCollapse != null) {
+                sizeT = dynamicCollapse.sizeT
+                rawArtworkRect = dynamicCollapse.artworkRect
+            } else {
+                val coverXCollapseT = AmJellyPhysics.smootherstep(u)
+                val coverYCollapseT = AmJellyPhysics.cubicBezier1D(u, 0.10f, 0.84f)
+                sizeT = AmJellyPhysics.smootherstep(p)
+                val cx = lerp(effTargetRect.center.x, miniArtworkRect.center.x, coverXCollapseT)
+                val cy = lerp(effTargetRect.center.y, miniArtworkRect.center.y, coverYCollapseT) + coverDipYPx
+                val w = lerp(miniArtworkRect.width, effTargetRect.width, sizeT)
+                val h = lerp(miniArtworkRect.height, effTargetRect.height, sizeT)
+                rawArtworkRect = Rect(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f)
+            }
 
             // Staggered after outer vessel returns ([0.54, 0.18]): MiniPlayer chrome starts
             // revealing at p = 0.38 and reaches full 1.0f at p = 0.12 before resting handoff.

@@ -265,6 +265,9 @@ adb -s "$SERIAL" shell '
 adb -s "$SERIAL" exec-out "content read --uri content://com.amplayer.navidrome.debug/v1/artifacts/$REQ_ID" > "${REQ_ID}.zip"
 ```
 
+> [!WARNING]
+> **区分两套时钟（防读取 `screen.mp4` 越界）**：`steps.jsonl` 记录的是**会话相对时钟**（`tStartMs` / `tEndMs` 包含 `prepare -> start` 准备间隙，常见 `2500–3800ms`），而 `screen.mp4` 往往仅覆盖执行期（常见总时长 `1.5–2.5s`）；`video-index.jsonl` 才是**视频内 PTS 时钟**。解析、抽帧或读取 `screen.mp4` 前，务必先确认录制落盘完整，并以 `video-index.jsonl` 的 `summary.durationMs` 及步骤 `frameRange.startPtsMs` / `endPtsMs` 计算时间窗（保证 `0 <= StartTime < durationMs`、`EndTime <= durationMs` 且留 `100–200ms` 余量；严禁直接套用 `steps.jsonl` 的 `tStartMs`/`tEndMs`，避免越界导致 `HTTP 400 INVALID_MEDIA / 2011`）。总时长 `< 5s` 的短视频优先直接从 `0ms` 起读。
+
 ---
 
 ## 6. 可选回环 MCP 适配器

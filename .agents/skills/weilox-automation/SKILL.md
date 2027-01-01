@@ -38,6 +38,7 @@ description: >-
 2. **会话与探测**：调用 `content://com.amplayer.navidrome.debug` 的 `session_status` / `start_session`、`/v1/capabilities`、`/v1/state`、`/v1/targets`、`/v1/visible`。
 3. **导航、交互与采集**：优先使用 `plan` / `goto` / `act` / `wait` / `assert` / `invoke` 与 `prepare` + `start`（`trace`/`shots`/`video`）；流式热装 `.wlxplugin` 走 `content://com.amplayer.navidrome.plugins/v1/install/<REQ_ID>`。
 4. **Shell 转义避坑**：含 `&` 的 URI 须双层引用（`"'content://...?a=1&b=2'"`）；含冒号的 JSON 参数优先用 `argsJsonB64` 或转义 `\:` 后远端单引号包裹。完整命令见 [ADB_AUTOMATION_GUIDE.md](../../../docs/ADB_AUTOMATION_GUIDE.md)。
+5. **录屏 `video` 时间轴避坑**：解析或读取 `video` 采集产出的 `screen.mp4` 前，必须确认录制任务已完全落盘，并**以 `video-index.jsonl` 中的 `summary.durationMs` 与步骤级 `frameRange.startPtsMs` / `endPtsMs` 作为视频内时间轴**（严格保证 `0 <= StartTime < durationMs` 且 `EndTime <= durationMs`，预留 `100–200ms` 余量）。**严禁**将 `steps.jsonl` 的会话相对时间戳 `tStartMs` / `tEndMs`（含 `prepare -> start` 间隙，常见 `2500–3800ms`，而 `screen.mp4` 总时长常仅 `1.5–2.5s`）直接传入抽帧或媒体读取工具（防越界触发 `HTTP 400 INVALID_MEDIA / 2011`）；总时长 `< 5s` 的短视频优先从 `0ms` 开始读取。
 
 ## 交付前校验
 

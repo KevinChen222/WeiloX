@@ -90,6 +90,7 @@ private class MorphFrameMemo {
     private var lastTargetCornerDp: Float = Float.NaN
     private var lastUseCompactAnchor: Boolean = false
     private var lastMaxArtworkCornerRatio: Float = Float.NaN
+    private var lastUseFullBleedStageCurve: Boolean = false
     private var lastFrame: MiniPlayerMorphFrame? = null
 
     private var lastOpticalProgressBits: Int = 0
@@ -110,6 +111,7 @@ private class MorphFrameMemo {
         targetCornerDp: Float,
         useCompactAnchor: Boolean,
         maxArtworkCornerRatio: Float = 0.5f,
+        useFullBleedStageCurve: Boolean = false,
         compute: () -> MiniPlayerMorphFrame,
     ): MiniPlayerMorphFrame {
         val cached = lastFrame
@@ -126,7 +128,8 @@ private class MorphFrameMemo {
             targetScale == lastTargetScale &&
             targetCornerDp == lastTargetCornerDp &&
             useCompactAnchor == lastUseCompactAnchor &&
-            maxArtworkCornerRatio == lastMaxArtworkCornerRatio
+            maxArtworkCornerRatio == lastMaxArtworkCornerRatio &&
+            useFullBleedStageCurve == lastUseFullBleedStageCurve
         ) {
             return cached
         }
@@ -143,6 +146,7 @@ private class MorphFrameMemo {
         lastTargetCornerDp = targetCornerDp
         lastUseCompactAnchor = useCompactAnchor
         lastMaxArtworkCornerRatio = maxArtworkCornerRatio
+        lastUseFullBleedStageCurve = useFullBleedStageCurve
         lastFrame = computed
         return computed
     }
@@ -384,12 +388,7 @@ fun UnifiedMiniPlayerHost(
         } else {
             MiniPlayerDynamicMorphMath.DEFAULT_STAGE_FRACTION
         }
-        val dynamicStageRect = if (isDynamicTallCardMode) {
-            MiniPlayerDynamicMorphMath.computeDynamicStageRect(fullRect, dynamicStageFraction)
-        } else {
-            null
-        }
-
+        val dynamicStageRect = if (isDynamicTallCardMode) MiniPlayerDynamicMorphMath.computeDynamicStageRect(fullRect, dynamicStageFraction) else null
         val activeTarget = MiniPlayerMorphEngine.resolveSharedArtworkTarget(
             useCompactArtworkAnchor = useCompactArtworkAnchor,
             compactArtworkBounds = resolvedCompactRect,
@@ -397,23 +396,14 @@ fun UnifiedMiniPlayerHost(
             isPlaying = resolvedMiniData.isPlaying,
         )
         val effectiveTargetRect = dynamicStageRect ?: activeTarget?.rect ?: resolvedHeroRect
-        val effectiveTargetScale = if (isDynamicTallCardMode) {
-            1f
-        } else {
-            activeTarget?.settledScale ?: if (resolvedMiniData.isPlaying) 1f else 0.78f
-        }
+        val effectiveTargetScale = if (isDynamicTallCardMode) 1f else activeTarget?.settledScale ?: if (resolvedMiniData.isPlaying) 1f else 0.78f
         val effectiveTargetCornerDp = if (isDynamicTallCardMode) {
             MiniPlayerDynamicMorphMath.DYNAMIC_ARTWORK_TARGET_CORNER_DP
         } else {
             activeTarget?.settledVisualCornerDp ?: (12f * effectiveTargetScale)
         }
-        val effectiveMaxArtworkCornerRatio = if (isDynamicTallCardMode) {
-            MiniPlayerDynamicMorphMath.MAX_DYNAMIC_ARTWORK_CORNER_RATIO
-        } else {
-            0.5f
-        }
-        val miniCornerRadiusPx = (resolvedMiniContainerRect.height * 0.5f)
-            .coerceAtLeast(1f)
+        val effectiveMaxArtworkCornerRatio = if (isDynamicTallCardMode) MiniPlayerDynamicMorphMath.MAX_DYNAMIC_ARTWORK_CORNER_RATIO else 0.5f
+        val miniCornerRadiusPx = (resolvedMiniContainerRect.height * 0.5f).coerceAtLeast(1f)
 
         val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         val frameMemo = remember { MorphFrameMemo() }
@@ -431,6 +421,7 @@ fun UnifiedMiniPlayerHost(
             targetCornerDp = effectiveTargetCornerDp,
             useCompactAnchor = useCompactArtworkAnchor,
             maxArtworkCornerRatio = effectiveMaxArtworkCornerRatio,
+            useFullBleedStageCurve = isDynamicTallCardMode,
         ) {
             MiniPlayerMorphEngine.computeFrame(
                 rawProgress = sheetState.progress,
@@ -449,6 +440,7 @@ fun UnifiedMiniPlayerHost(
                 useCompactArtworkAnchor = useCompactArtworkAnchor,
                 expandedHandoffLatched = sheetState.expandedHandoffLatched,
                 maxArtworkCornerRatio = effectiveMaxArtworkCornerRatio,
+                useFullBleedStageCurve = isDynamicTallCardMode,
             )
         }
         fun currentDynamicFrame(): MiniPlayerDynamicMorphFrame = dynamicFrameMemo.getOrCompute(

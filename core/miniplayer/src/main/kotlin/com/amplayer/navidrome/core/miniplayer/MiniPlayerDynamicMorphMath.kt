@@ -19,6 +19,18 @@ data class DynamicStageTransform(
 )
 
 /**
+ * Synchronized full-bleed dynamic collapse geometry keeping `artworkRect` naturally nested inside
+ * the shrinking Liquid Glass vessel without top-edge hard-clamping.
+ */
+@Immutable
+data class DynamicCollapseGeometry(
+    val containerTopT: Float,
+    val containerSideT: Float,
+    val artworkRect: Rect,
+    val sizeT: Float,
+)
+
+/**
  * Single-frame 120Hz material and handoff alpha state for the unified Liquid Glass dynamic
  * artwork MiniPlayer <-> Now Playing morph (geometry is owned by [MiniPlayerMorphEngine]).
  */
@@ -58,6 +70,13 @@ object MiniPlayerDynamicMorphMath {
     const val VESSEL_COLLAPSE_LENS_MAX_PROGRESS: Float = 0.24f
     const val VESSEL_LENS_MIN_ALPHA: Float = 0.02f
 
+    const val COLLAPSE_CONTAINER_TOP_C1: Float = 0.30f
+    const val COLLAPSE_CONTAINER_TOP_C2: Float = 0.88f
+    const val COLLAPSE_CONTAINER_SIDE_C1: Float = 0.28f
+    const val COLLAPSE_CONTAINER_SIDE_C2: Float = 0.90f
+    const val COLLAPSE_ARTWORK_C1: Float = 0.36f
+    const val COLLAPSE_ARTWORK_C2: Float = 0.94f
+
     private val SETTLED_LATCHED_FRAME = MiniPlayerDynamicMorphFrame(
         meltBackdropAlpha = 1f,
         solidCoverAlpha = 0f,
@@ -74,6 +93,39 @@ object MiniPlayerDynamicMorphMath {
         val fullHeight = (sanitizeCoord(fullContainerRect.bottom) - top).coerceAtLeast(1f)
         val safeFraction = if (stageFraction.isFinite()) stageFraction.coerceIn(0.1f, 1f) else DEFAULT_STAGE_FRACTION
         return Rect(left, top, right, top + (fullHeight * safeFraction).coerceAtLeast(1f))
+    }
+
+    /**
+     * Computes synchronized full-bleed dynamic collapse curves (`artT` leads `containerTopT` and
+     * `containerSideT` across `u in (0, 1)`) and linearly interpolates all 4 edges from
+     * [targetRect] to [miniArtworkRect] before applying landing cushion [coverDipYPx].
+     */
+    fun computeDynamicCollapseGeometry(
+        u: Float,
+        targetRect: Rect,
+        miniArtworkRect: Rect,
+        coverDipYPx: Float = 0f,
+    ): DynamicCollapseGeometry {
+        val safeU = sanitizeUnit(u)
+        val safeDipY = sanitizeCoord(coverDipYPx)
+        val containerTopT = AmJellyPhysics.cubicBezier1D(safeU, COLLAPSE_CONTAINER_TOP_C1, COLLAPSE_CONTAINER_TOP_C2)
+        val containerSideT = AmJellyPhysics.cubicBezier1D(safeU, COLLAPSE_CONTAINER_SIDE_C1, COLLAPSE_CONTAINER_SIDE_C2)
+        val artT = AmJellyPhysics.cubicBezier1D(safeU, COLLAPSE_ARTWORK_C1, COLLAPSE_ARTWORK_C2)
+        val left = lerp(sanitizeCoord(targetRect.left), sanitizeCoord(miniArtworkRect.left), artT)
+        val top = lerp(sanitizeCoord(targetRect.top), sanitizeCoord(miniArtworkRect.top), artT) + safeDipY
+        val right = lerp(sanitizeCoord(targetRect.right), sanitizeCoord(miniArtworkRect.right), artT)
+        val bottom = lerp(sanitizeCoord(targetRect.bottom), sanitizeCoord(miniArtworkRect.bottom), artT) + safeDipY
+        return DynamicCollapseGeometry(
+            containerTopT = containerTopT,
+            containerSideT = containerSideT,
+            artworkRect = Rect(
+                left = left,
+                top = top,
+                right = right.coerceAtLeast(left + 1f),
+                bottom = bottom.coerceAtLeast(top + 1f),
+            ),
+            sizeT = (1f - artT).coerceIn(0f, 1f),
+        )
     }
 
     /**
