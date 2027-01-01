@@ -149,6 +149,29 @@ internal const val FROZEN_TO_LIVE_DISSOLVE_DURATION_MS: Int =
 internal const val FROZEN_DISSOLVE_VISIBLE_EPSILON: Float =
     AnimatedArtworkPlaybackGate.FROZEN_DISSOLVE_VISIBLE_EPSILON
 
+/**
+ * `256px` capture cap for Now Playing collapse/pull-down readbacks: reduces pixel volume by 2.25x
+ * vs `384px` (matching `cb49df94`'s 256px close-capture budget) while staying crisp across Frame 0
+ * full-width morph handoff and same-album `AlbumDetail` adoption.
+ */
+internal const val NOW_PLAYING_COLLAPSE_MORPH_FRAME_MAX_DIM_PX: Int = 256
+
+/** Selects `256px` for collapse/pull-down freezes and keeps `384px` for stationary pause/sub-view holds. */
+internal fun resolveNowPlayingFreezeCaptureMaxDimPx(
+    enteringCollapseOrDrag: Boolean,
+    isSheetCollapsing: Boolean,
+): Int = if (enteringCollapseOrDrag || isSheetCollapsing) {
+    NOW_PLAYING_COLLAPSE_MORPH_FRAME_MAX_DIM_PX
+} else {
+    MORPH_FROZEN_FRAME_MAX_DIM_PX
+}
+
+/** Defers `AndroidView(FeatheredAnimatedArtworkView)` inflation until `isMorphSettled`, then keeps it mounted. */
+internal fun shouldMountNowPlayingLiveTextureStage(
+    hasMountedLiveTexture: Boolean,
+    isMorphSettled: Boolean,
+): Boolean = hasMountedLiveTexture || isMorphSettled
+
 internal fun shouldRunDeferredNowPlayingWarmCapture(
     isMorphSettled: Boolean,
     isDecoderFirstFrameLive: Boolean,
@@ -217,11 +240,15 @@ internal fun BindNowPlayingPlayerHandoff(
         val pageState = binding.pageState
         val frameHolder = binding.frameHolder
         if (isActive && albumKey != null && requestKey != null) {
+            val freshPaused = frameHolder.hasFreshPausedFrameFor(requestKey)
+            val resolvedFrame = frameHolder.pausedCurrentFrameFor(requestKey) ?: activeFrozenFrame
             runtime.playerHandoff.register(
-                token = token, albumKey = albumKey, frameBitmap = activeFrozenFrame,
+                token = token, albumKey = albumKey, frameBitmap = resolvedFrame,
                 edgeSample = pageState.edgeSample, edgeMargins = pageState.edgeMargins,
                 videoAspectRatio = videoAspectRatio, mediaUrl = pageState.spec?.preferredVideoUrl(preferTall = true),
                 frameProvider = freezeAndCaptureFrame ?: { frameHolder.pausedCurrentFrameFor(requestKey) ?: activeFrozenFrame },
+                hasFreshPausedFrame = freshPaused,
+                onCapturedFrame = { frameHolder.stagePausedCurrentFrame(requestKey, it) },
             )
         } else {
             runtime.playerHandoff.unregister(token)

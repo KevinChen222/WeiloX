@@ -18,6 +18,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkDecoderState
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkOwner
+import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkVideoPoolPolicy
 import com.amplayer.navidrome.core.source.PluginAnimatedArtworkSpec
 import com.amplayer.navidrome.data.AnimatedArtworkPrefsSnapshot
 import kotlinx.coroutines.Dispatchers
@@ -169,6 +170,7 @@ class NowPlayingAnimatedArtworkHandoffSlot internal constructor(
         token: Any, albumKey: String, frameBitmap: ImageBitmap? = null,
         edgeSample: AnimatedArtworkEdgeSample? = null, edgeMargins: VideoEdgeMargins = VideoEdgeMargins(),
         videoAspectRatio: Float? = null, mediaUrl: String? = null, frameProvider: (() -> ImageBitmap?)? = null,
+        hasFreshPausedFrame: Boolean = false, onCapturedFrame: ((ImageBitmap) -> Unit)? = null,
     ) {
         if (albumKey.isBlank()) return
         val normalizedUrl = mediaUrl?.takeIf { it.isNotBlank() }
@@ -178,7 +180,7 @@ class NowPlayingAnimatedArtworkHandoffSlot internal constructor(
             }
             activeEntry = PlayerAnimatedArtworkHandoffEntry(
                 token, albumKey, normalizedUrl, frameBitmap, frameProvider, edgeSample, edgeMargins,
-                AnimatedArtworkWarmCache.sanitizeVideoAspectRatio(videoAspectRatio),
+                AnimatedArtworkWarmCache.sanitizeVideoAspectRatio(videoAspectRatio), hasFreshPausedFrame, onCapturedFrame,
             )
         }
     }
@@ -220,8 +222,14 @@ class NowPlayingAnimatedArtworkHandoffSlot internal constructor(
     internal fun captureForCollapseHandoff(albumKey: String?, mediaUrl: String? = null): LiveAnimatedArtworkHandoffPayload? {
         val entry = synchronized(lock) { activeEntry } ?: return null
         if (!entryMatches(entry, albumKey, mediaUrl)) return null
-        val captured = try { entry.frameProvider?.invoke() } catch (_: Throwable) { null }
         val resolvedUrl = entry.mediaUrl ?: mediaUrl?.takeIf { it.isNotBlank() }
+        val freshExisting = entry.frameBitmap?.takeIf { entry.hasFreshPausedFrame && isBitmapValid(it) }
+        val captured = freshExisting ?: try { entry.frameProvider?.invoke() } catch (_: Throwable) { null }?.also { bmp ->
+            if (isBitmapValid(bmp)) {
+                synchronized(lock) { if (activeEntry === entry) activeEntry = entry.copy(frameBitmap = bmp, hasFreshPausedFrame = true) }
+                entry.onCapturedFrame?.invoke(bmp)
+            }
+        }
         if (captured != null && resolvedUrl != null) publishFrozenFrame(entry.albumKey, resolvedUrl, captured, "collapse_handoff")
         return LiveAnimatedArtworkHandoffPayload(
             entry.albumKey, entry.mediaUrl, captured ?: entry.frameBitmap, entry.edgeSample, entry.edgeMargins, entry.videoAspectRatio,
@@ -344,6 +352,7 @@ internal fun peekActiveDynamicSnapshotFromSlots(
     viewportAspectRatio: Float = 0.45f,
     intent: MiniPlayerDynamicMorphIntent = MiniPlayerDynamicMorphIntent.COLLAPSE_OR_DRAG_FROM_EXPANDED,
     onCollapseOrDragPausePlayer: (() -> Unit)? = null,
+    onExpandPauseAlbum: (() -> Unit)? = null,
 ): MiniPlayerDynamicArtworkSnapshot? {
     if (song == null || !prefs.enabled) return null
     val albumKey = buildAnimatedArtworkAlbumKey(song)
@@ -358,6 +367,7 @@ internal fun peekActiveDynamicSnapshotFromSlots(
         val needsFallbackFrame = warmHit?.posterBitmap == null
         liveHit = liveHandoff.peekFor(albumKey = albumKey, mediaUrl = warmUrl, captureFrame = needsFallbackFrame)
             ?.takeIf { it.albumKey == albumKey }
+        onExpandPauseAlbum?.invoke()
         playerHit = if (needsFallbackFrame && liveHit?.frameBitmap == null) {
             playerHandoff.peekFor(albumKey = albumKey, mediaUrl = warmUrl, captureFrame = false)?.takeIf { it.albumKey == albumKey }
         } else null
@@ -382,32 +392,24 @@ internal fun peekActiveDynamicSnapshotFromSlots(
     )
 }
 
-/**
- * Synchronous Frame-0 intent-aware snapshot lookup for MiniPlayer <-> Now Playing tall-card morphs:
- * - [MiniPlayerDynamicMorphIntent.EXPAND_FROM_MINI]: prefers `WarmCache.firstFramePoster` (frame 0).
- * - [MiniPlayerDynamicMorphIntent.COLLAPSE_OR_DRAG_FROM_EXPANDED]: immediately pauses `PLAYER` and
- *   captures/reuses exact `384px` `pausedCurrentFrame` via `playerHandoff`.
- */
+/** Synchronous Frame-0 intent-aware snapshot lookup for MiniPlayer <-> Now Playing morphs. */
 internal fun AnimatedArtworkRuntime.peekActiveDynamicSnapshotForSongSync(
-    song: Song?,
-    fallbackStaticBitmap: Bitmap? = null,
-    viewportAspectRatio: Float = 0.45f,
+    song: Song?, fallbackStaticBitmap: Bitmap? = null, viewportAspectRatio: Float = 0.45f,
     prefs: AnimatedArtworkPrefsSnapshot = preferencesRepository.latestSnapshot,
     intent: MiniPlayerDynamicMorphIntent = MiniPlayerDynamicMorphIntent.COLLAPSE_OR_DRAG_FROM_EXPANDED,
     pauseReason: String = AnimatedArtworkPlaybackGate.REASON_TRANSITION_SCALING,
 ): MiniPlayerDynamicArtworkSnapshot? = peekActiveDynamicSnapshotFromSlots(
-    song = song,
-    prefs = prefs,
-    playerHandoff = playerHandoff,
-    liveHandoff = liveHandoff,
+    song = song, prefs = prefs, playerHandoff = playerHandoff, liveHandoff = liveHandoff,
     decoderState = videoPool.state.value,
     warmLookup = { includePoster -> lookupCachedForSongSync(song, prefs, includePoster = includePoster, loadPosterFromRamOnly = true) },
     fallbackStaticEdgeProvider = { fallbackStaticBitmap?.let(::extractEdgeSampleFromBitmap) },
-    viewportAspectRatio = viewportAspectRatio,
-    intent = intent,
+    viewportAspectRatio = viewportAspectRatio, intent = intent,
     onCollapseOrDragPausePlayer = {
-        if (videoPool.state.value.owner == AnimatedArtworkOwner.PLAYER) {
-            videoPool.pauseOwner(AnimatedArtworkOwner.PLAYER, pauseReason)
+        if (videoPool.state.value.owner == AnimatedArtworkOwner.PLAYER) videoPool.pauseOwner(AnimatedArtworkOwner.PLAYER, pauseReason)
+    },
+    onExpandPauseAlbum = {
+        if (videoPool.state.value.owner == AnimatedArtworkOwner.ALBUM) {
+            videoPool.pauseOwner(AnimatedArtworkOwner.ALBUM, AnimatedArtworkVideoPoolPolicy.REASON_OCCLUDED_BY_NOW_PLAYING)
         }
     },
 )

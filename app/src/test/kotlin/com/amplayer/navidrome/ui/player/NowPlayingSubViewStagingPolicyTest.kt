@@ -274,4 +274,60 @@ class NowPlayingSubViewStagingPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun `shouldMountStaticFluidBackdrop defers cold AGSL init during dynamic expand and mounts immediately on fallback or sub-view`() {
+        // Dynamic portrait Controls during expand & first post-settle frames: skip cold AGSL init
+        assertFalse(
+            NowPlayingSubViewStagingPolicy.shouldMountStaticFluidBackdrop(
+                hasMountedFluidBackdrop = false, isDynamicArtworkVisualActive = true, isWideLayout = false,
+                hasErrorMessage = false, isSubViewControls = true, detailProgress = 0f, postSettleWarmReady = false,
+            ),
+        )
+        // Once post-settle quiet frames pass, warm-mount silently behind opaque dynamic melt
+        assertTrue(
+            NowPlayingSubViewStagingPolicy.shouldMountStaticFluidBackdrop(
+                hasMountedFluidBackdrop = false, isDynamicArtworkVisualActive = true, isWideLayout = false,
+                hasErrorMessage = false, isSubViewControls = true, detailProgress = 0f, postSettleWarmReady = true,
+            ),
+        )
+        // Once mounted, stays mounted across drag/collapse/track transitions
+        assertTrue(
+            NowPlayingSubViewStagingPolicy.shouldMountStaticFluidBackdrop(
+                hasMountedFluidBackdrop = true, isDynamicArtworkVisualActive = true, isWideLayout = false,
+                hasErrorMessage = false, isSubViewControls = true, detailProgress = 0f, postSettleWarmReady = false,
+            ),
+        )
+        // Static track, landscape, error banner, or Lyrics/Queue entry mount immediately on Frame 0
+        assertTrue(
+            NowPlayingSubViewStagingPolicy.shouldMountStaticFluidBackdrop(
+                hasMountedFluidBackdrop = false, isDynamicArtworkVisualActive = false, isWideLayout = false,
+                hasErrorMessage = false, isSubViewControls = true, detailProgress = 0f, postSettleWarmReady = false,
+            ),
+        )
+        assertTrue(
+            NowPlayingSubViewStagingPolicy.shouldMountStaticFluidBackdrop(
+                hasMountedFluidBackdrop = false, isDynamicArtworkVisualActive = true, isWideLayout = true,
+                hasErrorMessage = false, isSubViewControls = true, detailProgress = 0f, postSettleWarmReady = false,
+            ),
+        )
+        assertTrue(
+            NowPlayingSubViewStagingPolicy.shouldMountStaticFluidBackdrop(
+                hasMountedFluidBackdrop = false, isDynamicArtworkVisualActive = true, isWideLayout = false,
+                hasErrorMessage = true, isSubViewControls = true, detailProgress = 0f, postSettleWarmReady = false,
+            ),
+        )
+        assertTrue(
+            NowPlayingSubViewStagingPolicy.shouldMountStaticFluidBackdrop(
+                hasMountedFluidBackdrop = false, isDynamicArtworkVisualActive = true, isWideLayout = false,
+                hasErrorMessage = false, isSubViewControls = false, detailProgress = 0f, postSettleWarmReady = false,
+            ),
+        )
+        assertTrue(
+            NowPlayingSubViewStagingPolicy.shouldMountStaticFluidBackdrop(
+                hasMountedFluidBackdrop = false, isDynamicArtworkVisualActive = true, isWideLayout = false,
+                hasErrorMessage = false, isSubViewControls = true, detailProgress = 0.05f, postSettleWarmReady = false,
+            ),
+        )
+    }
 }

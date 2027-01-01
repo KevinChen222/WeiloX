@@ -75,10 +75,10 @@ internal fun reconcileNowPlayingFrame0PlaybackState(collected: PlaybackUiState, 
     return if (sameSong && collected.isPlaying == syncSnapshot.isPlaying) collected else syncSnapshot
 }
 
-/** True while Now Playing is expanding or expanded over browse screens, requiring immediate ALBUM pause. */
+/** True while the Now Playing overlay is visible so ALBUM stays frozen until finalizeCollapseHandoff(). */
 internal fun shouldClaimNowPlayingArtworkOcclusion(
     isVisible: Boolean, isExpanded: Boolean, morphDirection: MiniPlayerMorphDirection,
-): Boolean = isVisible && (isExpanded || morphDirection == MiniPlayerMorphDirection.EXPANDING)
+): Boolean = isVisible
 
 /** Resolves full-window pixel aspect ratio (including system bars) matching fullscreen NowPlaying. */
 internal fun resolveFullWindowViewportAspect(
@@ -171,7 +171,7 @@ internal fun AppShellPlayerOverlayHost(
     val shouldOccludeAlbumArtwork = shouldClaimNowPlayingArtworkOcclusion(
         playerSheetState.isVisible, playerSheetState.isExpanded, playerSheetState.morphDirection,
     )
-    LaunchedEffect(animatedArtworkRuntime, shouldOccludeAlbumArtwork) {
+    SideEffect {
         animatedArtworkRuntime?.setNowPlayingOverlayOccluding(shouldOccludeAlbumArtwork)
     }
     DisposableEffect(animatedArtworkRuntime) {

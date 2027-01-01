@@ -274,4 +274,65 @@ class PlayerFrozenFrameHandoffTest {
         val ratio1x1 = (drag1x1.first * drag1x1.second).toFloat() / (close1x1.first * close1x1.second).toFloat()
         assertEquals(4.0f, ratio1x1, 1e-4f)
     }
+
+    @Test
+    fun `captureForCollapseHandoff reuses fresh paused frame in 0ms and deduplicates repeat collapse captures back to frameHolder`() {
+        val recycled = mutableSetOf<ImageBitmap>()
+        val slot = NowPlayingAnimatedArtworkHandoffSlot(isBitmapValid = { it !in recycled && it.width > 0 && it.height > 0 })
+        val frameHolder = NowPlayingAnimatedFrameHolder()
+        val token = Any()
+        val albumKey = "plugin:navidrome@1:alb_lover"
+        val requestKey = "$albumKey:player"
+        val mediaUrl = "https://cdn.example.com/lover.mp4"
+        val freshPausedFrame = fakeImageBitmap(288, 384)
+        val liveCapturedFrame = fakeImageBitmap(192, 256)
+
+        // 1. Audio already paused with fresh paused frame -> 0ms reuse with 0 frameProvider calls
+        var providerCalls = 0
+        slot.register(
+            token = token, albumKey = albumKey, frameBitmap = freshPausedFrame, mediaUrl = mediaUrl,
+            frameProvider = { providerCalls++; liveCapturedFrame },
+            hasFreshPausedFrame = true,
+            onCapturedFrame = { frameHolder.stagePausedCurrentFrame(requestKey, it) },
+        )
+        val reused = slot.captureForCollapseHandoff(albumKey)
+        assertSame(freshPausedFrame, reused!!.frameBitmap)
+        assertEquals("Fresh paused frame must reuse in 0ms without TextureView.getBitmap()", 0, providerCalls)
+        assertSame(freshPausedFrame, slot.publishedFrozenFrame?.frameBitmap)
+
+        // 2. Live playback collapse -> captures ONCE, syncs frameHolder fresh, and deduplicates second call to 0ms
+        slot.clearPublishedFrozenFrame()
+        frameHolder.clearFrame()
+        slot.register(
+            token = token, albumKey = albumKey, frameBitmap = freshPausedFrame, mediaUrl = mediaUrl,
+            frameProvider = { providerCalls++; liveCapturedFrame },
+            hasFreshPausedFrame = false,
+            onCapturedFrame = { frameHolder.stagePausedCurrentFrame(requestKey, it) },
+        )
+        val firstCapture = slot.captureForCollapseHandoff(albumKey)
+        assertSame(liveCapturedFrame, firstCapture!!.frameBitmap)
+        assertEquals(1, providerCalls)
+        assertTrue(
+            "Capture must sync back into NowPlayingAnimatedFrameHolder so needsImmediateCapture skips duplicate readback",
+            frameHolder.hasFreshPausedFrameFor(requestKey),
+        )
+        assertSame(liveCapturedFrame, frameHolder.pausedCurrentFrameFor(requestKey))
+
+        val secondCapture = slot.captureForCollapseHandoff(albumKey)
+        assertSame(liveCapturedFrame, secondCapture!!.frameBitmap)
+        assertEquals("Repeat collapse capture must deduplicate without invoking frameProvider twice", 1, providerCalls)
+
+        // 3. Recycled fresh frame safely falls back to frameProvider instead of returning invalid bitmap
+        recycled += liveCapturedFrame
+        val fallbackFrame = fakeImageBitmap(192, 256)
+        slot.register(
+            token = token, albumKey = albumKey, frameBitmap = liveCapturedFrame, mediaUrl = mediaUrl,
+            frameProvider = { providerCalls++; fallbackFrame },
+            hasFreshPausedFrame = true,
+            onCapturedFrame = { frameHolder.stagePausedCurrentFrame(requestKey, it) },
+        )
+        val recovered = slot.captureForCollapseHandoff(albumKey)
+        assertSame(fallbackFrame, recovered!!.frameBitmap)
+        assertEquals(2, providerCalls)
+    }
 }

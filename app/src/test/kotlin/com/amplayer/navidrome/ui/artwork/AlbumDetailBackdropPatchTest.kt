@@ -1,9 +1,11 @@
 package com.amplayer.navidrome.ui.artwork
 
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionState
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkTopBorderDetector
 import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkVideoPoolPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -157,5 +159,40 @@ class AlbumDetailBackdropPatchTest {
         assertTrue(eval(isDecoderActivelyDecoding = false || hasPredictivePreCapture))
         assertFalse(eval(isDecoderActivelyDecoding = false || hasPredictivePreCapture, isScrollInProgress = true))
         assertFalse(eval(isDecoderActivelyDecoding = false || hasPredictivePreCapture, isListSettledAtTop = false))
+    }
+
+    @Test
+    fun `isAlbumDetailIdleDynamicSignalActive keeps idle freeze latched across Now Playing occlusion and releases post-collapse`() {
+        val pausedUnoccluded = AnimatedArtworkPageState(
+            transition = AnimatedArtworkTransitionState(),
+            spec = null, edgeSample = null, albumMeltSpec = null, nowPlayingMeltSpec = null, videoAspectRatio = null,
+            isDecoderActivelyDecoding = false,
+            gateDecision = AnimatedArtworkPlaybackGateDecision(
+                shouldDecodeNow = false, pauseReason = AnimatedArtworkPlaybackGate.REASON_TRANSITION_SCALING,
+                playStartMode = AnimatedArtworkPlayStartMode.RESUME_IN_PLACE,
+                displayFrameRole = AnimatedArtworkDisplayFrameRole.PAUSED_CURRENT_FRAME,
+            ),
+        )
+        val occludedByGate = pausedUnoccluded.copy(
+            gateDecision = pausedUnoccluded.gateDecision.copy(
+                pauseReason = AnimatedArtworkVideoPoolPolicy.REASON_OCCLUDED_BY_NOW_PLAYING,
+            ),
+        )
+        val activelyDecoding = pausedUnoccluded.copy(isDecoderActivelyDecoding = true)
+
+        assertTrue(isAlbumDetailIdleDynamicSignalActive(activelyDecoding, hasPredictiveBackPreCapturedFrame = false))
+        assertTrue(isAlbumDetailIdleDynamicSignalActive(pausedUnoccluded, hasPredictiveBackPreCapturedFrame = true))
+        assertTrue(
+            "Frame-0 synchronous nowPlayingExpanded must keep AlbumDetail backdrops frozen before gate recomposes",
+            isAlbumDetailIdleDynamicSignalActive(pausedUnoccluded, hasPredictiveBackPreCapturedFrame = false, runtimeNowPlayingExpanded = true),
+        )
+        assertTrue(
+            "Gate REASON_OCCLUDED_BY_NOW_PLAYING must keep AlbumDetail backdrops frozen through expand/settled/collapse",
+            isAlbumDetailIdleDynamicSignalActive(occludedByGate, hasPredictiveBackPreCapturedFrame = false),
+        )
+        assertFalse(
+            "Post-collapse (nowPlayingExpanded=false, decoder not yet resumed) releases freeze for 1 clean refresh frame",
+            isAlbumDetailIdleDynamicSignalActive(pausedUnoccluded, hasPredictiveBackPreCapturedFrame = false, runtimeNowPlayingExpanded = false),
+        )
     }
 }

@@ -25,6 +25,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkTopBorderDetector
 import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkVideoPoolPolicy
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import kotlin.math.roundToInt
 
@@ -184,6 +185,20 @@ internal fun DrawScope.drawSuppressedDynamicBackdropTopBand(
         }
     }
 }
+
+/**
+ * Keeps idle-at-top dynamic backdrop freeze latched while Now Playing occludes Album Detail
+ * (expand, settled, and collapse) so pausing `ALBUM` on Frame 0 of Now Playing expand never
+ * unfreezes and re-records `activeGlassBackdrop` or `AppShellBrowseHost.liquidBackdrop`.
+ */
+internal fun isAlbumDetailIdleDynamicSignalActive(
+    pageState: AnimatedArtworkPageState,
+    hasPredictiveBackPreCapturedFrame: Boolean,
+    runtimeNowPlayingExpanded: Boolean = false,
+): Boolean = pageState.isDecoderActivelyDecoding ||
+    hasPredictiveBackPreCapturedFrame ||
+    runtimeNowPlayingExpanded ||
+    pageState.gateDecision.pauseReason == AnimatedArtworkVideoPoolPolicy.REASON_OCCLUDED_BY_NOW_PLAYING
 
 /**
  * Pure gate deciding whether `AlbumDetailScreen` is eligible to latch Layer-0 idle dynamic freeze:

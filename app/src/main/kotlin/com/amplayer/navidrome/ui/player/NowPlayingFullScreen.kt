@@ -532,6 +532,10 @@ fun NowPlayingFullScreen(
         uiController.subView == NowPlayingSubView.CONTROLS, detailProgress,
         remember(animatedArtwork.pageState.handoffProgressProvider) { { animatedArtwork.pageState.handoffProgressProvider() > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD } },
     )
+    val mountStaticFluidBackdrop = rememberNowPlayingStaticFluidBackdropMounted(
+        isMorphSettled, animatedArtwork.pageState.isVisualDynamicActive, isWideLayout,
+        playbackState.errorMessage != null, uiController.subView == NowPlayingSubView.CONTROLS, detailProgress,
+    )
     val stageMediaState = NowPlayingStageMediaState(currentSong, playbackState, playbackSettings, lyricsState, mediaInfo, ambient)
     ProvideNowPlayingLyricsSessionCache(currentSongKey) {
         CompositionLocalProvider(
@@ -553,7 +557,7 @@ fun NowPlayingFullScreen(
                             isDarkTheme = colors.isDark, isOledMode = colors.isOled, isWideLayout = isWideLayout,
                             detailProgressProvider = { detailProgress.value },
                             isPausedByModal = isLyricsAutoHideBlocked || isAnchoredOverlayMounted,
-                            cacheFramesAcrossHighRefresh = isLyricsHighRefreshBurstActive,
+                            cacheFramesAcrossHighRefresh = isLyricsHighRefreshBurstActive, mountFluidCanvas = mountStaticFluidBackdrop,
                             modifier = Modifier.fillMaxSize().liquidGlassSource(
                                 backdrop = activeNowPlayingBackdrop, enabled = isInternalBackdropNeeded,
                                 invalidationEpoch = lyricsBackdropInvalidationEpoch, syncStandaloneConsumers = true,
@@ -885,33 +889,29 @@ fun NowPlayingFullScreen(
 
 @Composable
 private fun NowPlayingBackdropLayer(
-    ambient: AmbientArtworkState,
-    coverArtId: String,
-    isPlaying: Boolean,
-    isExpanded: Boolean,
-    isDarkTheme: Boolean,
-    isOledMode: Boolean,
-    isWideLayout: Boolean,
-    detailProgressProvider: () -> Float,
-    isPausedByModal: Boolean,
-    cacheFramesAcrossHighRefresh: Boolean = false,
-    modifier: Modifier = Modifier,
+    ambient: AmbientArtworkState, coverArtId: String, isPlaying: Boolean, isExpanded: Boolean,
+    isDarkTheme: Boolean, isOledMode: Boolean, isWideLayout: Boolean,
+    detailProgressProvider: () -> Float, isPausedByModal: Boolean,
+    cacheFramesAcrossHighRefresh: Boolean = false, mountFluidCanvas: Boolean = true, modifier: Modifier = Modifier,
 ) {
     Box(modifier = modifier) {
-        FluidArtworkBackground(
-            palette = ambient.palette, coverArtId = coverArtId, isPlaying = isPlaying, isExpanded = isExpanded,
-            isDarkTheme = isDarkTheme, isOledMode = isOledMode, darkenBoost = if (isWideLayout) 0.14f else 0f,
-            isPausedByModal = isPausedByModal, artworkBitmap = ambient.bitmap,
-            cacheFramesAcrossHighRefresh = cacheFramesAcrossHighRefresh, modifier = Modifier.fillMaxSize(),
-        )
-        if (!isWideLayout) {
-            Box(
-                modifier = Modifier.fillMaxSize().drawBehind {
-                    val p = detailProgressProvider()
-                    val alpha = if (p.isFinite()) 0.25f * p.coerceIn(0f, 1f) else 0f
-                    if (alpha > 0.002f) drawRect(Color.Black.copy(alpha = alpha))
-                },
+        if (mountFluidCanvas) {
+            FluidArtworkBackground(
+                palette = ambient.palette, coverArtId = coverArtId, isPlaying = isPlaying, isExpanded = isExpanded,
+                isDarkTheme = isDarkTheme, isOledMode = isOledMode, darkenBoost = if (isWideLayout) 0.14f else 0f,
+                isPausedByModal = isPausedByModal, artworkBitmap = ambient.bitmap,
+                cacheFramesAcrossHighRefresh = cacheFramesAcrossHighRefresh, modifier = Modifier.fillMaxSize(),
             )
+        } else {
+            val fallback = ambient.palette.fluidAnchors.firstOrNull() ?: if (isDarkTheme || isOledMode) Color(0xFF141418) else Color(0xFF5D6570)
+            Box(Modifier.fillMaxSize().background(fallback))
+        }
+        if (!isWideLayout) {
+            Box(Modifier.fillMaxSize().drawBehind {
+                val p = detailProgressProvider()
+                val alpha = if (p.isFinite()) 0.25f * p.coerceIn(0f, 1f) else 0f
+                if (alpha > 0.002f) drawRect(Color.Black.copy(alpha = alpha))
+            })
         }
     }
 }

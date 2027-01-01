@@ -94,6 +94,7 @@ import com.amplayer.navidrome.ui.artwork.LocalAlbumHeroAnimatedHandoffProgress
 import com.amplayer.navidrome.ui.artwork.SyncAlbumDetailIdleDynamicAtTop
 import com.amplayer.navidrome.ui.artwork.computeAlbumDetailBackdropPatchEpoch
 import com.amplayer.navidrome.ui.artwork.drawSuppressedDynamicBackdropTopBand
+import com.amplayer.navidrome.ui.artwork.isAlbumDetailIdleDynamicSignalActive
 import com.amplayer.navidrome.ui.artwork.rememberAlbumDetailAnimatedArtworkState
 import com.amplayer.navidrome.ui.artwork.shouldAllowAlbumDetailIdleDynamicFreeze
 import com.amplayer.navidrome.ui.artwork.rememberAlbumDetailCornerGlassSpecProvider
@@ -480,11 +481,10 @@ fun AlbumDetailScreen(
                         isScrollInProgress = listState.isScrollInProgress, isListSettledAtTop = isListSettledAtTop(),
                         isBackdropCrossfading = isBackdropCrossfading, isNavTransitioning = isNavTransitioning,
                         showArtworkViewer = showArtworkViewer, isLoading = isLoading, isLoadingMoreSongs = isLoadingMoreSongs,
-                        isDecoderActivelyDecoding = animatedArtworkState.isDecoderActivelyDecoding || zoomController?.hasPredictiveBackPreCapturedFrame == true,
+                        isDecoderActivelyDecoding = isAlbumDetailIdleDynamicSignalActive(animatedArtworkState, zoomController?.hasPredictiveBackPreCapturedFrame == true, animatedArtworkRuntime?.nowPlayingExpanded?.value == true),
                         handoffProgress = animatedArtworkState.handoffProgressProvider(),
                     )
-                },
-                isDarkTheme = isDarkTheme, isOledMode = colors.isOled, backdropColor = albumBackdrop.backgroundColor,
+                }, isDarkTheme = isDarkTheme, isOledMode = colors.isOled, backdropColor = albumBackdrop.backgroundColor,
                 contentKey = if (errorMessage.isNullOrBlank()) songs.size else -songs.size - 1,
             )
             val backingVisibilityModifier = if (suppressDynamicStageBackingProvider != null) {
@@ -498,7 +498,7 @@ fun AlbumDetailScreen(
                         freezeRecording = {
                             val suppressed = suppressDynamicStageBackingProvider?.invoke() == true
                             val isIdleDynamicAtTop = !listState.isScrollInProgress && isListSettledAtTop() && !isBackdropCrossfading &&
-                                (animatedArtworkState.isDecoderActivelyDecoding || zoomController?.hasPredictiveBackPreCapturedFrame == true) && animatedArtworkState.handoffProgressProvider() >= 0.99f
+                                isAlbumDetailIdleDynamicSignalActive(animatedArtworkState, zoomController?.hasPredictiveBackPreCapturedFrame == true, animatedArtworkRuntime?.nowPlayingExpanded?.value == true) && animatedArtworkState.handoffProgressProvider() >= 0.99f
                             resolveAlbumDetailBackdropFreezeState(
                                 shouldFreezeBackdrop, suppressed, suppressed && zoomController?.phase == JellyZoomPhase.OPENING,
                                 dynamicBackdropWasSuppressed, isIdleDynamicAtTop,

@@ -4,9 +4,11 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -86,6 +88,28 @@ internal object NowPlayingSubViewStagingPolicy {
         if (!isPortraitSubViewActive) return false
         val p = if (detailProgress.isFinite()) detailProgress.coerceIn(0f, 1f) else 0f
         return p >= 0f || hasPassedDeferFrame
+    }
+
+    /**
+     * Defers cold `FluidArtworkBackground` (AGSL `RuntimeShader` + `PowerManager`/`Settings`
+     * observer IPC) while full-bleed dynamic artwork covers portrait Controls during expand morph
+     * and for 2 quiet post-settle VSync frames, eliminating Frame-0 expand GPU/main-thread spikes
+     * without delaying static, landscape, error, or Lyrics/Queue fallback.
+     */
+    fun shouldMountStaticFluidBackdrop(
+        hasMountedFluidBackdrop: Boolean,
+        isDynamicArtworkVisualActive: Boolean,
+        isWideLayout: Boolean,
+        hasErrorMessage: Boolean,
+        isSubViewControls: Boolean,
+        detailProgress: Float,
+        postSettleWarmReady: Boolean,
+    ): Boolean {
+        if (hasMountedFluidBackdrop) return true
+        if (!isDynamicArtworkVisualActive) return true
+        if (isWideLayout || hasErrorMessage || !isSubViewControls) return true
+        if (detailProgress.isFinite() && detailProgress > 0.002f) return true
+        return postSettleWarmReady
     }
 }
 
@@ -184,4 +208,50 @@ internal fun rememberDynamicSubViewPauseBlocking(
     NowPlayingSubViewStagingPolicy.shouldPauseDynamicArtworkForSubView(
         isPortraitSubViewActive = isPortraitSubViewActive,
     )
+}
+
+/**
+ * Defers cold static AGSL fluid backdrop initialization across dynamic expand morphs and 2 quiet
+ * post-settle frames so `TextureView` mount and AGSL shader compile never stack in the same frame,
+ * while immediately mounting on static tracks, landscape, errors, or Lyrics/Queue entry.
+ */
+@Composable
+internal fun rememberNowPlayingStaticFluidBackdropMounted(
+    isMorphSettled: Boolean,
+    isDynamicArtworkVisualActive: Boolean,
+    isWideLayout: Boolean,
+    hasErrorMessage: Boolean,
+    isSubViewControls: Boolean,
+    detailProgress: Animatable<Float, AnimationVector1D>,
+): Boolean {
+    var hasMounted by remember { mutableStateOf(false) }
+    var postSettleWarmReady by remember { mutableStateOf(false) }
+    LaunchedEffect(isMorphSettled, isDynamicArtworkVisualActive) {
+        if (hasMounted || !isDynamicArtworkVisualActive) return@LaunchedEffect
+        if (!isMorphSettled) {
+            postSettleWarmReady = false
+            return@LaunchedEffect
+        }
+        repeat(NowPlayingSubViewStagingPolicy.DETAIL_PANEL_DEFER_FRAME_COUNT) { withFrameNanos { } }
+        postSettleWarmReady = true
+    }
+    val shouldMount by remember(
+        isDynamicArtworkVisualActive, isWideLayout, hasErrorMessage, isSubViewControls, detailProgress,
+    ) {
+        derivedStateOf {
+            NowPlayingSubViewStagingPolicy.shouldMountStaticFluidBackdrop(
+                hasMountedFluidBackdrop = hasMounted,
+                isDynamicArtworkVisualActive = isDynamicArtworkVisualActive,
+                isWideLayout = isWideLayout,
+                hasErrorMessage = hasErrorMessage,
+                isSubViewControls = isSubViewControls,
+                detailProgress = detailProgress.value,
+                postSettleWarmReady = postSettleWarmReady,
+            )
+        }
+    }
+    if (shouldMount && !hasMounted) {
+        SideEffect { hasMounted = true }
+    }
+    return shouldMount
 }

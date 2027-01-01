@@ -1258,7 +1258,7 @@ class AnimatedArtworkContractAndAutomationTest {
         val synchronizedCollected = freshSync.copy(durationMs = 180_000L)
         assertTrue(reconcileNowPlayingFrame0PlaybackState(synchronizedCollected, freshSync) === synchronizedCollected)
 
-        // 3. Overlay occlusion claims ALBUM pause on Frame 0 of EXPANDING and releases on collapse
+        // 3. Overlay occlusion stays latched throughout EXPANDING, expanded, and COLLAPSING until isVisible=false (finalizeCollapseHandoff)
         assertTrue(
             "Frame 0 of expand (isVisible=true, isExpanded=false, EXPANDING) must immediately claim occlusion",
             shouldClaimNowPlayingArtworkOcclusion(
@@ -1274,7 +1274,8 @@ class AnimatedArtworkContractAndAutomationTest {
                 morphDirection = MiniPlayerMorphDirection.COLLAPSING,
             ),
         )
-        assertFalse(
+        assertTrue(
+            "Mid-collapse (isVisible=true, isExpanded=false, COLLAPSING) must keep underlying ALBUM frozen until finalizeCollapseHandoff()",
             shouldClaimNowPlayingArtworkOcclusion(
                 isVisible = true,
                 isExpanded = false,
@@ -1286,6 +1287,13 @@ class AnimatedArtworkContractAndAutomationTest {
                 isVisible = false,
                 isExpanded = false,
                 morphDirection = MiniPlayerMorphDirection.EXPANDING,
+            ),
+        )
+        assertFalse(
+            shouldClaimNowPlayingArtworkOcclusion(
+                isVisible = false,
+                isExpanded = false,
+                morphDirection = MiniPlayerMorphDirection.COLLAPSING,
             ),
         )
 

@@ -484,4 +484,65 @@ class AnimatedArtworkLiveHandoffTest {
             ),
         )
     }
+
+    @Test
+    fun `EXPAND_FROM_MINI invokes synchronous onExpandPauseAlbum callback while COLLAPSE_OR_DRAG only invokes player pause`() {
+        val (song, album) = sampleSongAndAlbum()
+        val albumKey = buildAnimatedArtworkAlbumKey(song)
+        val prefs = AnimatedArtworkPrefsSnapshot(enabled = true)
+        val mediaUrl = "https://cdn.example.com/lover-3x4.mp4"
+        val firstFramePoster = fakeImageBitmap()
+        val albumSlot = AnimatedArtworkLiveHandoffSlot()
+        val playerSlot = NowPlayingAnimatedArtworkHandoffSlot()
+        val warmHit = WarmCachedArtwork(
+            cacheKey = AnimatedArtworkWarmCache.buildCacheKey(album, listOf(song), prefs),
+            spec = PluginAnimatedArtworkSpec(tallVideoUrl = mediaUrl, aspectRatio = 0.75f),
+            edgeSample = sampleEdge(Color(0xFF502020)), posterBitmap = firstFramePoster,
+            videoAspectRatio = 0.75f, posterCapturedAtFrameZero = true,
+        )
+
+        var expandPauseAlbumCalls = 0
+        var collapsePausePlayerCalls = 0
+        val expandSnap = peekActiveDynamicSnapshotFromSlots(
+            song = song, prefs = prefs, playerHandoff = playerSlot, liveHandoff = albumSlot,
+            decoderState = AnimatedArtworkDecoderState(owner = AnimatedArtworkOwner.ALBUM, requestKey = "$albumKey:album"),
+            warmLookup = { warmHit },
+            intent = MiniPlayerDynamicMorphIntent.EXPAND_FROM_MINI,
+            onCollapseOrDragPausePlayer = { collapsePausePlayerCalls++ },
+            onExpandPauseAlbum = { expandPauseAlbumCalls++ },
+        )
+        assertNotNull(expandSnap)
+        assertEquals("EXPAND_FROM_MINI must synchronously pause underlying ALBUM decoder", 1, expandPauseAlbumCalls)
+        assertEquals(0, collapsePausePlayerCalls)
+
+        val collapseSnap = peekActiveDynamicSnapshotFromSlots(
+            song = song, prefs = prefs, playerHandoff = playerSlot, liveHandoff = albumSlot,
+            decoderState = AnimatedArtworkDecoderState(owner = AnimatedArtworkOwner.PLAYER, requestKey = "$albumKey:player"),
+            warmLookup = { warmHit },
+            intent = MiniPlayerDynamicMorphIntent.COLLAPSE_OR_DRAG_FROM_EXPANDED,
+            onCollapseOrDragPausePlayer = { collapsePausePlayerCalls++ },
+            onExpandPauseAlbum = { expandPauseAlbumCalls++ },
+        )
+        assertNotNull(collapseSnap)
+        assertEquals("COLLAPSE_OR_DRAG must not invoke onExpandPauseAlbum", 1, expandPauseAlbumCalls)
+        assertEquals(1, collapsePausePlayerCalls)
+
+        // Capture max-dim & live TextureView stage deferral invariants for NowPlaying
+        assertEquals(256, NOW_PLAYING_COLLAPSE_MORPH_FRAME_MAX_DIM_PX)
+        assertEquals(
+            NOW_PLAYING_COLLAPSE_MORPH_FRAME_MAX_DIM_PX,
+            resolveNowPlayingFreezeCaptureMaxDimPx(enteringCollapseOrDrag = true, isSheetCollapsing = false),
+        )
+        assertEquals(
+            NOW_PLAYING_COLLAPSE_MORPH_FRAME_MAX_DIM_PX,
+            resolveNowPlayingFreezeCaptureMaxDimPx(enteringCollapseOrDrag = false, isSheetCollapsing = true),
+        )
+        assertEquals(
+            MORPH_FROZEN_FRAME_MAX_DIM_PX,
+            resolveNowPlayingFreezeCaptureMaxDimPx(enteringCollapseOrDrag = false, isSheetCollapsing = false),
+        )
+        assertFalse(shouldMountNowPlayingLiveTextureStage(hasMountedLiveTexture = false, isMorphSettled = false))
+        assertTrue(shouldMountNowPlayingLiveTextureStage(hasMountedLiveTexture = false, isMorphSettled = true))
+        assertTrue(shouldMountNowPlayingLiveTextureStage(hasMountedLiveTexture = true, isMorphSettled = false))
+    }
 }

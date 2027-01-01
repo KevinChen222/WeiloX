@@ -14,7 +14,8 @@ internal data class PlayerAnimatedArtworkHandoffEntry(
     val token: Any, val albumKey: String, val mediaUrl: String?,
     val frameBitmap: ImageBitmap?, val frameProvider: (() -> ImageBitmap?)?,
     val edgeSample: AnimatedArtworkEdgeSample?, val edgeMargins: VideoEdgeMargins = VideoEdgeMargins(),
-    val videoAspectRatio: Float? = null,
+    val videoAspectRatio: Float? = null, val hasFreshPausedFrame: Boolean = false,
+    val onCapturedFrame: ((ImageBitmap) -> Unit)? = null,
 )
 
 private val playerHandoffSlotsLock = Any()

@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkFeatheredFrozenFrame
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkMeltGradientCanvas
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import com.amplayer.navidrome.core.designsystem.components.NowPlayingBaseMeltCanvas
@@ -205,9 +206,11 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
     val prevSheetDragging = remember(requestKey) { booleanArrayOf(isSheetDragging) }
     val prevSheetCollapsing = remember(requestKey) { booleanArrayOf(isSheetCollapsing) }
     var warmRecordedForKey by remember(requestKey) { mutableStateOf(false) }
+    var hasMountedLiveTexture by remember(requestKey) { mutableStateOf(false) }
+    val shouldMountLiveTexture = shouldMountNowPlayingLiveTextureStage(hasMountedLiveTexture, isMorphSettled)
 
-    fun capturePausedMorphFrameNow(): ImageBitmap? =
-        stageHandle.captureLiveFrameBitmap(MORPH_FROZEN_FRAME_MAX_DIM_PX)
+    fun capturePausedMorphFrameNow(maxDimPx: Int = MORPH_FROZEN_FRAME_MAX_DIM_PX): ImageBitmap? =
+        stageHandle.captureLiveFrameBitmap(maxDimPx)
 
     fun captureWarmFirstFrameNow(): ImageBitmap? =
         stageHandle.captureLiveFrameBitmap(DEFAULT_FROZEN_FRAME_MAX_DIM_PX)
@@ -290,7 +293,9 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
         justLostLiveDecoder = justLostLiveDecoder,
         hasFreshPausedFrame = frameHolder.hasFreshPausedFrameFor(requestKey),
     )
-    val immediateCaptured = if (needsImmediateCapture) capturePausedMorphFrameNow() else null
+    val immediateCaptured = if (needsImmediateCapture) {
+        capturePausedMorphFrameNow(resolveNowPlayingFreezeCaptureMaxDimPx(enteringCollapseOrDrag, isSheetCollapsing))
+    } else null
     if (immediateCaptured != null) {
         frameHolder.stagePausedCurrentFrame(requestKey, immediateCaptured)
     }
@@ -306,6 +311,7 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
         hasCommittedLiveFrame
 
     SideEffect {
+        if (shouldMountLiveTexture && !hasMountedLiveTexture) hasMountedLiveTexture = true
         val freezeReason = if (enteringCollapseOrDrag || isSheetCollapsing) "collapse_handoff" else "freeze_transition"
         if (immediateCaptured != null) {
             frameHolder.commitPausedCurrentFrame(requestKey, immediateCaptured)
@@ -349,22 +355,19 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
     }
 
     val captureForCollapseHandoff: () -> ImageBitmap? = {
-        val capturedOrPaused = when {
+        when {
             frameHolder.hasFreshPausedFrameFor(requestKey) -> frameHolder.pausedCurrentFrameFor(requestKey)
             shouldRenderDynamicLayer && !isRestingArtworkHiddenForSubView() && stageHandle.hasCommittedLiveFrame &&
                 (pageState.isDecoderFirstFrameLive || prevDecoderLive[0]) -> {
                 if (runtime.videoPool.state.value.owner == AnimatedArtworkOwner.PLAYER && runtime.videoPool.state.value.isDecoding) {
                     runtime.videoPool.pauseOwner(AnimatedArtworkOwner.PLAYER, AnimatedArtworkPlaybackGate.REASON_TRANSITION_SCALING)
                 }
-                capturePausedMorphFrameNow()?.also { frameHolder.stagePausedCurrentFrame(requestKey, it) }
-                    ?: frameHolder.pausedCurrentFrameFor(requestKey)
+                capturePausedMorphFrameNow(NOW_PLAYING_COLLAPSE_MORPH_FRAME_MAX_DIM_PX)?.also {
+                    frameHolder.stagePausedCurrentFrame(requestKey, it)
+                } ?: frameHolder.pausedCurrentFrameFor(requestKey)
             }
             else -> frameHolder.pausedCurrentFrameFor(requestKey)
         }
-        if (capturedOrPaused != null) {
-            publishNowPlayingFreezeHandoff(runtime.playerHandoff, albumKey, currentMediaUrl, capturedOrPaused, "collapse_handoff")
-        }
-        capturedOrPaused
     }
     BindNowPlayingPlayerHandoff(
         runtime = runtime, albumKey = albumKey, requestKey = requestKey, binding = binding,
@@ -451,33 +454,29 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
             shouldRenderDynamicLayer && (shouldShowFrozenFrame || isFrozenDissolveVisible)
         }
 
-        // Single feathered stage: keep TextureView mounted at alpha = 0f while frozen and composite
-        // unfeathered frozen overlay inside stageContentFrame before AGSL blur + single DST_IN
-        // feather so frozen -> live dissolves have zero bottom-band double-alpha flash.
-        AnimatedArtworkTextureLayer(
-            runtime = runtime,
-            owner = AnimatedArtworkOwner.PLAYER,
-            videoAspectRatio = effectiveVideoAspectRatio,
-            featherBottomFraction = AnimatedArtworkEdgeSampler.NOW_PLAYING_FEATHER_BOTTOM_FRACTION,
-            edgeMargins = pageState.edgeMargins,
-            alphaProvider = {
-                if (isRestingArtworkHiddenForSubView()) 0f
-                else pageState.snapshot.dynamicArtworkAlpha
-            },
-            frozenBitmap = frozenFrameToRender,
-            liveVisibleProvider = { !shouldShowFrozenFrame },
-            frozenOverlayAlphaProvider = {
-                AnimatedArtworkPlaybackGate.computeFrozenToLiveOverlayAlpha(
-                    shouldShowFrozenFrame = shouldShowFrozenFrame,
-                    dissolveProgress = frozenDissolveAnim.value,
-                    dynamicArtworkAlpha = 1f,
-                    isHidden = isRestingArtworkHiddenForSubView(),
-                )
-            },
-            stageHandle = stageHandle,
-            mediaKey = requestKey,
-            modifier = stageTransformModifier,
-        )
+        // Single feathered stage: defer AndroidView(FeatheredAnimatedArtworkView) + AGSL RenderEffect
+        // inflation until isMorphSettled; render lightweight Compose feathered poster during expand.
+        if (shouldMountLiveTexture) {
+            AnimatedArtworkTextureLayer(
+                runtime = runtime, owner = AnimatedArtworkOwner.PLAYER, videoAspectRatio = effectiveVideoAspectRatio,
+                featherBottomFraction = AnimatedArtworkEdgeSampler.NOW_PLAYING_FEATHER_BOTTOM_FRACTION,
+                edgeMargins = pageState.edgeMargins,
+                alphaProvider = { if (isRestingArtworkHiddenForSubView()) 0f else pageState.snapshot.dynamicArtworkAlpha },
+                frozenBitmap = frozenFrameToRender, liveVisibleProvider = { !shouldShowFrozenFrame },
+                frozenOverlayAlphaProvider = {
+                    AnimatedArtworkPlaybackGate.computeFrozenToLiveOverlayAlpha(
+                        shouldShowFrozenFrame, frozenDissolveAnim.value, 1f, isHidden = isRestingArtworkHiddenForSubView(),
+                    )
+                },
+                stageHandle = stageHandle, mediaKey = requestKey, modifier = stageTransformModifier,
+            )
+        } else if (frozenFrameToRender != null) {
+            AnimatedArtworkFeatheredFrozenFrame(
+                bitmap = frozenFrameToRender, featherBottomFraction = AnimatedArtworkEdgeSampler.NOW_PLAYING_FEATHER_BOTTOM_FRACTION,
+                alphaProvider = { if (isRestingArtworkHiddenForSubView()) 0f else pageState.snapshot.dynamicArtworkAlpha },
+                edgeMargins = pageState.edgeMargins, videoAspectRatio = effectiveVideoAspectRatio, modifier = stageTransformModifier,
+            )
+        }
 
         if (meltSpec != null && shouldRenderDynamicLayer) {
             AnimatedArtworkMeltGradientCanvas(
