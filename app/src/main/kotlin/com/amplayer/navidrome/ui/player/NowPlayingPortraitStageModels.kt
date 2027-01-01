@@ -140,32 +140,31 @@ internal fun computeDetailPanelContentAlpha(
     return (staticAlpha + (dynamicAlpha - staticAlpha) * blendT).coerceIn(0f, 1f)
 }
 
-internal const val LYRICS_SUBVIEW_BLUR_DEFER_THRESHOLD: Float = 0.88f
+internal const val LYRICS_SUBVIEW_PREWARM_DEFER_THRESHOLD: Float = 0.88f
 
 /**
- * Returns `true` while the portrait Controls <-> Detail morph has not yet reached
- * [LYRICS_SUBVIEW_BLUR_DEFER_THRESHOLD] (or has non-finite progress), deferring RenderEffect
- * inactive-line blur and offscreen lyric pre-warming for the main opening spring (~150ms)
- * without waiting for the ~440ms settling tail.
+ * Returns `true` while the MiniPlayer -> NowPlaying expand morph is still running
+ * (`!isMorphSettled`) or the portrait Controls <-> Detail morph has not yet reached
+ * [LYRICS_SUBVIEW_PREWARM_DEFER_THRESHOLD] (or has non-finite progress), deferring offscreen
+ * `TextMeasurer` background pre-warming without stripping visible depth-of-field blur.
  */
-internal fun isPortraitSubViewBlurDeferred(detailProgress: Float): Boolean =
-    !detailProgress.isFinite() || detailProgress < LYRICS_SUBVIEW_BLUR_DEFER_THRESHOLD
+internal fun isPortraitLyricsBackgroundPrewarmDeferred(
+    isMorphSettled: Boolean,
+    detailProgress: Float,
+): Boolean = !isMorphSettled || !detailProgress.isFinite() || detailProgress < LYRICS_SUBVIEW_PREWARM_DEFER_THRESHOLD
 
 /**
- * Defers hardware inactive-line blur on [NowPlayingLyricsSlot] while the MiniPlayer -> NowPlaying
- * expand morph (`!isMorphSettled`) or portrait sub-view blur deferral window (`isSubViewMorphing`,
- * driven by [isPortraitSubViewBlurDeferred]) is active, eliminating per-frame RenderEffect blur
- * overhead during the main opening spring.
+ * Resolves the [LyricsUiState] passed to portrait [NowPlayingLyricsSlot].
+ *
+ * Preserves [LyricsUiState.inactiveLineBlurEnabled] from Frame 0 across both sheet expand morphs
+ * and portrait Controls <-> Lyrics transitions so mounted rows initialize directly at steady
+ * depth-of-field blur rather than mounting sharp and blurring after the opening spring settles.
  */
 internal fun resolvePortraitMorphLyricsState(
     lyricsState: LyricsUiState,
     isMorphSettled: Boolean,
     isSubViewMorphing: Boolean = false,
-): LyricsUiState = if ((isMorphSettled && !isSubViewMorphing) || !lyricsState.inactiveLineBlurEnabled) {
-    lyricsState
-} else {
-    lyricsState.copy(inactiveLineBlurEnabled = false)
-}
+): LyricsUiState = lyricsState
 
 /**
  * Gates portrait [NowPlayingLyricsSlot] high-frequency lyric sync / wave / scroll side effects

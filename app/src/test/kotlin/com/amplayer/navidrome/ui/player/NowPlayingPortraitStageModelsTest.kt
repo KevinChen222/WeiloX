@@ -444,43 +444,69 @@ class NowPlayingPortraitStageModelsTest {
     }
 
     @Test
-    fun `D4_6 portrait morph helpers defer lyrics blur until threshold while activating slot immediately on sub-view morph`() {
+    fun `D4_6 portrait morph helpers defer background prewarm until threshold while preserving depth-of-field blur from Frame 0`() {
         val blurredLyrics = LyricsUiState(inactiveLineBlurEnabled = true)
         val unblurredLyrics = LyricsUiState(inactiveLineBlurEnabled = false)
 
-        // Sub-view blur deferral threshold (0.88f): deferred below 0.88f or non-finite, cleared at/above 0.88f.
-        assertEquals(0.88f, LYRICS_SUBVIEW_BLUR_DEFER_THRESHOLD, 1e-6f)
-        assertTrue(isPortraitSubViewBlurDeferred(0f))
-        assertTrue(isPortraitSubViewBlurDeferred(0.50f))
-        assertTrue(isPortraitSubViewBlurDeferred(0.879f))
-        assertTrue(isPortraitSubViewBlurDeferred(Float.NaN))
-        assertTrue(isPortraitSubViewBlurDeferred(Float.NEGATIVE_INFINITY))
-        assertTrue(isPortraitSubViewBlurDeferred(Float.POSITIVE_INFINITY))
-        assertFalse(isPortraitSubViewBlurDeferred(0.88f))
-        assertFalse(isPortraitSubViewBlurDeferred(0.95f))
-        assertFalse(isPortraitSubViewBlurDeferred(1f))
+        // Background TextMeasurer prewarm deferral threshold (0.88f): deferred while !isMorphSettled,
+        // below 0.88f, or non-finite; cleared once settled and detailProgress >= 0.88f.
+        assertEquals(0.88f, LYRICS_SUBVIEW_PREWARM_DEFER_THRESHOLD, 1e-6f)
+        assertTrue(isPortraitLyricsBackgroundPrewarmDeferred(isMorphSettled = false, detailProgress = 0f))
+        assertTrue(isPortraitLyricsBackgroundPrewarmDeferred(isMorphSettled = false, detailProgress = 0.88f))
+        assertTrue(isPortraitLyricsBackgroundPrewarmDeferred(isMorphSettled = false, detailProgress = 1f))
+        assertTrue(isPortraitLyricsBackgroundPrewarmDeferred(isMorphSettled = false, detailProgress = Float.NaN))
 
-        // Unsettled expand morph or active sub-view blur deferral suppresses inactive-line blur; settled restores it cleanly.
-        assertFalse(resolvePortraitMorphLyricsState(blurredLyrics, isMorphSettled = false).inactiveLineBlurEnabled)
+        assertTrue(isPortraitLyricsBackgroundPrewarmDeferred(isMorphSettled = true, detailProgress = 0f))
+        assertTrue(isPortraitLyricsBackgroundPrewarmDeferred(isMorphSettled = true, detailProgress = 0.50f))
+        assertTrue(isPortraitLyricsBackgroundPrewarmDeferred(isMorphSettled = true, detailProgress = 0.879f))
+        assertTrue(isPortraitLyricsBackgroundPrewarmDeferred(isMorphSettled = true, detailProgress = Float.NaN))
+        assertTrue(isPortraitLyricsBackgroundPrewarmDeferred(isMorphSettled = true, detailProgress = Float.NEGATIVE_INFINITY))
+        assertTrue(isPortraitLyricsBackgroundPrewarmDeferred(isMorphSettled = true, detailProgress = Float.POSITIVE_INFINITY))
+        assertFalse(isPortraitLyricsBackgroundPrewarmDeferred(isMorphSettled = true, detailProgress = 0.88f))
+        assertFalse(isPortraitLyricsBackgroundPrewarmDeferred(isMorphSettled = true, detailProgress = 0.95f))
+        assertFalse(isPortraitLyricsBackgroundPrewarmDeferred(isMorphSettled = true, detailProgress = 1f))
+
+        // Mounted lyrics rows must preserve user's inactiveLineBlurEnabled from Frame 0 across
+        // unsettled expand morphs and sub-view opening springs (detailProgress < 0.88f).
+        assertEquals(blurredLyrics, resolvePortraitMorphLyricsState(blurredLyrics, isMorphSettled = false))
+        assertTrue(resolvePortraitMorphLyricsState(blurredLyrics, isMorphSettled = false, isSubViewMorphing = true).inactiveLineBlurEnabled)
         assertTrue(resolvePortraitMorphLyricsState(blurredLyrics, isMorphSettled = true).inactiveLineBlurEnabled)
-        assertFalse(
+        assertTrue(
             resolvePortraitMorphLyricsState(
                 blurredLyrics,
                 isMorphSettled = true,
-                isSubViewMorphing = isPortraitSubViewBlurDeferred(0.75f),
+                isSubViewMorphing = isPortraitLyricsBackgroundPrewarmDeferred(isMorphSettled = true, detailProgress = 0.75f),
             ).inactiveLineBlurEnabled,
         )
         assertTrue(
             resolvePortraitMorphLyricsState(
                 blurredLyrics,
                 isMorphSettled = true,
-                isSubViewMorphing = isPortraitSubViewBlurDeferred(0.88f),
+                isSubViewMorphing = isPortraitLyricsBackgroundPrewarmDeferred(isMorphSettled = true, detailProgress = 0.88f),
             ).inactiveLineBlurEnabled,
         )
         assertEquals(unblurredLyrics, resolvePortraitMorphLyricsState(unblurredLyrics, isMorphSettled = false))
+        assertFalse(
+            resolvePortraitMorphLyricsState(
+                unblurredLyrics,
+                isMorphSettled = false,
+                isSubViewMorphing = isPortraitLyricsBackgroundPrewarmDeferred(isMorphSettled = false, detailProgress = 0.50f),
+            ).inactiveLineBlurEnabled,
+        )
         assertEquals(
             unblurredLyrics,
-            resolvePortraitMorphLyricsState(unblurredLyrics, isMorphSettled = true, isSubViewMorphing = true),
+            resolvePortraitMorphLyricsState(
+                unblurredLyrics,
+                isMorphSettled = true,
+                isSubViewMorphing = isPortraitLyricsBackgroundPrewarmDeferred(isMorphSettled = true, detailProgress = 0.75f),
+            ),
+        )
+        assertFalse(
+            resolvePortraitMorphLyricsState(
+                unblurredLyrics,
+                isMorphSettled = true,
+                isSubViewMorphing = isPortraitLyricsBackgroundPrewarmDeferred(isMorphSettled = true, detailProgress = 0.88f),
+            ).inactiveLineBlurEnabled,
         )
 
         // BUG-06: Lyrics slot stays active even while sub-view morphing is in progress once expanded + morph settled on LYRICS.

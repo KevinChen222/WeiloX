@@ -112,7 +112,7 @@ internal fun NowPlayingPortraitStage(
     }
     val showControlsLayer by remember(detailProgress, chromeState.subView) { derivedStateOf { detailProgress.value < 0.99998f || chromeState.subView == NowPlayingSubView.CONTROLS } }
     val showDetailLayer by remember(detailProgress, chromeState.subView) { derivedStateOf { detailProgress.value > 0.00002f || chromeState.subView != NowPlayingSubView.CONTROLS } }
-    val isSubViewBlurDeferred by remember(detailProgress) { derivedStateOf { isPortraitSubViewBlurDeferred(detailProgress.value) } }
+    val isLyricsBackgroundPrewarmDeferred by remember(detailProgress, chromeState.isMorphSettled) { derivedStateOf { isPortraitLyricsBackgroundPrewarmDeferred(chromeState.isMorphSettled, detailProgress.value) } }
     val isClosingDetailToControls = chromeState.subView == NowPlayingSubView.CONTROLS
     val isDetailPanelMounted = rememberPortraitDetailPanelMounted(showDetailLayer, isClosingDetailToControls, detailProgress, hasDynamicArtworkProvider)
     val coverProgressProvider: () -> Float = remember(detailProgress) {
@@ -318,9 +318,9 @@ internal fun NowPlayingPortraitStage(
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 } else {
-                                    CompositionLocalProvider(LocalLyricsDeferBackgroundPrewarm provides isSubViewBlurDeferred) {
+                                    CompositionLocalProvider(LocalLyricsDeferBackgroundPrewarm provides isLyricsBackgroundPrewarmDeferred) {
                                         NowPlayingLyricsSlot(
-                                            lyricsState = resolvePortraitMorphLyricsState(mediaState.lyricsState, chromeState.isMorphSettled, isSubViewBlurDeferred),
+                                            lyricsState = resolvePortraitMorphLyricsState(mediaState.lyricsState, chromeState.isMorphSettled, isLyricsBackgroundPrewarmDeferred),
                                             isPlaying = mediaState.playbackState.isPlaying,
                                             positionProvider = positionProvider,
                                             isExpandedLayout = false,
