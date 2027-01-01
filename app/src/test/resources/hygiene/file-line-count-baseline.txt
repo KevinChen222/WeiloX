@@ -9,7 +9,7 @@ app/src/main/kotlin/com/amplayer/navidrome/ui/AppShellModalSheetsHost.kt=861
 app/src/main/kotlin/com/amplayer/navidrome/ui/AppleMusicAppShell.kt=1163
 app/src/main/kotlin/com/amplayer/navidrome/ui/AppleMusicContextMenus.kt=626
 app/src/main/kotlin/com/amplayer/navidrome/ui/ContextMenuEntityMenus.kt=650
-app/src/main/kotlin/com/amplayer/navidrome/ui/DetailCornerGlassControls.kt=1611
+app/src/main/kotlin/com/amplayer/navidrome/ui/DetailCornerGlassControls.kt=1515
 app/src/main/kotlin/com/amplayer/navidrome/ui/HomeShelfModels.kt=745
 app/src/main/kotlin/com/amplayer/navidrome/ui/LibraryAlbumBrowseSection.kt=829
 app/src/main/kotlin/com/amplayer/navidrome/ui/LibraryBrowseViewModel.kt=1080
@@ -120,7 +120,7 @@ core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/compone
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/BackdropLuminanceSampler.kt=770
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/HalfResLiquidBackdropNode.kt=1021
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidBackdropHost.kt=586
-core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidGlassLensPrimitive.kt=629
+core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidGlassLensPrimitive.kt=619
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidMorphVesselBackdropNode.kt=815
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidProgressiveBlur.kt=688
 core/liquidglass/src/main/kotlin/com/amplayer/navidrome/core/liquidglass/optics/LiquidSharedBlurredBackdrop.kt=1516
