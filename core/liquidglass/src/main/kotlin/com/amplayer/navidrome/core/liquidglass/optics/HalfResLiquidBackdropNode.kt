@@ -4,6 +4,8 @@ import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
+import android.view.View
+import android.view.ViewTreeObserver
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -18,18 +20,22 @@ import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositingStrategy
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.node.requireDensity
 import androidx.compose.ui.node.requireGraphicsContext
+import androidx.compose.ui.node.requireLayoutDirection
 import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
@@ -147,12 +153,16 @@ internal class HalfResLiquidBackdropNode(
     var onDrawBehind: (DrawScope.() -> Unit)?,
     var onDrawSurface: (DrawScope.() -> Unit)?,
     var onDrawFront: (DrawScope.() -> Unit)?,
-) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode, Layer0BackdropConsumer {
+) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode,
+    CompositionLocalConsumerModifierNode, Layer0BackdropConsumer {
 
     private val bakedBackdropLayers = BakedOffscreenLayerPair()
     private var halfBlurLayer: GraphicsLayer? = null
     private val standaloneRecordCache = BackdropLayerRecordCache()
+    private var attachedView: View? = null
     private var registeredInSharedStripOnLastDraw: Boolean = false
+    private var lastDrawCanSampleStandalone: Boolean = false
+    private var didRefreshStandaloneOnPreDraw: Boolean = false
     private var targetCoordinates: LayoutCoordinates? = null
     private var lastPosInWindow: Offset = Offset.Unspecified
     private var lastCoordSize: IntSize = IntSize.Zero
@@ -220,42 +230,55 @@ internal class HalfResLiquidBackdropNode(
     private var cachedEffectC2Key: Int = -1
     private var cachedEffectC3Key: Int = -1
 
+    private val preDrawListener = ViewTreeObserver.OnPreDrawListener {
+        didRefreshStandaloneOnPreDraw = false
+        val rawSource = backdrop.raw
+        val layerW = standaloneRecordCache.recordedLayerWidth
+        val layerH = standaloneRecordCache.recordedLayerHeight
+        if (shouldRefreshStandaloneBackdropOnPreDraw(
+                isAttached, registeredInSharedStripOnLastDraw, lastDrawCanSampleStandalone, standaloneRecordCache.isRecorded,
+                layerW, layerH, LiquidBackdropRecordingGuard.isRecording(backdrop.recordingToken),
+                canSampleFreezableBackdrop(rawSource.isSourceEnabled, rawSource.hasRecorded, rawSource.graphicsLayer.isReleased),
+                rawSource.layer0DrawEpoch, standaloneRecordCache.recordedLayer0DrawEpoch,
+                System.nanoTime(), rawSource.layer0ActiveUntilNs, rawSource.isRecordingFrozen,
+            )
+        ) {
+            val baked = bakedBackdropLayers.currentBaked
+            val src = bakedBackdropLayers.currentSource
+            if (baked != null && !baked.isReleased && src != null && !src.isReleased) {
+                baked.record(density = requireDensity(), layoutDirection = requireLayoutDirection(), size = IntSize(layerW, layerH)) { drawLayer(src) }
+                standaloneRecordCache.markPreDrawRefreshed(rawSource.layer0DrawEpoch)
+                didRefreshStandaloneOnPreDraw = true
+            }
+        }
+        true
+    }
+
     override fun onAttach() {
         backdrop.raw.consumerRegistry.register(this)
+        val view = runCatching { currentValueOf(LocalView) }.getOrNull()
+        attachedView = view
+        val vto = view?.viewTreeObserver
+        if (vto != null && vto.isAlive) vto.addOnPreDrawListener(preDrawListener)
     }
 
     override fun onDetach() {
+        val vto = attachedView?.viewTreeObserver
+        if (vto != null && vto.isAlive) vto.removeOnPreDrawListener(preDrawListener)
+        attachedView = null
         backdrop.raw.consumerRegistry.unregister(this)
         sharedBlurredBackdrop?.unregisterCapsule(this)
-        registeredInSharedStripOnLastDraw = false
+        registeredInSharedStripOnLastDraw = false; lastDrawCanSampleStandalone = false; didRefreshStandaloneOnPreDraw = false
         val graphicsContext = requireGraphicsContext()
         bakedBackdropLayers.release(graphicsContext)
-        halfBlurLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
-        halfBlurLayer = null
-        targetCoordinates = null
-        lastPosInWindow = Offset.Unspecified
-        lastCoordSize = IntSize.Zero
-        cachedClipPath = null
-        cachedClipShape = null
-        cachedClipWidth = Float.NaN
-        cachedClipHeight = Float.NaN
-        cachedClipLayoutDirection = null
-        cachedClipDensity = Float.NaN
-        cachedClipFontScale = Float.NaN
-        cachedEffect = null
-        cachedEffectValid = false
-        cachedHalfOverlayEffect = null
-        cachedHalfOverlayValid = false
-        cachedFullBlurKey = -1
-        cachedFullMidBlur = null
-        cachedFullDeepBlur = null
-        cachedHalfBlurKey = -1
-        cachedHalfMidBlur = null
-        cachedHalfDeepBlur = null
-        lensShader = null
-        planarFaceShader = null
-        pyramidMask1 = null
-        pyramidMask2 = null
+        halfBlurLayer?.let { graphicsContext.releaseGraphicsLayer(it) }; halfBlurLayer = null
+        targetCoordinates = null; lastPosInWindow = Offset.Unspecified; lastCoordSize = IntSize.Zero
+        cachedClipPath = null; cachedClipShape = null; cachedClipWidth = Float.NaN; cachedClipHeight = Float.NaN
+        cachedClipLayoutDirection = null; cachedClipDensity = Float.NaN; cachedClipFontScale = Float.NaN
+        cachedEffect = null; cachedEffectValid = false; cachedHalfOverlayEffect = null; cachedHalfOverlayValid = false
+        cachedFullBlurKey = -1; cachedFullMidBlur = null; cachedFullDeepBlur = null
+        cachedHalfBlurKey = -1; cachedHalfMidBlur = null; cachedHalfDeepBlur = null
+        lensShader = null; planarFaceShader = null; pyramidMask1 = null; pyramidMask2 = null
         standaloneRecordCache.invalidate()
     }
 
@@ -309,6 +332,8 @@ internal class HalfResLiquidBackdropNode(
             min(width, height) >= LIQUID_GLASS_MIN_DIMENSION_PX
         if (!validBounds) {
             registeredInSharedStripOnLastDraw = false
+            lastDrawCanSampleStandalone = false
+            didRefreshStandaloneOnPreDraw = false
             sharedBlurredBackdrop?.unregisterCapsule(this)
             drawContent()
             onDrawFront?.invoke(this)
@@ -323,11 +348,7 @@ internal class HalfResLiquidBackdropNode(
         val sourceCoords = rawBackdrop.layerCoordinates
         val targetCoords = targetCoordinates
         val canSample = !LiquidBackdropRecordingGuard.isRecording(backdrop.recordingToken) &&
-            canSampleFreezableBackdrop(
-                isSourceEnabled = rawBackdrop.isSourceEnabled,
-                hasRecorded = rawBackdrop.hasRecorded,
-                isReleased = rawBackdrop.graphicsLayer.isReleased,
-            ) &&
+            canSampleFreezableBackdrop(rawBackdrop.isSourceEnabled, rawBackdrop.hasRecorded, rawBackdrop.graphicsLayer.isReleased) &&
             sourceCoords != null &&
             sourceCoords.isAttached &&
             targetCoords != null &&
@@ -342,6 +363,7 @@ internal class HalfResLiquidBackdropNode(
 
         clipPath(activeClipPath) {
             var registeredInSharedStrip = false
+            var sampledStandalone = false
             if (canSample && alpha > 0.001f) {
                 val safeSourceCoords = sourceCoords
                 val safeTargetCoords = targetCoords
@@ -588,7 +610,9 @@ internal class HalfResLiquidBackdropNode(
                                     halfW = halfW,
                                     halfH = halfH,
                                     blurScale = blurScale,
+                                    alreadyRefreshedThisFrame = didRefreshStandaloneOnPreDraw,
                                 )
+                                sampledStandalone = true
 
                                 val invScale = 1f / samplingScale
                                 withTransform({
@@ -603,6 +627,8 @@ internal class HalfResLiquidBackdropNode(
                 }
             }
             registeredInSharedStripOnLastDraw = registeredInSharedStrip
+            lastDrawCanSampleStandalone = sampledStandalone
+            didRefreshStandaloneOnPreDraw = false
             val sharedStrip = sharedBlurredBackdrop
             if (
                 sharedStrip != null &&
@@ -774,20 +800,11 @@ internal class HalfResLiquidBackdropNode(
             ).asComposeRenderEffect()
         }.getOrNull()
 
-        cachedHalfOverlayEffect = overlay
-        cachedHalfOverlayValid = true
-        cachedHalfOverlayWKey = wKey
-        cachedHalfOverlayHKey = hKey
-        cachedHalfOverlayPadKey = padKey
-        cachedHalfOverlayLayerW = halfLayerW
-        cachedHalfOverlayLayerH = halfLayerH
-        cachedHalfOverlayBlurKey = blurKey
-        cachedHalfOverlayEdgeClearKey = clearKey
-        cachedHalfOverlayEdgeFadeKey = fadeKey
-        cachedHalfOverlayC0Key = c0Key
-        cachedHalfOverlayC1Key = c1Key
-        cachedHalfOverlayC2Key = c2Key
-        cachedHalfOverlayC3Key = c3Key
+        cachedHalfOverlayEffect = overlay; cachedHalfOverlayValid = true
+        cachedHalfOverlayWKey = wKey; cachedHalfOverlayHKey = hKey; cachedHalfOverlayPadKey = padKey
+        cachedHalfOverlayLayerW = halfLayerW; cachedHalfOverlayLayerH = halfLayerH; cachedHalfOverlayBlurKey = blurKey
+        cachedHalfOverlayEdgeClearKey = clearKey; cachedHalfOverlayEdgeFadeKey = fadeKey
+        cachedHalfOverlayC0Key = c0Key; cachedHalfOverlayC1Key = c1Key; cachedHalfOverlayC2Key = c2Key; cachedHalfOverlayC3Key = c3Key
         return overlay
     }
 
@@ -990,32 +1007,15 @@ internal class HalfResLiquidBackdropNode(
         }
 
         val composed = current?.asComposeRenderEffect()
-        cachedEffect = composed
-        cachedEffectValid = true
-        cachedEffectIncludeBlur = includePyramidBlur
-        cachedEffectScale = samplingScale
-        cachedEffectScaledW = scaledW
-        cachedEffectScaledH = scaledH
-        cachedEffectLayerW = layerW
-        cachedEffectLayerH = layerH
-        cachedEffectPad = scaledPad
-        cachedEffectBlurKey = blurKey
-        cachedEffectEdgeClearKey = edgeClearKey
-        cachedEffectEdgeFadeKey = edgeFadeKey
-        cachedEffectRefrHKey = refrHKey
-        cachedEffectRefrAmtKey = refrAmtKey
-        cachedEffectOuterHKey = outerHKey
-        cachedEffectOuterAmtKey = outerAmtKey
-        cachedEffectOuterOpacityKey = outerOpacityKey
-        cachedEffectOuterBandKey = outerBandKey
-        cachedEffectFaceKey = faceKey
-        cachedEffectDepth = depthEffect
-        cachedEffectVibrancy = applyVibrancy
-        cachedEffectApplyLens = applyLens
-        cachedEffectC0Key = c0Key
-        cachedEffectC1Key = c1Key
-        cachedEffectC2Key = c2Key
-        cachedEffectC3Key = c3Key
+        cachedEffect = composed; cachedEffectValid = true; cachedEffectIncludeBlur = includePyramidBlur
+        cachedEffectScale = samplingScale; cachedEffectScaledW = scaledW; cachedEffectScaledH = scaledH
+        cachedEffectLayerW = layerW; cachedEffectLayerH = layerH; cachedEffectPad = scaledPad
+        cachedEffectBlurKey = blurKey; cachedEffectEdgeClearKey = edgeClearKey; cachedEffectEdgeFadeKey = edgeFadeKey
+        cachedEffectRefrHKey = refrHKey; cachedEffectRefrAmtKey = refrAmtKey
+        cachedEffectOuterHKey = outerHKey; cachedEffectOuterAmtKey = outerAmtKey; cachedEffectOuterOpacityKey = outerOpacityKey
+        cachedEffectOuterBandKey = outerBandKey; cachedEffectFaceKey = faceKey; cachedEffectDepth = depthEffect
+        cachedEffectVibrancy = applyVibrancy; cachedEffectApplyLens = applyLens
+        cachedEffectC0Key = c0Key; cachedEffectC1Key = c1Key; cachedEffectC2Key = c2Key; cachedEffectC3Key = c3Key
         return composed
     }
 }

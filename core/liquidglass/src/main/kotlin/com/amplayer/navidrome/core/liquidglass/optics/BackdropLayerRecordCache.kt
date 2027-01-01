@@ -27,6 +27,9 @@ internal class BakedOffscreenLayerPair {
     private var effectSourceLayer: GraphicsLayer? = null
     private var bakedOutputLayer: GraphicsLayer? = null
 
+    val currentSource: GraphicsLayer? get() = effectSourceLayer
+    val currentBaked: GraphicsLayer? get() = bakedOutputLayer
+
     fun obtainSource(isAttached: Boolean, graphicsContext: GraphicsContext): GraphicsLayer? {
         val existing = effectSourceLayer
         if (existing != null && !existing.isReleased) return existing
@@ -78,6 +81,7 @@ internal fun DrawScope.recordCachedBackdropLayers(
     halfW: Int = 0,
     halfH: Int = 0,
     blurScale: Float = 1f,
+    alreadyRefreshedThisFrame: Boolean = false,
 ) {
     if (sourceLayer.renderEffect !== primaryEffect) sourceLayer.renderEffect = primaryEffect
     if (sourceLayer.alpha != 1f) sourceLayer.alpha = 1f
@@ -117,6 +121,7 @@ internal fun DrawScope.recordCachedBackdropLayers(
         variantFlag = useTwoTierHalfBlur,
         primaryEffect = primaryEffect,
         secondaryEffect = if (useTwoTierHalfBlur) halfOverlayEffect else null,
+        alreadyRefreshedThisFrame = alreadyRefreshedThisFrame,
     ) {
         val rawLayer = backdrop.raw.graphicsLayer
         if (useTwoTierHalfBlur) {
@@ -157,6 +162,25 @@ internal fun DrawScope.recordCachedBackdropLayers(
     }
 }
 
+internal fun shouldRefreshStandaloneBackdropOnPreDraw(
+    isAttached: Boolean,
+    registeredInSharedStrip: Boolean,
+    canSampleStandalone: Boolean,
+    hasRecorded: Boolean,
+    layerW: Int,
+    layerH: Int,
+    isRecordingSource: Boolean,
+    canSampleSource: Boolean,
+    layer0DrawEpoch: Long,
+    lastBakedDrawEpoch: Long,
+    nowNs: Long,
+    layer0ActiveUntilNs: Long,
+    isLayer0Frozen: Boolean,
+): Boolean =
+    isAttached && !registeredInSharedStrip && canSampleStandalone && hasRecorded && layerW > 0 && layerH > 0 &&
+        !isRecordingSource && canSampleSource &&
+        shouldRefreshSharedBackdropOnPreDraw(layer0DrawEpoch, lastBakedDrawEpoch, nowNs, layer0ActiveUntilNs, false, isLayer0Frozen)
+
 /**
  * Pure gate deciding whether a standalone offscreen glass/progressive-blur `GraphicsLayer` needs
  * to re-record from its Layer-0 source on the current draw pass.
@@ -178,6 +202,7 @@ internal fun shouldRerecordStandaloneBackdropLayer(
     nowNs: Long,
     layer0ActiveUntilNs: Long,
     geometryOrEffectChanged: Boolean,
+    alreadyRefreshedThisFrame: Boolean = false,
 ): Boolean {
     if (!hasRecorded || !sameLayerHandles || !sameBackdropToken || geometryOrEffectChanged) {
         return true
@@ -185,7 +210,7 @@ internal fun shouldRerecordStandaloneBackdropLayer(
     if (layer0DrawEpoch != lastLayer0DrawEpoch) {
         return true
     }
-    if (isLayer0Frozen) {
+    if (alreadyRefreshedThisFrame || isLayer0Frozen) {
         return false
     }
     return layer0ActiveUntilNs > 0L && nowNs <= layer0ActiveUntilNs
@@ -214,6 +239,15 @@ internal class BackdropLayerRecordCache {
     private var lastPrimaryEffect: RenderEffect? = null
     private var lastSecondaryEffect: RenderEffect? = null
 
+    val isRecorded: Boolean get() = hasRecorded
+    val recordedLayer0DrawEpoch: Long get() = lastLayer0DrawEpoch
+    val recordedLayerWidth: Int get() = lastLayerW
+    val recordedLayerHeight: Int get() = lastLayerH
+
+    fun markPreDrawRefreshed(layer0DrawEpoch: Long) {
+        lastLayer0DrawEpoch = layer0DrawEpoch
+    }
+
     fun needsRecord(
         layerIdentity: Any,
         secondaryLayerIdentity: Any?,
@@ -232,6 +266,7 @@ internal class BackdropLayerRecordCache {
         primaryEffect: RenderEffect? = null,
         secondaryEffect: RenderEffect? = null,
         tertiaryLayerIdentity: Any? = null,
+        alreadyRefreshedThisFrame: Boolean = false,
     ): Boolean {
         val tlX = quantizeCoord(topLeft.x)
         val tlY = quantizeCoord(topLeft.y)
@@ -261,6 +296,7 @@ internal class BackdropLayerRecordCache {
             nowNs = nowNs,
             layer0ActiveUntilNs = layer0ActiveUntilNs,
             geometryOrEffectChanged = geometryOrEffectChanged,
+            alreadyRefreshedThisFrame = alreadyRefreshedThisFrame,
         )
     }
 
@@ -313,6 +349,7 @@ internal class BackdropLayerRecordCache {
         primaryEffect: RenderEffect? = null,
         secondaryEffect: RenderEffect? = null,
         tertiaryLayerIdentity: Any? = null,
+        alreadyRefreshedThisFrame: Boolean = false,
         block: () -> Unit,
     ) {
         val raw = backdrop.raw
@@ -335,6 +372,7 @@ internal class BackdropLayerRecordCache {
                 primaryEffect = primaryEffect,
                 secondaryEffect = secondaryEffect,
                 tertiaryLayerIdentity = tertiaryLayerIdentity,
+                alreadyRefreshedThisFrame = alreadyRefreshedThisFrame,
             )
         ) {
             return

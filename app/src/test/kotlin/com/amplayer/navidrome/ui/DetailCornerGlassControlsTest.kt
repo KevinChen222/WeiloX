@@ -273,6 +273,28 @@ class DetailCornerGlassControlsTest {
         )
     }
 
+    @Test
+    fun `detail corner glass controls stay on cached HalfResLiquidBackdropNode fast path`() {
+        val candidates = listOf(
+            java.io.File("src/main/kotlin/com/amplayer/navidrome/ui/DetailCornerGlassControls.kt"),
+            java.io.File("app/src/main/kotlin/com/amplayer/navidrome/ui/DetailCornerGlassControls.kt"),
+        )
+        val sourceFile = candidates.firstOrNull { it.isFile }
+            ?: error("Could not locate DetailCornerGlassControls.kt from ${java.io.File(".").absolutePath}")
+        val source = sourceFile.readText()
+        val callCount = Regex("""\.liquidBackdropSurface\(""").findAll(source).count()
+        val allowHalfResCount = Regex("""allowHalfResBackdrop\s*=\s*true""").findAll(source).count()
+        val exteriorShadowPainterCount = Regex("""exteriorShadowPainter\.draw\(""").findAll(source).count()
+
+        assertEquals("Expected 4 DetailCornerGlassControls liquidBackdropSurface call sites", 4, callCount)
+        assertEquals("Every DetailCornerGlassControls surface must enable allowHalfResBackdrop = true", callCount, allowHalfResCount)
+        assertEquals("Every DetailCornerGlassControls surface must paint shadow via LiquidGlassExteriorShadowPainter", callCount, exteriorShadowPainterCount)
+        assertFalse("kyant0 highlight override breaks HalfResLiquidBackdropNode caching", Regex("""\bhighlight\s*=""").containsMatchIn(source))
+        assertFalse("kyant0 shadow override breaks HalfResLiquidBackdropNode caching", Regex("""\bshadow\s*=\s*\{""").containsMatchIn(source))
+        assertFalse("kyant0 innerShadow override breaks HalfResLiquidBackdropNode caching", Regex("""\binnerShadow\s*=""").containsMatchIn(source))
+        assertFalse("kyant0 layerBlock override breaks HalfResLiquidBackdropNode caching", Regex("""\blayerBlock\s*=""").containsMatchIn(source))
+    }
+
     private fun compositeTwoLayers(
         background: Color,
         scrim: Color,

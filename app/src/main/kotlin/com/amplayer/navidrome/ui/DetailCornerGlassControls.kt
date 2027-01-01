@@ -73,10 +73,11 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.previewChromeCapsuleOccluder
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
-import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropHighlight
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropShadow
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidGlassExteriorShadowPainter
 import com.amplayer.navidrome.core.liquidglass.optics.isLiquidGlassLensSupportedShape
 import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
+import com.amplayer.navidrome.core.liquidglass.physics.LiquidGlassOutlineCache
 import com.amplayer.navidrome.core.liquidglass.physics.drawDualContrastGlassContour
 import com.amplayer.navidrome.core.liquidglass.physics.drawLiquidInteractiveHighlight
 import com.amplayer.navidrome.core.liquidglass.physics.liquidButtonGesture
@@ -96,8 +97,6 @@ import com.amplayer.navidrome.core.liquidmenu.LocalLiquidMenuDragSession
 import com.amplayer.navidrome.core.liquidmenu.liquidMenuTrigger
 import com.amplayer.navidrome.core.liquidmenu.rememberLiquidMenuTriggerBloomState
 import com.kyant.capsule.ContinuousCapsule
-import kotlin.math.atan2
-import kotlin.math.hypot
 import kotlin.math.max
 
 /**
@@ -564,7 +563,8 @@ internal fun DetailCornerCircleButton(
     val buttonOptics = optics.buttonDefault
     val buttonState = rememberLiquidButtonState()
     val animatedGlass = rememberAnimatedDetailCornerGlassState(spec, enabled = liveSpecProvider == null)
-    val lensSupported = remember { isLiquidGlassLensSupportedShape(CircleShape) }
+    val exteriorShadowPainter = remember { LiquidGlassExteriorShadowPainter() }
+    val outlineCache = remember { LiquidGlassOutlineCache() }
     val currentCanSample by rememberUpdatedState(canSampleBackdrop)
     val currentLiveSpecProvider by rememberUpdatedState(liveSpecProvider)
     val resolveLiveSpec: () -> DetailCornerGlassSpec = { currentLiveSpecProvider?.invoke() ?: animatedGlass.currentSpec() }
@@ -587,6 +587,14 @@ internal fun DetailCornerCircleButton(
         Box(
             modifier = Modifier
                 .matchParentSize()
+                .graphicsLayer {
+                    val def = buttonState.currentDeformation(this.size, density, reducedMotion)
+                    translationX = def.translationX
+                    translationY = def.translationY
+                    scaleX = def.scaleX
+                    scaleY = def.scaleY
+                    transformOrigin = TransformOrigin(def.pivotX, def.pivotY)
+                }
                 .liquidBackdropSurface(
                     backdrop = backdrop,
                     shape = { CircleShape },
@@ -613,60 +621,24 @@ internal fun DetailCornerCircleButton(
                             )
                         }
                     },
-                    highlight = {
-                        if (!lensSupported || currentCanSample?.invoke() == false) {
-                            null
-                        } else {
-                            val liveSpec = resolveLiveSpec()
-                            val boost = buttonState.pressProgress.coerceIn(0f, 1f)
-                            val delta = buttonState.dragDelta
-                            val dragMag = hypot(delta.x.toDouble(), delta.y.toDouble()).toFloat()
-                            val targetAngle = if (dragMag > 4f) {
-                                Math.toDegrees(atan2(delta.y.toDouble(), delta.x.toDouble())).toFloat()
-                            } else {
-                                45f
-                            }
-                            LiquidBackdropHighlight(
-                                width = lerp(0.65f, 1.45f, boost).dp,
-                                blurRadius = lerp(0.6f, 1.4f, boost).dp,
-                                alpha = computeDetailCornerPressHighlightAlpha(
-                                    lightSurfaceWeight = liveSpec.lightSurfaceWeight,
-                                    boost = boost,
-                                    tuning = pressHighlightTuning,
-                                ),
-                                color = Color.White.copy(
-                                    alpha = computeDetailCornerPressHighlightColorAlpha(
-                                        lightSurfaceWeight = liveSpec.lightSurfaceWeight,
-                                        tuning = pressHighlightTuning,
-                                    ),
-                                ),
-                                angle = targetAngle,
-                                falloff = 1.15f,
-                            )
-                        }
-                    },
-                    shadow = {
+                    canSampleBackdrop = { currentCanSample?.invoke() != false },
+                    onDrawBehind = {
                         val liveSpec = resolveLiveSpec()
                         val boost = buttonState.pressProgress.coerceIn(0f, 1f)
-                        LiquidBackdropShadow(
-                            radius = lerp(8f, 14f, boost).dp,
-                            color = Color.Black.copy(
-                                alpha = computeDetailCornerShadowAlpha(
-                                    spec = liveSpec,
-                                    boost = boost,
+                        exteriorShadowPainter.draw(
+                            drawScope = this,
+                            shape = CircleShape,
+                            shadow = LiquidBackdropShadow(
+                                radius = lerp(8f, 14f, boost).dp,
+                                color = Color.Black.copy(
+                                    alpha = computeDetailCornerShadowAlpha(
+                                        spec = liveSpec,
+                                        boost = boost,
+                                    ),
                                 ),
+                                alpha = 1f,
                             ),
-                            alpha = 1f,
                         )
-                    },
-                    canSampleBackdrop = { currentCanSample?.invoke() != false },
-                    layerBlock = {
-                        val def = buttonState.currentDeformation(this.size, density, reducedMotion)
-                        translationX = def.translationX
-                        translationY = def.translationY
-                        scaleX = def.scaleX
-                        scaleY = def.scaleY
-                        transformOrigin = TransformOrigin(def.pivotX, def.pivotY)
                     },
                     onDrawSurface = {
                         drawDetailCornerGlassFill(spec = resolveLiveSpec(), useFallbackFill = false)
@@ -679,6 +651,9 @@ internal fun DetailCornerCircleButton(
                             isLightSurface = liveSpec.isLightSurface,
                             edgeBoost = def.edgeBoost,
                             tuning = pressHighlightTuning,
+                            outlineCache = outlineCache,
+                            useFastRoundRect = true,
+                            includeSpecularHighlight = true,
                             lightSurfaceWeight = liveSpec.lightSurfaceWeight, backdropDarkness = 0f,
                         )
                         drawLiquidInteractiveHighlight(
@@ -690,16 +665,9 @@ internal fun DetailCornerCircleButton(
                             lightSurfaceWeight = liveSpec.lightSurfaceWeight,
                         )
                     },
+                    allowHalfResBackdrop = true,
                     fallback = {
                         this
-                            .graphicsLayer {
-                                val def = buttonState.currentDeformation(this.size, density, reducedMotion)
-                                translationX = def.translationX
-                                translationY = def.translationY
-                                scaleX = def.scaleX
-                                scaleY = def.scaleY
-                                transformOrigin = TransformOrigin(def.pivotX, def.pivotY)
-                            }
                             .clip(CircleShape)
                             .drawWithContent {
                                 val liveSpec = resolveLiveSpec()
@@ -711,6 +679,9 @@ internal fun DetailCornerCircleButton(
                                     isLightSurface = liveSpec.isLightSurface,
                                     edgeBoost = def.edgeBoost,
                                     tuning = pressHighlightTuning,
+                                    outlineCache = outlineCache,
+                                    useFastRoundRect = true,
+                                    includeSpecularHighlight = true,
                                     lightSurfaceWeight = liveSpec.lightSurfaceWeight, backdropDarkness = 0f,
                                 )
                                 drawLiquidInteractiveHighlight(
@@ -813,7 +784,8 @@ internal fun DetailCornerPillButton(
     val buttonOptics = optics.buttonDefault
     val buttonState = rememberLiquidButtonState()
     val animatedGlass = rememberAnimatedDetailCornerGlassState(spec)
-    val lensSupported = remember { isLiquidGlassLensSupportedShape(ContinuousCapsule) }
+    val exteriorShadowPainter = remember { LiquidGlassExteriorShadowPainter() }
+    val outlineCache = remember { LiquidGlassOutlineCache() }
     val currentCanSample by rememberUpdatedState(canSampleBackdrop)
 
     Box(
@@ -835,6 +807,14 @@ internal fun DetailCornerPillButton(
         Box(
             modifier = Modifier
                 .matchParentSize()
+                .graphicsLayer {
+                    val def = buttonState.currentDeformation(size, density, reducedMotion)
+                    translationX = def.translationX
+                    translationY = def.translationY
+                    scaleX = def.scaleX
+                    scaleY = def.scaleY
+                    transformOrigin = TransformOrigin(def.pivotX, def.pivotY)
+                }
                 .liquidBackdropSurface(
                     backdrop = backdrop,
                     shape = { ContinuousCapsule },
@@ -861,60 +841,24 @@ internal fun DetailCornerPillButton(
                             )
                         }
                     },
-                    highlight = {
-                        if (!lensSupported || currentCanSample?.invoke() == false) {
-                            null
-                        } else {
-                            val liveSpec = animatedGlass.currentSpec()
-                            val boost = buttonState.pressProgress.coerceIn(0f, 1f)
-                            val delta = buttonState.dragDelta
-                            val dragMag = hypot(delta.x.toDouble(), delta.y.toDouble()).toFloat()
-                            val targetAngle = if (dragMag > 4f) {
-                                Math.toDegrees(atan2(delta.y.toDouble(), delta.x.toDouble())).toFloat()
-                            } else {
-                                45f
-                            }
-                            LiquidBackdropHighlight(
-                                width = lerp(0.65f, 1.45f, boost).dp,
-                                blurRadius = lerp(0.6f, 1.4f, boost).dp,
-                                alpha = computeDetailCornerPressHighlightAlpha(
-                                    lightSurfaceWeight = liveSpec.lightSurfaceWeight,
-                                    boost = boost,
-                                    tuning = pressHighlightTuning,
-                                ),
-                                color = Color.White.copy(
-                                    alpha = computeDetailCornerPressHighlightColorAlpha(
-                                        lightSurfaceWeight = liveSpec.lightSurfaceWeight,
-                                        tuning = pressHighlightTuning,
-                                    ),
-                                ),
-                                angle = targetAngle,
-                                falloff = 1.15f,
-                            )
-                        }
-                    },
-                    shadow = {
+                    canSampleBackdrop = { currentCanSample?.invoke() != false },
+                    onDrawBehind = {
                         val liveSpec = animatedGlass.currentSpec()
                         val boost = buttonState.pressProgress.coerceIn(0f, 1f)
-                        LiquidBackdropShadow(
-                            radius = lerp(8f, 14f, boost).dp,
-                            color = Color.Black.copy(
-                                alpha = computeDetailCornerShadowAlpha(
-                                    spec = liveSpec,
-                                    boost = boost,
+                        exteriorShadowPainter.draw(
+                            drawScope = this,
+                            shape = ContinuousCapsule,
+                            shadow = LiquidBackdropShadow(
+                                radius = lerp(8f, 14f, boost).dp,
+                                color = Color.Black.copy(
+                                    alpha = computeDetailCornerShadowAlpha(
+                                        spec = liveSpec,
+                                        boost = boost,
+                                    ),
                                 ),
+                                alpha = 1f,
                             ),
-                            alpha = 1f,
                         )
-                    },
-                    canSampleBackdrop = { currentCanSample?.invoke() != false },
-                    layerBlock = {
-                        val def = buttonState.currentDeformation(size, density, reducedMotion)
-                        translationX = def.translationX
-                        translationY = def.translationY
-                        scaleX = def.scaleX
-                        scaleY = def.scaleY
-                        transformOrigin = TransformOrigin(def.pivotX, def.pivotY)
                     },
                     onDrawSurface = {
                         val liveSpec = animatedGlass.currentSpec()
@@ -931,6 +875,9 @@ internal fun DetailCornerPillButton(
                             isLightSurface = liveSpec.isLightSurface,
                             edgeBoost = def.edgeBoost,
                             tuning = pressHighlightTuning,
+                            outlineCache = outlineCache,
+                            useFastRoundRect = true,
+                            includeSpecularHighlight = true,
                             lightSurfaceWeight = liveSpec.lightSurfaceWeight, backdropDarkness = 0f,
                         )
                         drawLiquidInteractiveHighlight(
@@ -942,16 +889,9 @@ internal fun DetailCornerPillButton(
                             lightSurfaceWeight = liveSpec.lightSurfaceWeight,
                         )
                     },
+                    allowHalfResBackdrop = true,
                     fallback = {
                         this
-                            .graphicsLayer {
-                                val def = buttonState.currentDeformation(size, density, reducedMotion)
-                                translationX = def.translationX
-                                translationY = def.translationY
-                                scaleX = def.scaleX
-                                scaleY = def.scaleY
-                                transformOrigin = TransformOrigin(def.pivotX, def.pivotY)
-                            }
                             .clip(ContinuousCapsule)
                             .drawWithContent {
                                 val liveSpec = animatedGlass.currentSpec()
@@ -966,6 +906,9 @@ internal fun DetailCornerPillButton(
                                     isLightSurface = liveSpec.isLightSurface,
                                     edgeBoost = def.edgeBoost,
                                     tuning = pressHighlightTuning,
+                                    outlineCache = outlineCache,
+                                    useFastRoundRect = true,
+                                    includeSpecularHighlight = true,
                                     lightSurfaceWeight = liveSpec.lightSurfaceWeight, backdropDarkness = 0f,
                                 )
                                 drawLiquidInteractiveHighlight(
@@ -1063,6 +1006,9 @@ private fun DetailCornerMenuGlassSurface(
     val buttonOptics = tuning.optics.buttonDefault
     val animatedGlass = rememberAnimatedDetailCornerGlassState(spec, enabled = liveSpecProvider == null)
     val lensSupported = remember(shape) { isLiquidGlassLensSupportedShape(shape) }
+    val fastRoundRect = remember(shape) { shape == CircleShape || shape == ContinuousCapsule }
+    val exteriorShadowPainter = remember { LiquidGlassExteriorShadowPainter() }
+    val outlineCache = remember { LiquidGlassOutlineCache() }
     val currentCanSample by rememberUpdatedState(canSampleBackdrop)
     val currentLiveSpecProvider by rememberUpdatedState(liveSpecProvider)
     val resolveLiveSpec: () -> DetailCornerGlassSpec = { currentLiveSpecProvider?.invoke() ?: animatedGlass.currentSpec() }
@@ -1121,52 +1067,29 @@ private fun DetailCornerMenuGlassSurface(
                             )
                         }
                     },
-                    highlight = {
-                        val isFullyHidden =
-                            (dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f) <= 0.001f
-                        if (isFullyHidden || !lensSupported || currentCanSample?.invoke() == false) {
-                            null
-                        } else {
-                            val liveSpec = resolveLiveSpec()
-                            LiquidBackdropHighlight(
-                                width = 0.65.dp,
-                                blurRadius = 0.6.dp,
-                                alpha = computeDetailCornerPressHighlightAlpha(
-                                    lightSurfaceWeight = liveSpec.lightSurfaceWeight,
-                                    boost = 0f,
-                                    tuning = pressHighlightTuning,
-                                ),
-                                color = Color.White.copy(
-                                    alpha = computeDetailCornerPressHighlightColorAlpha(
-                                        lightSurfaceWeight = liveSpec.lightSurfaceWeight,
-                                        tuning = pressHighlightTuning,
-                                    ),
-                                ),
-                                angle = 45f,
-                                falloff = 1.15f,
-                            )
-                        }
-                    },
-                    shadow = {
-                        val sourceAlpha = dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f
-                        if (sourceAlpha < 0.999f) {
-                            return@liquidBackdropSurface null
-                        }
-                        val liveSpec = resolveLiveSpec()
-                        LiquidBackdropShadow(
-                            radius = 8.dp,
-                            color = Color.Black.copy(
-                                alpha = computeDetailCornerShadowAlpha(
-                                    spec = liveSpec,
-                                    boost = 0f,
-                                ),
-                            ),
-                            alpha = 1f,
-                        )
-                    },
                     canSampleBackdrop = {
                         currentCanSample?.invoke() != false &&
                             (dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f) > 0.001f
+                    },
+                    onDrawBehind = {
+                        val sourceAlpha = dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f
+                        if (sourceAlpha >= 0.999f) {
+                            val liveSpec = resolveLiveSpec()
+                            exteriorShadowPainter.draw(
+                                drawScope = this,
+                                shape = shape,
+                                shadow = LiquidBackdropShadow(
+                                    radius = 8.dp,
+                                    color = Color.Black.copy(
+                                        alpha = computeDetailCornerShadowAlpha(
+                                            spec = liveSpec,
+                                            boost = 0f,
+                                        ),
+                                    ),
+                                    alpha = 1f,
+                                ),
+                            )
+                        }
                     },
                     onDrawSurface = {
                         drawDetailCornerGlassFill(spec = resolveLiveSpec(), useFallbackFill = false)
@@ -1178,9 +1101,13 @@ private fun DetailCornerMenuGlassSurface(
                             isLightSurface = liveSpec.isLightSurface,
                             edgeBoost = 0f,
                             tuning = pressHighlightTuning,
+                            outlineCache = outlineCache,
+                            useFastRoundRect = fastRoundRect,
+                            includeSpecularHighlight = lensSupported,
                             lightSurfaceWeight = liveSpec.lightSurfaceWeight, backdropDarkness = 0f,
                         )
                     },
+                    allowHalfResBackdrop = true,
                     fallback = {
                         this
                             .clip(shape)
@@ -1193,6 +1120,9 @@ private fun DetailCornerMenuGlassSurface(
                                     isLightSurface = liveSpec.isLightSurface,
                                     edgeBoost = 0f,
                                     tuning = pressHighlightTuning,
+                                    outlineCache = outlineCache,
+                                    useFastRoundRect = fastRoundRect,
+                                    includeSpecularHighlight = lensSupported,
                                     lightSurfaceWeight = liveSpec.lightSurfaceWeight, backdropDarkness = 0f,
                                 )
                             }
@@ -1236,7 +1166,8 @@ internal fun DetailCornerActionCapsule(
     val tuning = LocalLiquidGlassTuning.current
     val pressHighlightTuning = tuning.pressHighlight
     val buttonOptics = tuning.optics.buttonDefault
-    val capsuleLensSupported = remember { isLiquidGlassLensSupportedShape(ContinuousCapsule) }
+    val exteriorShadowPainter = remember { LiquidGlassExteriorShadowPainter() }
+    val outlineCache = remember { LiquidGlassOutlineCache() }
     val animatedGlass = rememberAnimatedDetailCornerGlassState(spec, enabled = liveSpecProvider == null)
     val currentCanSample by rememberUpdatedState(canSampleBackdrop)
     val currentLiveSpecProvider by rememberUpdatedState(liveSpecProvider)
@@ -1315,67 +1246,33 @@ internal fun DetailCornerActionCapsule(
                         )
                     }
                 },
-                highlight = {
-                    val sourceAlpha = dragSession?.triggerVisibilityAlpha(moreAnchorId) ?: 1f
-                    if (
-                        sourceAlpha <= 0.001f ||
-                        !capsuleLensSupported ||
-                        currentCanSample?.invoke() == false
-                    ) {
-                        null
-                    } else {
-                        val liveSpec = resolveLiveSpec()
-                        val boost = if (sourceAlpha < 0.999f) {
-                            0f
-                        } else {
-                            max(
-                                moreBloomState.pressProgress.coerceIn(0f, 1f),
-                                primaryPressAnim.value.coerceIn(0f, 1f) * 0.65f,
-                            )
-                        }
-                        LiquidBackdropHighlight(
-                            width = lerp(0.65f, 1.45f, boost).dp,
-                            blurRadius = lerp(0.6f, 1.4f, boost).dp,
-                            alpha = computeDetailCornerPressHighlightAlpha(
-                                lightSurfaceWeight = liveSpec.lightSurfaceWeight,
-                                boost = boost,
-                                tuning = pressHighlightTuning,
-                            ),
-                            color = Color.White.copy(
-                                alpha = computeDetailCornerPressHighlightColorAlpha(
-                                    lightSurfaceWeight = liveSpec.lightSurfaceWeight,
-                                    tuning = pressHighlightTuning,
-                                ),
-                            ),
-                            angle = 45f,
-                            falloff = 1.15f,
-                        )
-                    }
-                },
-                shadow = {
-                    val sourceAlpha = dragSession?.triggerVisibilityAlpha(moreAnchorId) ?: 1f
-                    if (sourceAlpha < 0.999f) {
-                        return@liquidBackdropSurface null
-                    }
-                    val liveSpec = resolveLiveSpec()
-                    val boost = max(
-                        moreBloomState.pressProgress.coerceIn(0f, 1f),
-                        primaryPressAnim.value.coerceIn(0f, 1f) * 0.65f,
-                    )
-                    LiquidBackdropShadow(
-                        radius = lerp(8f, 14f, boost).dp,
-                        color = Color.Black.copy(
-                            alpha = computeDetailCornerShadowAlpha(
-                                spec = liveSpec,
-                                boost = boost,
-                            ),
-                        ),
-                        alpha = 1f,
-                    )
-                },
                 canSampleBackdrop = {
                     currentCanSample?.invoke() != false &&
                         (dragSession?.triggerVisibilityAlpha(moreAnchorId) ?: 1f) > 0.001f
+                },
+                onDrawBehind = {
+                    val sourceAlpha = dragSession?.triggerVisibilityAlpha(moreAnchorId) ?: 1f
+                    if (sourceAlpha >= 0.999f) {
+                        val liveSpec = resolveLiveSpec()
+                        val boost = max(
+                            moreBloomState.pressProgress.coerceIn(0f, 1f),
+                            primaryPressAnim.value.coerceIn(0f, 1f) * 0.65f,
+                        )
+                        exteriorShadowPainter.draw(
+                            drawScope = this,
+                            shape = ContinuousCapsule,
+                            shadow = LiquidBackdropShadow(
+                                radius = lerp(8f, 14f, boost).dp,
+                                color = Color.Black.copy(
+                                    alpha = computeDetailCornerShadowAlpha(
+                                        spec = liveSpec,
+                                        boost = boost,
+                                    ),
+                                ),
+                                alpha = 1f,
+                            ),
+                        )
+                    }
                 },
                 onDrawSurface = {
                     drawDetailCornerGlassFill(spec = resolveLiveSpec(), useFallbackFill = false)
@@ -1397,9 +1294,13 @@ internal fun DetailCornerActionCapsule(
                         isLightSurface = liveSpec.isLightSurface,
                         edgeBoost = edgeBoost,
                         tuning = pressHighlightTuning,
+                        outlineCache = outlineCache,
+                        useFastRoundRect = true,
+                        includeSpecularHighlight = true,
                         lightSurfaceWeight = liveSpec.lightSurfaceWeight, backdropDarkness = 0f,
                     )
                 },
+                allowHalfResBackdrop = true,
                 fallback = {
                     this
                         .clip(ContinuousCapsule)
@@ -1422,6 +1323,9 @@ internal fun DetailCornerActionCapsule(
                                 isLightSurface = liveSpec.isLightSurface,
                                 edgeBoost = edgeBoost,
                                 tuning = pressHighlightTuning,
+                                outlineCache = outlineCache,
+                                useFastRoundRect = true,
+                                includeSpecularHighlight = true,
                                 lightSurfaceWeight = liveSpec.lightSurfaceWeight, backdropDarkness = 0f,
                             )
                         }
