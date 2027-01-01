@@ -1,9 +1,16 @@
 package com.amplayer.navidrome.ui.artwork
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.util.lerp as lerpFloat
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import com.amplayer.navidrome.core.designsystem.theme.AlbumBackdropPalette
@@ -19,6 +26,16 @@ internal const val COLD_WARM_HANDOFF_WAIT_MAX_FRAMES: Int = 45
 
 @Immutable
 internal data class ColdBloomClipMetrics(val shouldClip: Boolean, val bottomPx: Float, val bottomCornerRadiusPx: Float)
+
+@Immutable
+internal data class ColdBloomTallCardShape(val bottomPx: Float, val bottomCornerRadiusPx: Float) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val w = size.width.coerceAtLeast(1f); val fullH = size.height.coerceAtLeast(1f)
+        val h = bottomPx.coerceIn(1f, fullH); val r = bottomCornerRadiusPx.coerceIn(0f, minOf(w, h) * 0.5f)
+        return if (r <= 0.5f && h >= fullH - 0.5f) Outline.Rectangle(Rect(0f, 0f, w, fullH))
+        else Outline.Rounded(RoundRect(0f, 0f, w, h, CornerRadius.Zero, CornerRadius.Zero, CornerRadius(r, r), CornerRadius(r, r)))
+    }
+}
 
 /** Pure clip envelope for cold dynamic bloom: keeps `y = 0` & sides flush while expanding downward. */
 internal fun computeColdBloomClipMetrics(
@@ -113,9 +130,10 @@ internal fun shouldAttemptColdWarmPosterCapture(
 internal data class AlbumDetailFrozenFrameResolution<T>(val activeFrozenFrame: T?, val shouldShowFrozenFrame: Boolean)
 
 /**
- * Pure Album Detail frozen-frame selector with bounded 3-tier drag fallback (BUG-05 + NEW-01)
- * plus last-resort [staticCoverFallback] (Issue 1 MTK zero-blank guarantee) and fresh-paused
- * priority over stale `closingControllerFrame` during `CLOSING` (Issue 4).
+ * Pure Album Detail frozen-frame selector with bounded 3-tier drag fallback (BUG-05 + NEW-01),
+ * top-priority matching [playerHandoffFrame] on Player -> Album exposure / `OCCLUSION_RECOVERY`,
+ * last-resort [staticCoverFallback] (Issue 1 MTK zero-blank guarantee), and fresh-paused priority
+ * over stale `closingControllerFrame` during `CLOSING` (Issue 4).
  */
 internal fun <T> resolveAlbumDetailFrozenFrameState(
     displayFrameRole: AnimatedArtworkDisplayFrameRole, isClosing: Boolean, isDragging: Boolean,
@@ -125,6 +143,7 @@ internal fun <T> resolveAlbumDetailFrozenFrameState(
     hasCommittedLiveFrame: Boolean = isDecoderFirstFrameLive, dragCaptureExhausted: Boolean = false,
     decoderCurrentPositionMs: Long = Long.MAX_VALUE,
     staticCoverFallback: T? = null,
+    playerHandoffFrame: T? = null,
 ): AlbumDetailFrozenFrameResolution<T> {
     val freshPaused = immediateCaptured ?: pausedCurrentFrame?.takeIf { hasFreshPausedFrame }
     val dragFallback = pausedCurrentFrame ?: closingControllerFrame ?: cachedHandoffFrame ?: firstFramePoster ?: staticCoverFallback
@@ -136,6 +155,8 @@ internal fun <T> resolveAlbumDetailFrozenFrameState(
             firstFramePoster ?: pausedCurrentFrame ?: staticCoverFallback
         isDragging && !isClosing ->
             freshPaused ?: if (deferFrozenDuringDrag) null else dragFallback
+        playerHandoffFrame != null && !isClosing ->
+            playerHandoffFrame
         else ->
             freshPaused ?: closingControllerFrame?.takeIf { isClosing } ?: cachedHandoffFrame ?: pausedCurrentFrame ?: firstFramePoster ?: staticCoverFallback
     }

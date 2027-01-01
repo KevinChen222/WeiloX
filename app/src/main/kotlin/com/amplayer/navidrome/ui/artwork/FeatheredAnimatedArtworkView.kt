@@ -43,6 +43,17 @@ import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkOwner
 import kotlin.math.abs
 
+/** Reduced `256px` capture cap (2.25x fewer pixels than `384px`) for confirmed close-morph readbacks. */
+internal const val CLOSE_MORPH_FROZEN_FRAME_MAX_DIM_PX: Int = 256
+
+/** Selects `384px` for interactive drag/rebound captures and `256px` for confirmed close captures. */
+internal fun resolveAlbumDetailTransitionCaptureMaxDimPx(forDragging: Boolean): Int =
+    if (forDragging) MORPH_FROZEN_FRAME_MAX_DIM_PX else CLOSE_MORPH_FROZEN_FRAME_MAX_DIM_PX
+
+/** Selects `256px` when entering confirmed `CLOSING` without drag, keeping `384px` for drag/preemption. */
+internal fun resolveAlbumDetailSyncFreezeCaptureMaxDimPx(enteringClosing: Boolean, isDragging: Boolean): Int =
+    if (enteringClosing && !isDragging) CLOSE_MORPH_FROZEN_FRAME_MAX_DIM_PX else MORPH_FROZEN_FRAME_MAX_DIM_PX
+
 /** Lightweight direct handle to the mounted [FeatheredAnimatedArtworkView] for zero-traversal live readback. */
 internal class FeatheredArtworkStageHandle {
     private var hostView: FeatheredAnimatedArtworkView? = null

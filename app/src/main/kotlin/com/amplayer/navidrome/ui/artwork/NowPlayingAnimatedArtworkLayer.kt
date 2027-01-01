@@ -178,12 +178,12 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
     // mid-playback frame whenever a WarmCache frame-0 poster is already available.
     val albumKey = binding.album?.let(::buildAnimatedArtworkAlbumKey)
         ?: requestKey?.removeSuffix(":${AnimatedArtworkOwner.PLAYER.wireKey}")
+    val currentMediaUrl = pageState.spec?.preferredVideoUrl(preferTall = true)
     val hasFirstFramePoster = pageState.firstFramePoster != null || frameHolder.firstFramePosterFor(requestKey) != null
-    val liveHandoffSeed = remember(runtime, requestKey, albumKey, pageState.spec?.preferredVideoUrl(preferTall = true)) {
+    val liveHandoffSeed = remember(runtime, requestKey, albumKey, currentMediaUrl) {
         if (requestKey == null) null
         else resolveNowPlayingLiveHandoffSeed(
-            liveHandoff = runtime.liveHandoff, albumKey = albumKey,
-            mediaUrl = pageState.spec?.preferredVideoUrl(preferTall = true),
+            liveHandoff = runtime.liveHandoff, albumKey = albumKey, mediaUrl = currentMediaUrl,
             hasHolderFrame = frameHolder.pausedCurrentFrameFor(requestKey) != null,
             hasCachedPoster = hasFirstFramePoster,
         )
@@ -306,10 +306,17 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
         hasCommittedLiveFrame
 
     SideEffect {
+        val freezeReason = if (enteringCollapseOrDrag || isSheetCollapsing) "collapse_handoff" else "freeze_transition"
         if (immediateCaptured != null) {
             frameHolder.commitPausedCurrentFrame(requestKey, immediateCaptured)
+            publishNowPlayingFreezeHandoff(runtime.playerHandoff, albumKey, currentMediaUrl, immediateCaptured, freezeReason)
         } else {
             frameHolder.promoteStagedPausedFrame(requestKey)
+            if (enteringFreezeTransition || isSheetCollapsing) {
+                publishNowPlayingFreezeHandoff(
+                    runtime.playerHandoff, albumKey, currentMediaUrl, frameHolder.pausedCurrentFrameFor(requestKey), freezeReason,
+                )
+            }
         }
         if (pageState.firstFramePoster != null && frameHolder.firstFramePosterFor(requestKey) !== pageState.firstFramePoster) {
             frameHolder.commitFirstFramePoster(requestKey, pageState.firstFramePoster)
@@ -331,6 +338,7 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
         } else {
             frameHolder.needsFrozenFallbackUntilLiveDecode = false
             frameHolder.markLiveDecoderAdvanced()
+            runtime.playerHandoff.clearPublishedFrozenFrame()
         }
         prevDecoderLive[0] = pageState.isDecoderFirstFrameLive
         prevAudioPlaying[0] = isAudioPlaying
@@ -341,23 +349,22 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
     }
 
     val captureForCollapseHandoff: () -> ImageBitmap? = {
-        when {
+        val capturedOrPaused = when {
             frameHolder.hasFreshPausedFrameFor(requestKey) -> frameHolder.pausedCurrentFrameFor(requestKey)
-            shouldRenderDynamicLayer &&
-                !isRestingArtworkHiddenForSubView() &&
-                stageHandle.hasCommittedLiveFrame &&
+            shouldRenderDynamicLayer && !isRestingArtworkHiddenForSubView() && stageHandle.hasCommittedLiveFrame &&
                 (pageState.isDecoderFirstFrameLive || prevDecoderLive[0]) -> {
-                if (runtime.videoPool.state.value.owner == AnimatedArtworkOwner.PLAYER &&
-                    runtime.videoPool.state.value.isDecoding
-                ) {
+                if (runtime.videoPool.state.value.owner == AnimatedArtworkOwner.PLAYER && runtime.videoPool.state.value.isDecoding) {
                     runtime.videoPool.pauseOwner(AnimatedArtworkOwner.PLAYER, AnimatedArtworkPlaybackGate.REASON_TRANSITION_SCALING)
                 }
-                val captured = capturePausedMorphFrameNow()
-                if (captured != null) frameHolder.stagePausedCurrentFrame(requestKey, captured)
-                captured ?: frameHolder.pausedCurrentFrameFor(requestKey) ?: pageState.firstFramePoster
+                capturePausedMorphFrameNow()?.also { frameHolder.stagePausedCurrentFrame(requestKey, it) }
+                    ?: frameHolder.pausedCurrentFrameFor(requestKey)
             }
-            else -> frameHolder.pausedCurrentFrameFor(requestKey) ?: pageState.firstFramePoster ?: activeFrozenFrame
+            else -> frameHolder.pausedCurrentFrameFor(requestKey)
         }
+        if (capturedOrPaused != null) {
+            publishNowPlayingFreezeHandoff(runtime.playerHandoff, albumKey, currentMediaUrl, capturedOrPaused, "collapse_handoff")
+        }
+        capturedOrPaused
     }
     BindNowPlayingPlayerHandoff(
         runtime = runtime, albumKey = albumKey, requestKey = requestKey, binding = binding,

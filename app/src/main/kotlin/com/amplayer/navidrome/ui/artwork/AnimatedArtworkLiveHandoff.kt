@@ -2,6 +2,9 @@ package com.amplayer.navidrome.ui.artwork
 
 import android.graphics.Bitmap
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSample
@@ -17,7 +20,6 @@ import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkDecoderState
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkOwner
 import com.amplayer.navidrome.core.source.PluginAnimatedArtworkSpec
 import com.amplayer.navidrome.data.AnimatedArtworkPrefsSnapshot
-import java.util.WeakHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -145,22 +147,23 @@ class AnimatedArtworkLiveHandoffSlot internal constructor(
     }
 }
 
-/** Lightweight immutable handoff entry owned by Now Playing for 0ms swipe-down collapse. */
-internal data class PlayerAnimatedArtworkHandoffEntry(
-    val token: Any, val albumKey: String, val mediaUrl: String?,
-    val frameBitmap: ImageBitmap?, val frameProvider: (() -> ImageBitmap?)?,
-    val edgeSample: AnimatedArtworkEdgeSample?, val edgeMargins: VideoEdgeMargins = VideoEdgeMargins(),
-    val videoAspectRatio: Float? = null,
-)
-
 /**
- * Decoupled single-slot handoff bridge for Now Playing -> MiniPlayer collapse morphs.
- * Never collides with Album Detail's [AnimatedArtworkLiveHandoffSlot]; reads pre-staged frames
- * non-blockingly with 0 GPU readback and auto-clears by identity [token] on exit or song change.
+ * Decoupled single-slot handoff bridge for Now Playing -> MiniPlayer collapse morphs and
+ * Player -> AlbumDetail RAM-only frozen frame handoff (`publishedFrozenFrame`).
+ * Never collides with Album Detail's [AnimatedArtworkLiveHandoffSlot] or `WarmCache.firstFramePoster`.
  */
-class NowPlayingAnimatedArtworkHandoffSlot {
+class NowPlayingAnimatedArtworkHandoffSlot internal constructor(
+    private val isBitmapValid: (ImageBitmap) -> Boolean = ::isValidHandoffImageBitmap,
+) {
+    constructor() : this(::isValidHandoffImageBitmap)
+
     private val lock = Any()
     private var activeEntry: PlayerAnimatedArtworkHandoffEntry? = null
+    private var publishedFrozenFrameState by mutableStateOf<PublishedPlayerFrozenFrame?>(null)
+    private var publishedGeneration: Long = 0L
+
+    /** Observable RAM-only frozen frame published on freeze/collapse for same-album Album Detail adoption. */
+    internal val publishedFrozenFrame: PublishedPlayerFrozenFrame? get() = publishedFrozenFrameState
 
     fun register(
         token: Any, albumKey: String, frameBitmap: ImageBitmap? = null,
@@ -168,36 +171,69 @@ class NowPlayingAnimatedArtworkHandoffSlot {
         videoAspectRatio: Float? = null, mediaUrl: String? = null, frameProvider: (() -> ImageBitmap?)? = null,
     ) {
         if (albumKey.isBlank()) return
+        val normalizedUrl = mediaUrl?.takeIf { it.isNotBlank() }
         synchronized(lock) {
+            if (shouldClearPublishedFrozenFrameOnRegister(publishedFrozenFrameState, albumKey, normalizedUrl, isBitmapValid)) {
+                publishedFrozenFrameState = null
+            }
             activeEntry = PlayerAnimatedArtworkHandoffEntry(
-                token = token, albumKey = albumKey, mediaUrl = mediaUrl?.takeIf { it.isNotBlank() },
-                frameBitmap = frameBitmap, frameProvider = frameProvider, edgeSample = edgeSample,
-                edgeMargins = edgeMargins, videoAspectRatio = AnimatedArtworkWarmCache.sanitizeVideoAspectRatio(videoAspectRatio),
+                token, albumKey, normalizedUrl, frameBitmap, frameProvider, edgeSample, edgeMargins,
+                AnimatedArtworkWarmCache.sanitizeVideoAspectRatio(videoAspectRatio),
             )
         }
     }
 
-    fun unregister(token: Any) { synchronized(lock) { if (activeEntry?.token === token) activeEntry = null } }
-    fun clear() { synchronized(lock) { activeEntry = null } }
-
-    internal fun matchesAlbumOrMedia(albumKey: String?, mediaUrl: String? = null): Boolean {
-        val entry = synchronized(lock) { activeEntry } ?: return false
-        return entryMatches(entry, albumKey, mediaUrl)
+    internal fun publishFrozenFrame(
+        albumKey: String?, mediaUrl: String?, frameBitmap: ImageBitmap?, reason: String = "freeze_transition",
+    ): PublishedPlayerFrozenFrame? {
+        val key = albumKey?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val url = mediaUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (frameBitmap == null || !isBitmapValid(frameBitmap)) return null
+        val published = synchronized(lock) {
+            val current = publishedFrozenFrameState
+            if (current != null && current.albumKey == key && current.mediaUrl == url && current.frameBitmap === frameBitmap) return current
+            PublishedPlayerFrozenFrame(key, url, frameBitmap, ++publishedGeneration).also { publishedFrozenFrameState = it }
+        }
+        recordPlayerFreezeHandoffEvent(reason)
+        return published
     }
 
-    internal fun peekFor(
-        albumKey: String?, mediaUrl: String? = null, captureFrame: Boolean = true,
-    ): LiveAnimatedArtworkHandoffPayload? {
+    internal fun clearPublishedFrozenFrame() {
+        if (publishedFrozenFrameState == null) return
+        synchronized(lock) { publishedFrozenFrameState = null }
+    }
+
+    fun unregister(token: Any) {
+        synchronized(lock) {
+            if (activeEntry?.token === token) {
+                activeEntry = null
+                if (publishedFrozenFrameState?.let { !isBitmapValid(it.frameBitmap) } == true) publishedFrozenFrameState = null
+            }
+        }
+    }
+
+    fun clear() { synchronized(lock) { activeEntry = null; publishedFrozenFrameState = null } }
+
+    internal fun matchesAlbumOrMedia(albumKey: String?, mediaUrl: String? = null): Boolean =
+        synchronized(lock) { activeEntry }?.let { entryMatches(it, albumKey, mediaUrl) } == true
+
+    internal fun captureForCollapseHandoff(albumKey: String?, mediaUrl: String? = null): LiveAnimatedArtworkHandoffPayload? {
         val entry = synchronized(lock) { activeEntry } ?: return null
         if (!entryMatches(entry, albumKey, mediaUrl)) return null
-        val frame = if (captureFrame) {
-            try { entry.frameProvider?.invoke() } catch (_: Throwable) { null } ?: entry.frameBitmap
-        } else {
-            entry.frameBitmap
-        }
+        val captured = try { entry.frameProvider?.invoke() } catch (_: Throwable) { null }
+        val resolvedUrl = entry.mediaUrl ?: mediaUrl?.takeIf { it.isNotBlank() }
+        if (captured != null && resolvedUrl != null) publishFrozenFrame(entry.albumKey, resolvedUrl, captured, "collapse_handoff")
         return LiveAnimatedArtworkHandoffPayload(
-            albumKey = entry.albumKey, mediaUrl = entry.mediaUrl, frameBitmap = frame,
-            edgeSample = entry.edgeSample, edgeMargins = entry.edgeMargins, videoAspectRatio = entry.videoAspectRatio,
+            entry.albumKey, entry.mediaUrl, captured ?: entry.frameBitmap, entry.edgeSample, entry.edgeMargins, entry.videoAspectRatio,
+        )
+    }
+
+    internal fun peekFor(albumKey: String?, mediaUrl: String? = null, captureFrame: Boolean = true): LiveAnimatedArtworkHandoffPayload? {
+        if (captureFrame) return captureForCollapseHandoff(albumKey, mediaUrl)
+        val entry = synchronized(lock) { activeEntry } ?: return null
+        if (!entryMatches(entry, albumKey, mediaUrl)) return null
+        return LiveAnimatedArtworkHandoffPayload(
+            entry.albumKey, entry.mediaUrl, entry.frameBitmap, entry.edgeSample, entry.edgeMargins, entry.videoAspectRatio,
         )
     }
 
@@ -205,15 +241,6 @@ class NowPlayingAnimatedArtworkHandoffSlot {
         if (!albumKey.isNullOrBlank()) entry.albumKey == albumKey
         else !mediaUrl.isNullOrBlank() && entry.mediaUrl != null && entry.mediaUrl == mediaUrl
 }
-
-private val playerHandoffSlotsLock = Any()
-private val playerHandoffSlots = WeakHashMap<AnimatedArtworkRuntime, NowPlayingAnimatedArtworkHandoffSlot>()
-
-/** Decoupled Now Playing handoff slot on [AnimatedArtworkRuntime] (never overwrites `liveHandoff`). */
-internal val AnimatedArtworkRuntime.playerHandoff: NowPlayingAnimatedArtworkHandoffSlot
-    get() = synchronized(playerHandoffSlotsLock) {
-        playerHandoffSlots.getOrPut(this) { NowPlayingAnimatedArtworkHandoffSlot() }
-    }
 
 internal fun buildAnimatedArtworkAlbumKey(serverId: ServerId, albumId: String): String =
     "${serverId.value}:$albumId"
@@ -441,41 +468,22 @@ internal fun sampleVideoEdgeSampleWithMargins(
     )
 }
 
-internal fun analyzeVideoFrameBitmap(
-    bitmap: Bitmap?,
-    explicitEdgeMargins: VideoEdgeMargins? = null,
-): WarmArtworkAnalysisResult {
-    if (bitmap == null || bitmap.isRecycled) {
-        return WarmArtworkAnalysisResult(explicitEdgeMargins ?: VideoEdgeMargins(), null)
-    }
-    val safe = (if (bitmap.config == Bitmap.Config.HARDWARE) bitmap.copy(Bitmap.Config.ARGB_8888, false) else bitmap)
-        ?: return WarmArtworkAnalysisResult(explicitEdgeMargins ?: VideoEdgeMargins(), null)
+private inline fun <R> withReadableBitmapPixels(bitmap: Bitmap?, block: (IntArray, Int, Int) -> R): R? {
+    if (bitmap == null || bitmap.isRecycled) return null
+    val safe = (if (bitmap.config == Bitmap.Config.HARDWARE) bitmap.copy(Bitmap.Config.ARGB_8888, false) else bitmap) ?: return null
     return try {
-        val w = safe.width.coerceAtLeast(1)
-        val h = safe.height.coerceAtLeast(1)
+        val w = safe.width.coerceAtLeast(1); val h = safe.height.coerceAtLeast(1)
         val pixels = IntArray(w * h)
         safe.getPixels(pixels, 0, w, 0, 0, w, h)
-        analyzeVideoFramePixels(pixels, w, h, explicitEdgeMargins)
-    } catch (_: Throwable) {
-        WarmArtworkAnalysisResult(explicitEdgeMargins ?: VideoEdgeMargins(), null)
-    } finally {
-        if (safe !== bitmap) safe.recycle()
-    }
+        block(pixels, w, h)
+    } catch (_: Throwable) { null } finally { if (safe !== bitmap) safe.recycle() }
 }
 
-internal fun extractEdgeSampleFromBitmap(bitmap: Bitmap): AnimatedArtworkEdgeSample? {
-    if (bitmap.isRecycled) return null
-    val safeBitmap = if (bitmap.config == Bitmap.Config.HARDWARE) bitmap.copy(Bitmap.Config.ARGB_8888, false) else bitmap
-    if (safeBitmap == null) return null
-    return try {
-        val w = safeBitmap.width.coerceAtLeast(1)
-        val h = safeBitmap.height.coerceAtLeast(1)
-        val pixels = IntArray(w * h)
-        safeBitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-        AnimatedArtworkEdgeSampler.sampleEdges(pixels, w, h)
-    } catch (_: Throwable) {
-        null
-    } finally {
-        if (safeBitmap !== bitmap) safeBitmap.recycle()
-    }
-}
+internal fun analyzeVideoFrameBitmap(
+    bitmap: Bitmap?, explicitEdgeMargins: VideoEdgeMargins? = null,
+): WarmArtworkAnalysisResult = withReadableBitmapPixels(bitmap) { pixels, w, h ->
+    analyzeVideoFramePixels(pixels, w, h, explicitEdgeMargins)
+} ?: WarmArtworkAnalysisResult(explicitEdgeMargins ?: VideoEdgeMargins(), null)
+
+internal fun extractEdgeSampleFromBitmap(bitmap: Bitmap): AnimatedArtworkEdgeSample? =
+    withReadableBitmapPixels(bitmap, AnimatedArtworkEdgeSampler::sampleEdges)

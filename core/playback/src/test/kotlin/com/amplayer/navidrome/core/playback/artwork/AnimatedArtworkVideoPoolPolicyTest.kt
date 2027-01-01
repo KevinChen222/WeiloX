@@ -5,6 +5,7 @@ import com.amplayer.navidrome.core.source.PluginAnimatedArtworkSpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -1485,5 +1486,72 @@ class AnimatedArtworkVideoPoolPolicyTest {
                 AnimatedArtworkVideoPoolPolicy.REASON_BACKGROUND_OR_SCREEN_OFF,
             ),
         )
+    }
+
+    @Test
+    fun `WS5 recordHandoffEvent logs player_freeze_handoff and album_handoff_adopted without mutating decoder state`() {
+        AnimatedArtworkDiagnosticsBridge.resetForTesting()
+        AnimatedArtworkDiagnosticsBridge.setNowPlayingExpanded(true)
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.PLAYER,
+            phase = AnimatedArtworkPlaybackPhase.PLAYING,
+            activeDecoders = 1,
+            firstFrameRendered = true,
+            eventName = "live_handoff",
+            nowMs = 900L,
+        )
+        val before = AnimatedArtworkDiagnosticsBridge.snapshot()
+        assertEquals(1, before.totalHandoffs)
+
+        AnimatedArtworkDiagnosticsBridge.recordHandoffEvent(
+            event = AnimatedArtworkDiagnosticsBridge.EVENT_PLAYER_FREEZE_HANDOFF,
+            owner = AnimatedArtworkOwner.PLAYER,
+            reason = "collapse_handoff",
+            nowMs = 1_000L,
+        )
+        AnimatedArtworkDiagnosticsBridge.recordHandoffEvent(
+            event = AnimatedArtworkDiagnosticsBridge.EVENT_ALBUM_HANDOFF_ADOPTED,
+            owner = AnimatedArtworkOwner.ALBUM,
+            reason = "https://private.example.com/secret/lover.mp4",
+            nowMs = 1_005L,
+        )
+        AnimatedArtworkDiagnosticsBridge.recordHandoffEvent(
+            event = "   ",
+            owner = AnimatedArtworkOwner.ALBUM,
+            reason = "ignored_blank",
+            nowMs = 1_010L,
+        )
+
+        val after = AnimatedArtworkDiagnosticsBridge.snapshot()
+        assertEquals(before.owner, after.owner)
+        assertEquals(before.phase, after.phase)
+        assertEquals(before.activeDecoders, after.activeDecoders)
+        assertEquals(before.firstFrameRendered, after.firstFrameRendered)
+        assertEquals(before.totalHandoffs, after.totalHandoffs)
+        assertEquals(before.lastPauseReason, after.lastPauseReason)
+
+        val freezeEv = after.recentEvents.firstOrNull { it.event == AnimatedArtworkDiagnosticsBridge.EVENT_PLAYER_FREEZE_HANDOFF }
+        assertNotNull(freezeEv)
+        assertEquals(AnimatedArtworkOwner.PLAYER.wireKey, freezeEv!!.owner)
+        assertEquals("collapse_handoff", freezeEv.reason)
+        assertEquals(1_000L, freezeEv.timestampMs)
+
+        val adoptedEv = after.recentEvents.firstOrNull { it.event == AnimatedArtworkDiagnosticsBridge.EVENT_ALBUM_HANDOFF_ADOPTED }
+        assertNotNull(adoptedEv)
+        assertEquals(AnimatedArtworkOwner.ALBUM.wireKey, adoptedEv!!.owner)
+        assertEquals("<redacted>", adoptedEv.reason)
+        assertEquals(1_005L, adoptedEv.timestampMs)
+
+        // Bounded ring buffer never exceeds 32 entries.
+        for (i in 0 until 40) {
+            AnimatedArtworkDiagnosticsBridge.recordHandoffEvent(
+                event = AnimatedArtworkDiagnosticsBridge.EVENT_PLAYER_FREEZE_HANDOFF,
+                owner = AnimatedArtworkOwner.PLAYER,
+                reason = "burst_$i",
+                nowMs = 2_000L + i,
+            )
+        }
+        assertEquals(32, AnimatedArtworkDiagnosticsBridge.snapshot().recentEvents.size)
+        AnimatedArtworkDiagnosticsBridge.resetForTesting()
     }
 }

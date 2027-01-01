@@ -15,6 +15,7 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkDecoderState
+import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkDiagnosticsBridge
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkOwner
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkVideoPoolPolicy
 import com.amplayer.navidrome.core.source.PluginAnimatedArtworkSpec
@@ -319,6 +320,7 @@ class AnimatedArtworkLiveHandoffTest {
         assertEquals("AlbumDetail frameProvider must not be invoked when WarmCache has frame 0", 0, albumCaptureCalls)
         assertEquals("playerHandoff frameProvider must not be invoked on EXPAND_FROM_MINI", 0, playerCaptureCalls)
         assertEquals("EXPAND_FROM_MINI must never trigger collapse pause callback", 0, pauseCalls)
+        assertNull("EXPAND_FROM_MINI must never publish frozen handoff frame", playerSlot.publishedFrozenFrame)
 
         // Cold first visit (WarmCache has no posterBitmap yet): falls back cleanly to AlbumDetail liveHandoff
         val coldAlbumSlot = AnimatedArtworkLiveHandoffSlot()
@@ -379,6 +381,7 @@ class AnimatedArtworkLiveHandoffTest {
             videoAspectRatio = 0.752f, posterCapturedAtFrameZero = true,
         )
 
+        AnimatedArtworkDiagnosticsBridge.resetForTesting()
         val snap = peekActiveDynamicSnapshotFromSlots(
             song = song, prefs = prefs, playerHandoff = playerSlot, liveHandoff = albumSlot,
             decoderState = AnimatedArtworkDecoderState(owner = AnimatedArtworkOwner.PLAYER, requestKey = "$albumKey:player", videoAspectRatio = 0.75f),
@@ -392,6 +395,17 @@ class AnimatedArtworkLiveHandoffTest {
         assertEquals(0.748f, snap.videoAspectRatio!!, 1e-5f)
         assertEquals(0, albumCaptureCalls)
         assertEquals(listOf(false), warmIncludePosterCalls)
+        val published = playerSlot.publishedFrozenFrame
+        assertNotNull("Collapse capture must publish RAM-only frozen frame for AlbumDetail", published)
+        assertEquals(albumKey, published!!.albumKey)
+        assertEquals(mediaUrl, published.mediaUrl)
+        assertSame(pausedCurrentFrame, published.frameBitmap)
+        assertTrue(
+            AnimatedArtworkDiagnosticsBridge.snapshot().recentEvents.any {
+                it.event == AnimatedArtworkDiagnosticsBridge.EVENT_PLAYER_FREEZE_HANDOFF
+            },
+        )
+        AnimatedArtworkDiagnosticsBridge.resetForTesting()
     }
 
     @Test

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
@@ -24,20 +23,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkFeatheredFrozenFrame
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkMeltGradientCanvas
@@ -67,16 +60,6 @@ private val albumWarmContexts = ConcurrentHashMap<String, Pair<Any, AlbumDetailW
 internal fun shouldDisableAlbumDetailStageRenderEffect(
     isClosing: Boolean, isBackingSuppressed: Boolean, hasClosingControllerFrame: Boolean, stageClearedOffScreen: Boolean,
 ): Boolean = isClosing && (isBackingSuppressed || hasClosingControllerFrame || stageClearedOffScreen)
-
-@Immutable
-private data class ColdBloomTallCardShape(val bottomPx: Float, val bottomCornerRadiusPx: Float) : Shape {
-    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-        val w = size.width.coerceAtLeast(1f); val fullH = size.height.coerceAtLeast(1f)
-        val h = bottomPx.coerceIn(1f, fullH); val r = bottomCornerRadiusPx.coerceIn(0f, minOf(w, h) * 0.5f)
-        return if (r <= 0.5f && h >= fullH - 0.5f) Outline.Rectangle(androidx.compose.ui.geometry.Rect(0f, 0f, w, fullH))
-        else Outline.Rounded(RoundRect(0f, 0f, w, h, CornerRadius.Zero, CornerRadius.Zero, CornerRadius(r, r), CornerRadius(r, r)))
-    }
-}
 
 /**
  * Full-bleed Album Detail animated artwork backdrop state with strict zero-decoder scaling/drag
@@ -171,6 +154,9 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
     var dragCaptureExhausted by remember(requestKey) { mutableStateOf(false) }
     var warmRecordedForKey by remember(requestKey) { mutableStateOf(false) }
     var hasMountedLiveTexture by remember(requestKey) { mutableStateOf(false) }
+    var lastConsumedPlayerHandoffGen by remember(requestKey) {
+        mutableStateOf(initialConsumedPlayerHandoffGeneration(runtime.playerHandoff.publishedFrozenFrame, nowPlayingExpanded))
+    }
     val prevDecoderLive = remember(requestKey) { booleanArrayOf(false) }
     val prevNowPlayingExpanded = remember(requestKey) { booleanArrayOf(false) }
     val prevIsDragging = remember(requestKey) { booleanArrayOf(false) }
@@ -286,7 +272,7 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
             } else {
                 val canCaptureLive = shouldRenderDynamicLayer && stageHandle.hasCommittedLiveFrame &&
                     (pageState.isDecoderFirstFrameLive || prevDecoderLive[0])
-                val captured = if (canCaptureLive) captureLiveTextureNow(MORPH_FROZEN_FRAME_MAX_DIM_PX) else null
+                val captured = if (canCaptureLive) captureLiveTextureNow(resolveAlbumDetailTransitionCaptureMaxDimPx(forDragging)) else null
                 if (canCaptureLive) runtime.videoPool.pauseOwner(AnimatedArtworkOwner.ALBUM, pauseReason)
                 if (captured != null) {
                     pausedCurrentFrame = captured; hasFreshPausedFrame = true; dragCaptureExhausted = false
@@ -302,8 +288,13 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
     val justLostLiveDecoder = prevDecoderLive[0] && !pageState.isDecoderFirstFrameLive
     val enteringDragging = !prevIsDragging[0] && isDragging
     val enteringClosing = !prevIsClosing[0] && isClosing
+    val currentMediaUrl = pageState.spec?.preferredVideoUrl(preferTall = true)
+    val pendingPlayerHandoff = resolvePendingPlayerFrozenFrame(
+        runtime.playerHandoff.publishedFrozenFrame, albumKey, currentMediaUrl,
+        lastConsumedPlayerHandoffGen, isOpening, isDragging, isClosing, pageState.displayFrameRole, nowPlayingExpanded,
+    )
     val cachedHandoffFrame = if (albumKey != null && pausedCurrentFrame == null) {
-        runtime.liveHandoff.peekFor(albumKey, pageState.spec?.preferredVideoUrl(preferTall = true), captureFrame = false)?.frameBitmap
+        runtime.liveHandoff.peekFor(albumKey, currentMediaUrl, captureFrame = false)?.frameBitmap
     } else null
     val needsSyncCapture = shouldCaptureCurrentFrameOnFreeze(
         shouldRenderDynamicLayer = shouldRenderDynamicLayer, isLayerHiddenOrOffScreen = stageClearedOffScreen,
@@ -313,7 +304,7 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
         hasFreshPausedFrame = hasFreshPausedFrame,
     )
     // Capture BEFORE pauseOwner so hardware TextureView buffers are never invalidated prior to readback.
-    val immediateCaptured = if (needsSyncCapture) captureLiveTextureNow(MORPH_FROZEN_FRAME_MAX_DIM_PX) else null
+    val immediateCaptured = if (needsSyncCapture) captureLiveTextureNow(resolveAlbumDetailSyncFreezeCaptureMaxDimPx(enteringClosing, isDragging)) else null
     if (enteringDragging && !hasFreshPausedFrame) runtime.videoPool.pauseOwner(AnimatedArtworkOwner.ALBUM, AnimatedArtworkVideoPoolPolicy.REASON_TRANSITION_DRAGGING)
     else if (enteringClosing && !hasFreshPausedFrame) runtime.videoPool.pauseOwner(AnimatedArtworkOwner.ALBUM, AnimatedArtworkVideoPoolPolicy.REASON_TRANSITION_SCALING)
 
@@ -325,6 +316,7 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
         cachedHandoffFrame = cachedHandoffFrame, pausedCurrentFrame = pausedCurrentFrame, firstFramePoster = pageState.firstFramePoster,
         hasCommittedLiveFrame = hasCommittedLiveFrame, dragCaptureExhausted = dragCaptureExhausted,
         decoderCurrentPositionMs = liveDecoderPositionMs, staticCoverFallback = staticCoverFallback,
+        playerHandoffFrame = pendingPlayerHandoff?.frameBitmap,
     )
 
     val hasRenderableDynamicFrame = pageState.isDecoderFirstFrameLive || activeFrozenFrame != null
@@ -344,7 +336,12 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
 
     SideEffect {
         if (shouldMountLiveTexture && !hasMountedLiveTexture) hasMountedLiveTexture = true
-        if (immediateCaptured != null) {
+        if (pendingPlayerHandoff != null) {
+            pausedCurrentFrame = pendingPlayerHandoff.frameBitmap; hasFreshPausedFrame = true; dragCaptureExhausted = false
+            lastConsumedPlayerHandoffGen = pendingPlayerHandoff.generation
+            if (albumKey != null) runtime.liveHandoff.cacheCapturedFrame(albumKey, pendingPlayerHandoff.frameBitmap)
+            recordAlbumHandoffAdoptedEvent()
+        } else if (immediateCaptured != null) {
             pausedCurrentFrame = immediateCaptured; hasFreshPausedFrame = true; dragCaptureExhausted = false
             if (albumKey != null) runtime.liveHandoff.cacheCapturedFrame(albumKey, immediateCaptured)
         } else if (cachedHandoffFrame != null && pausedCurrentFrame == null) pausedCurrentFrame = cachedHandoffFrame
@@ -354,7 +351,7 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
         if (albumKey != null && hasRenderableDynamicFrame && !isClosing) {
             val liveDecoder = pageState.isDecoderFirstFrameLive; val fallbackFrame = activeFrozenFrame
             runtime.liveHandoff.register(
-                liveHandoffToken, albumKey, pageState.spec?.preferredVideoUrl(preferTall = true),
+                liveHandoffToken, albumKey, currentMediaUrl,
                 {
                     if (liveDecoder && !stageClearedOffScreen && stageHandle.hasCommittedLiveFrame) captureLiveTextureNow(MORPH_FROZEN_FRAME_MAX_DIM_PX) ?: fallbackFrame
                     else fallbackFrame
@@ -372,8 +369,8 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
                 zoomController.activeDynamicArtworkProgress = publishedBlend
                 zoomController.activeDynamicBackdropColor = if (publishedBlend > 0.002f) meltSpec?.stableBackdropColor else null
                 zoomController.activeDynamicEdgeMargins = if (publishedBlend > 0.002f) pageState.edgeMargins else VideoEdgeMargins()
-                if (publishedBlend > 0.02f && (isInFlightOrDragging || pageState.isCachedHit || immediateCaptured != null)) {
-                    val resolved = immediateCaptured ?: when {
+                if (publishedBlend > 0.02f && (isInFlightOrDragging || pageState.isCachedHit || immediateCaptured != null || pendingPlayerHandoff != null)) {
+                    val resolved = pendingPlayerHandoff?.frameBitmap ?: immediateCaptured ?: when {
                         isOpening -> pageState.firstFramePoster
                         hasFreshPausedFrame && pausedCurrentFrame != null -> pausedCurrentFrame
                         else -> zoomController.activeDynamicFrameBitmap ?: activeFrozenFrame ?: pageState.firstFramePoster ?: staticCoverFallback

@@ -279,6 +279,9 @@ data class AnimatedArtworkDiagnosticsSnapshot(
  * Never retains raw URLs, file paths, or user identifiers.
  */
 object AnimatedArtworkDiagnosticsBridge {
+    const val EVENT_PLAYER_FREEZE_HANDOFF: String = "player_freeze_handoff"
+    const val EVENT_ALBUM_HANDOFF_ADOPTED: String = "album_handoff_adopted"
+
     private const val MAX_RECENT_EVENTS: Int = 32
     private val URL_OR_PATH_REGEX = Regex("""(https?://\S+|file://\S+|content://\S+|/\S+)""", RegexOption.IGNORE_CASE)
 
@@ -299,6 +302,37 @@ object AnimatedArtworkDiagnosticsBridge {
     fun setNowPlayingExpanded(expanded: Boolean) {
         synchronized(lock) {
             nowPlayingExpanded = expanded
+        }
+    }
+
+    /**
+     * Records a lightweight handoff diagnostic event into the bounded [recentEvents] ring buffer
+     * without mutating active owner, phase, decoder count, or handoff counters.
+     */
+    fun recordHandoffEvent(
+        event: String,
+        owner: AnimatedArtworkOwner = AnimatedArtworkOwner.NONE,
+        reason: String? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val safeEvent = event.trim().take(48)
+        if (safeEvent.isEmpty()) return
+        val safeReason = sanitizeReason(reason)
+        synchronized(lock) {
+            val effectiveOwner = if (owner != AnimatedArtworkOwner.NONE) owner else this.owner
+            if (events.size >= MAX_RECENT_EVENTS) {
+                events.removeFirst()
+            }
+            events.addLast(
+                AnimatedArtworkDiagnosticEvent(
+                    timestampMs = nowMs,
+                    event = safeEvent,
+                    owner = effectiveOwner.wireKey,
+                    phase = this.phase.wireKey,
+                    activeDecoders = this.activeDecoders,
+                    reason = safeReason,
+                ),
+            )
         }
     }
 
