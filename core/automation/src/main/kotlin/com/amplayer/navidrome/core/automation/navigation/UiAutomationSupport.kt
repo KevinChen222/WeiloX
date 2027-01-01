@@ -182,7 +182,7 @@ internal object UiAutomationSupport {
             WaitEval(actual, "true", actual.toString())
         }
         "page" -> {
-            val expected = extras["page"]?.trim()?.takeIf { it.isNotEmpty() } ?: targetId?.trim().orEmpty()
+            val expected = firstNonBlank(extras["page"], extras["expected"], extras["value"], targetId).orEmpty()
             WaitEval(snapshot.currentPage == expected, expected, snapshot.currentPage)
         }
         "menu_open" -> {
@@ -196,12 +196,12 @@ internal object UiAutomationSupport {
             WaitEval(actualOwner.isNullOrBlank(), "closed", actualOwner ?: "closed")
         }
         "checked" -> {
-            val expected = extras["expected"]?.trim()?.lowercase(Locale.ROOT) ?: "true"
+            val expected = firstNonBlank(extras["expected"], extras["value"])?.lowercase(Locale.ROOT) ?: "true"
             val actual = inspection?.checked?.toString() ?: "null"
             WaitEval(actual == expected, expected, actual)
         }
         "selected" -> {
-            val expected = extras["expected"]?.trim()?.lowercase(Locale.ROOT) ?: "true"
+            val expected = firstNonBlank(extras["expected"], extras["value"])?.lowercase(Locale.ROOT) ?: "true"
             val actual = inspection?.selected?.toString() ?: "null"
             WaitEval(actual == expected, expected, actual)
         }
