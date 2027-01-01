@@ -10,13 +10,17 @@ import android.hardware.HardwareBuffer
 import android.os.Build
 import android.os.Process
 import androidx.annotation.RequiresApi
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
@@ -24,12 +28,141 @@ import java.time.Duration
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+
+internal fun shouldUseStandaloneFrozenBitmap(
+    isLayer0Frozen: Boolean,
+    isRestingScale: Boolean,
+    hasFrozenBitmap: Boolean,
+    matchesCacheKey: Boolean,
+    geometryOrEffectChanged: Boolean,
+): Boolean = isLayer0Frozen && isRestingScale && hasFrozenBitmap && matchesCacheKey && !geometryOrEffectChanged
+
+internal fun isStandaloneBackdropRestingScale(
+    liveScaleX: Float,
+    liveScaleY: Float,
+): Boolean = liveScaleX.isFinite() && liveScaleY.isFinite() && abs(liveScaleX - 1f) <= 0.002f && abs(liveScaleY - 1f) <= 0.002f
+
+internal class StandaloneFrozenBackdropState {
+    private val cache = FrozenBackdropBitmapCache()
+    internal var frozenBitmap: ImageBitmap? = null
+        private set
+    internal var contentGen: Long = 0L
+        private set
+    private var lastRestingScale: Boolean = false
+    private var lastFullAlpha: Boolean = false
+    private var lastEpoch: Long = Long.MIN_VALUE
+    private var lastLayerW: Int = -1
+    private var lastLayerH: Int = -1
+    private var lastTlX: Int = Int.MIN_VALUE
+    private var lastTlY: Int = Int.MIN_VALUE
+    private var lastBrX: Int = Int.MIN_VALUE
+    private var lastBrY: Int = Int.MIN_VALUE
+    private var lastPrimaryEffect: RenderEffect? = null
+    private var lastHalfEffect: RenderEffect? = null
+
+    fun syncDrawAndResolveBitmap(
+        sourceCoords: LayoutCoordinates,
+        targetCoords: LayoutCoordinates,
+        width: Float,
+        height: Float,
+        layerW: Int,
+        layerH: Int,
+        alpha: Float,
+        primaryEffect: RenderEffect?,
+        halfOverlayEffect: RenderEffect?,
+        isLayer0Frozen: Boolean,
+        layer0DrawEpoch: Long,
+    ): ImageBitmap? {
+        val topLeft = try {
+            sourceCoords.localPositionOf(targetCoords, Offset.Zero)
+        } catch (_: Exception) {
+            targetCoords.positionInWindow() - sourceCoords.positionInWindow()
+        }
+        val bottomRight = try {
+            sourceCoords.localPositionOf(targetCoords, Offset(width, height))
+        } catch (_: Exception) {
+            topLeft + Offset(width, height)
+        }
+        val spanX = bottomRight.x - topLeft.x
+        val spanY = bottomRight.y - topLeft.y
+        val liveScaleX = if (spanX.isFinite() && abs(spanX) > 1f) spanX / width else 1f
+        val liveScaleY = if (spanY.isFinite() && abs(spanY) > 1f) spanY / height else 1f
+        val resting = isStandaloneBackdropRestingScale(liveScaleX, liveScaleY)
+        val tlX = if (topLeft.x.isFinite()) (topLeft.x * 4f).roundToInt() else Int.MIN_VALUE
+        val tlY = if (topLeft.y.isFinite()) (topLeft.y * 4f).roundToInt() else Int.MIN_VALUE
+        val brX = if (bottomRight.x.isFinite()) (bottomRight.x * 4f).roundToInt() else Int.MIN_VALUE
+        val brY = if (bottomRight.y.isFinite()) (bottomRight.y * 4f).roundToInt() else Int.MIN_VALUE
+        val changed = tlX != lastTlX || tlY != lastTlY || brX != lastBrX || brY != lastBrY ||
+            layerW != lastLayerW || layerH != lastLayerH || layer0DrawEpoch != lastEpoch ||
+            primaryEffect !== lastPrimaryEffect || halfOverlayEffect !== lastHalfEffect
+        if (!isLayer0Frozen || !resting || changed) {
+            invalidate()
+            lastTlX = tlX; lastTlY = tlY; lastBrX = brX; lastBrY = brY
+            lastLayerW = layerW; lastLayerH = layerH; lastEpoch = layer0DrawEpoch
+            lastPrimaryEffect = primaryEffect; lastHalfEffect = halfOverlayEffect
+        }
+        lastRestingScale = resting
+        lastFullAlpha = alpha >= 0.999f
+        val bmp = frozenBitmap
+        val matches = cache.hasValidSnapshotFor(layer0DrawEpoch, contentGen, IntSize(layerW, layerH))
+        return if (shouldUseStandaloneFrozenBitmap(isLayer0Frozen, resting, bmp != null, matches, changed)) bmp else null
+    }
+
+    fun maybeCapture(
+        scope: CoroutineScope,
+        isAttached: Boolean,
+        registeredInSharedStrip: Boolean,
+        canSampleStandalone: Boolean,
+        hasRecorded: Boolean,
+        bakedLayer: GraphicsLayer?,
+        rawSource: FreezableLayerBackdrop,
+        layerW: Int,
+        layerH: Int,
+        density: Density,
+        layoutDirection: LayoutDirection,
+        isStillAttachedAndStandalone: () -> Boolean,
+        onReady: () -> Unit,
+    ) {
+        if (!rawSource.isRecordingFrozen || registeredInSharedStrip || !canSampleStandalone || !lastRestingScale || !lastFullAlpha) {
+            if (!rawSource.isRecordingFrozen) invalidate()
+            return
+        }
+        val baked = bakedLayer?.takeIf { !it.isReleased } ?: return
+        val epoch = rawSource.layer0DrawEpoch
+        val gen = contentGen
+        val size = IntSize(layerW, layerH)
+        cache.requestCaptureIfNeeded(
+            scope = scope, isAttached = isAttached, isLayer0Frozen = true, hasRecorded = hasRecorded,
+            pendingFullRecord = false, pendingSlotRebake = false, bakedLayer = baked,
+            epoch = epoch, slotGen = gen, size = size, density = density, layoutDirection = layoutDirection,
+            isStillValid = {
+                isStillAttachedAndStandalone() && rawSource.isRecordingFrozen && rawSource.layer0DrawEpoch == epoch &&
+                    contentGen == gen && lastRestingScale && lastFullAlpha && lastLayerW == layerW && lastLayerH == layerH
+            },
+            onCaptured = { bitmap -> frozenBitmap = bitmap; onReady() },
+        )
+    }
+
+    fun invalidate() {
+        contentGen += 1L
+        cache.invalidate { frozenBitmap = null }
+    }
+
+    fun release() {
+        contentGen += 1L
+        cache.release { frozenBitmap = null }
+        lastRestingScale = false; lastFullAlpha = false; lastEpoch = Long.MIN_VALUE
+        lastLayerW = -1; lastLayerH = -1; lastPrimaryEffect = null; lastHalfEffect = null
+    }
+}
 
 internal fun shouldRequestFrozenBackdropBitmap(
     isAttached: Boolean,

@@ -412,4 +412,46 @@ class LiquidBackdropHostTest {
         cache.invalidate {}
         assertFalse(cache.hasValidSnapshotFor(epoch = 5L, slotGen = 2L, size = size))
     }
+
+    @Test
+    fun `shouldUseStandaloneFrozenBitmap and isStandaloneBackdropRestingScale gate top-bar frozen snapshots across idle, press, scroll, epoch, and theme`() {
+        // Resting scale check: 1.0f passes; press swell (1.035f / 1.07f) or zoom scale fails immediately
+        assertTrue(isStandaloneBackdropRestingScale(1f, 1f))
+        assertTrue(isStandaloneBackdropRestingScale(1.001f, 0.999f))
+        assertFalse(isStandaloneBackdropRestingScale(1.035f, 1.035f))
+        assertFalse(isStandaloneBackdropRestingScale(1.07f, 1.07f))
+        assertFalse(isStandaloneBackdropRestingScale(Float.NaN, 1f))
+
+        // Frozen + resting + valid cached bitmap + unchanged geometry/effect -> use frozen drawImage (0 flush layers)
+        assertTrue(
+            shouldUseStandaloneFrozenBitmap(
+                isLayer0Frozen = true,
+                isRestingScale = true,
+                hasFrozenBitmap = true,
+                matchesCacheKey = true,
+                geometryOrEffectChanged = false,
+            ),
+        )
+        // Unfrozen (TC-5 scroll / C7 Home idle) -> false
+        assertFalse(shouldUseStandaloneFrozenBitmap(false, true, true, true, false))
+        // Press swell / drag deformation -> false
+        assertFalse(shouldUseStandaloneFrozenBitmap(true, false, true, true, false))
+        // No bitmap captured yet -> false
+        assertFalse(shouldUseStandaloneFrozenBitmap(true, true, false, true, false))
+        // Epoch / contentGen / size mismatch (TC-2 rebound / theme switch) -> false
+        assertFalse(shouldUseStandaloneFrozenBitmap(true, true, true, false, false))
+        // Geometry / RenderEffect / faceRecipe change -> false
+        assertFalse(shouldUseStandaloneFrozenBitmap(true, true, true, true, true))
+
+        // StandaloneFrozenBackdropState invalidation bumps contentGen and clears snapshot cleanly
+        val state = StandaloneFrozenBackdropState()
+        val gen0 = state.contentGen
+        state.invalidate()
+        assertTrue(state.contentGen > gen0)
+        assertTrue(state.frozenBitmap == null)
+        val gen1 = state.contentGen
+        state.release()
+        assertTrue(state.contentGen > gen1)
+        assertTrue(state.frozenBitmap == null)
+    }
 }

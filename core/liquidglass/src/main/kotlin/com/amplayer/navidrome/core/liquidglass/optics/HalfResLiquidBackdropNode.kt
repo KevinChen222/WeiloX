@@ -159,6 +159,7 @@ internal class HalfResLiquidBackdropNode(
     private val bakedBackdropLayers = BakedOffscreenLayerPair()
     private var halfBlurLayer: GraphicsLayer? = null
     private val standaloneRecordCache = BackdropLayerRecordCache()
+    private val standaloneFrozen = StandaloneFrozenBackdropState()
     private var attachedView: View? = null
     private var registeredInSharedStripOnLastDraw: Boolean = false
     private var lastDrawCanSampleStandalone: Boolean = false
@@ -246,10 +247,18 @@ internal class HalfResLiquidBackdropNode(
             val baked = bakedBackdropLayers.currentBaked
             val src = bakedBackdropLayers.currentSource
             if (baked != null && !baked.isReleased && src != null && !src.isReleased) {
+                standaloneFrozen.invalidate()
                 baked.record(density = requireDensity(), layoutDirection = requireLayoutDirection(), size = IntSize(layerW, layerH)) { drawLayer(src) }
                 standaloneRecordCache.markPreDrawRefreshed(rawSource.layer0DrawEpoch)
                 didRefreshStandaloneOnPreDraw = true
             }
+        } else if (isAttached && !registeredInSharedStripOnLastDraw && lastDrawCanSampleStandalone && standaloneRecordCache.isRecorded && rawSource.layer0DrawEpoch == standaloneRecordCache.recordedLayer0DrawEpoch) {
+            standaloneFrozen.maybeCapture(
+                coroutineScope, isAttached, registeredInSharedStripOnLastDraw, lastDrawCanSampleStandalone, standaloneRecordCache.isRecorded,
+                bakedBackdropLayers.currentBaked, rawSource, layerW, layerH, requireDensity(), requireLayoutDirection(),
+                { isAttached && !registeredInSharedStripOnLastDraw && lastDrawCanSampleStandalone && standaloneRecordCache.isRecorded },
+                ::invalidateDraw,
+            )
         }
         true
     }
@@ -261,11 +270,9 @@ internal class HalfResLiquidBackdropNode(
     }
 
     override fun onDetach() {
-        val vto = attachedView?.viewTreeObserver
-        if (vto != null && vto.isAlive) vto.removeOnPreDrawListener(preDrawListener)
-        attachedView = null
-        backdrop.raw.consumerRegistry.unregister(this)
-        sharedBlurredBackdrop?.unregisterCapsule(this)
+        standaloneFrozen.release()
+        val vto = attachedView?.viewTreeObserver; if (vto != null && vto.isAlive) vto.removeOnPreDrawListener(preDrawListener)
+        attachedView = null; backdrop.raw.consumerRegistry.unregister(this); sharedBlurredBackdrop?.unregisterCapsule(this)
         registeredInSharedStripOnLastDraw = false; lastDrawCanSampleStandalone = false; didRefreshStandaloneOnPreDraw = false
         val graphicsContext = requireGraphicsContext()
         bakedBackdropLayers.release(graphicsContext)
@@ -280,20 +287,16 @@ internal class HalfResLiquidBackdropNode(
         standaloneRecordCache.invalidate()
     }
 
-    internal fun invalidateStandaloneRecordCache() {
-        standaloneRecordCache.invalidate()
-    }
+    internal fun invalidateStandaloneRecordCache() { standaloneFrozen.invalidate(); standaloneRecordCache.invalidate() }
 
     override fun onLayer0Draw(layer0DrawEpoch: Long) {
-        if (!isAttached || registeredInSharedStripOnLastDraw) return
-        if (standaloneRecordCache.matchesLayer0DrawEpoch(layer0DrawEpoch)) return
-        invalidateDraw()
+        if (!isAttached || registeredInSharedStripOnLastDraw || standaloneRecordCache.matchesLayer0DrawEpoch(layer0DrawEpoch)) return
+        standaloneFrozen.invalidate(); invalidateDraw()
     }
 
     override fun onLayer0Invalidated() {
         if (!isAttached || registeredInSharedStripOnLastDraw) return
-        standaloneRecordCache.invalidate()
-        invalidateDraw()
+        standaloneFrozen.invalidate(); standaloneRecordCache.invalidate(); invalidateDraw()
     }
 
     private fun obtainOrCreateHalfBlurLayer(): GraphicsLayer? {
@@ -314,9 +317,7 @@ internal class HalfResLiquidBackdropNode(
         val pos = coordinates.positionInWindow()
         val sz = coordinates.size
         if (pos != lastPosInWindow || sz != lastCoordSize) {
-            lastPosInWindow = pos
-            lastCoordSize = sz
-            invalidateDraw()
+            lastPosInWindow = pos; lastCoordSize = sz; standaloneFrozen.invalidate(); invalidateDraw()
         }
     }
 
@@ -329,13 +330,8 @@ internal class HalfResLiquidBackdropNode(
             height.isFinite() &&
             min(width, height) >= LIQUID_GLASS_MIN_DIMENSION_PX
         if (!validBounds) {
-            registeredInSharedStripOnLastDraw = false
-            lastDrawCanSampleStandalone = false
-            didRefreshStandaloneOnPreDraw = false
-            sharedBlurredBackdrop?.unregisterCapsule(this)
-            drawContent()
-            onDrawFront?.invoke(this)
-            return
+            registeredInSharedStripOnLastDraw = false; lastDrawCanSampleStandalone = false; didRefreshStandaloneOnPreDraw = false
+            standaloneFrozen.invalidate(); sharedBlurredBackdrop?.unregisterCapsule(this); drawContent(); onDrawFront?.invoke(this); return
         }
 
         val currentShape = shape()
@@ -552,19 +548,9 @@ internal class HalfResLiquidBackdropNode(
                                 val halfLayer = if (blurScale < 0.99f) obtainOrCreateHalfBlurLayer() else null
                                 val halfOverlayEffect = if (halfLayer != null && blurScale < 0.99f) {
                                     obtainCachedHalfBlurOverlayEffect(
-                                        scaledW = scaledW,
-                                        scaledH = scaledH,
-                                        scaledPad = scaledPad,
-                                        scaledBlur = scaledBlur,
-                                        blurScale = blurScale,
-                                        radii = cornerRadiiBuf,
-                                        density = density,
-                                        halfLayerW = halfW,
-                                        halfLayerH = halfH,
+                                        scaledW, scaledH, scaledPad, scaledBlur, blurScale, cornerRadiiBuf, density, halfW, halfH,
                                     )
-                                } else {
-                                    null
-                                }
+                                } else null
                                 val useTwoTierHalfBlur = halfLayer != null && halfOverlayEffect != null
 
                                 val renderEffect = obtainCachedRenderEffect(
@@ -611,6 +597,11 @@ internal class HalfResLiquidBackdropNode(
                                     blurScale = blurScale,
                                     alreadyRefreshedThisFrame = didRefreshStandaloneOnPreDraw,
                                 )
+                                val frozenStandaloneBmp = standaloneFrozen.syncDrawAndResolveBitmap(
+                                    safeSourceCoords, safeTargetCoords, width, height, layerW, layerH, alpha,
+                                    renderEffect, if (useTwoTierHalfBlur) halfOverlayEffect else null,
+                                    rawBackdrop.isRecordingFrozen, rawBackdrop.layer0DrawEpoch,
+                                )
                                 sampledStandalone = true
 
                                 val invScale = 1f / samplingScale
@@ -618,7 +609,15 @@ internal class HalfResLiquidBackdropNode(
                                     scale(scaleX = invScale, scaleY = invScale, pivot = Offset.Zero)
                                     translate(left = -scaledPad.toFloat(), top = -scaledPad.toFloat())
                                 }) {
-                                    drawLayer(bakedLayer)
+                                    if (frozenStandaloneBmp != null) drawImage(frozenStandaloneBmp, alpha = alpha) else drawLayer(bakedLayer)
+                                }
+                                if (frozenStandaloneBmp == null && rawBackdrop.isRecordingFrozen && standaloneRecordCache.isRecorded) {
+                                    standaloneFrozen.maybeCapture(
+                                        coroutineScope, isAttached, false, true, true, bakedLayer, rawBackdrop, layerW, layerH,
+                                        this, layoutDirection,
+                                        { isAttached && !registeredInSharedStripOnLastDraw && lastDrawCanSampleStandalone && standaloneRecordCache.isRecorded },
+                                        ::invalidateDraw,
+                                    )
                                 }
                             }
                         }
@@ -627,6 +626,7 @@ internal class HalfResLiquidBackdropNode(
             }
             registeredInSharedStripOnLastDraw = registeredInSharedStrip
             lastDrawCanSampleStandalone = sampledStandalone
+            if (!sampledStandalone) standaloneFrozen.invalidate()
             didRefreshStandaloneOnPreDraw = false
             val sharedStrip = sharedBlurredBackdrop
             if (
