@@ -65,6 +65,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -755,7 +756,6 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         val isClosingFromMidOpen = isClosing && controller.closingFromMidOpen
         val isHandingOffToNavPush = controller.isHandingOffToNavPush
         val isClosingDetailFadeActive = controller.isClosingDetailFadeActive
-        val shouldMountDetailContent = !isClosing || isClosingDetailFadeActive
         val effectiveDynamicBlend = when {
             isClosing && controller.closingFromScrolledHero -> 0f
             controller.activeDynamicArtworkProgress > 0.002f -> controller.activeDynamicArtworkProgress
@@ -770,6 +770,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         val hasDynamicDragCard = isDraggingOrCanceling && effectiveDynamicFrame != null && effectiveDynamicBlend > 0.002f
         val hasDynamicClosingCard = isClosing && !controller.closingFromScrolledHero && effectiveDynamicFrame != null && effectiveDynamicBlend > 0.002f
         val isDynamicFullBleed = hasDynamicOpeningCard || hasDynamicDragCard || hasDynamicClosingCard
+        val shouldMountDetailContent = shouldKeepAlbumDetailMountedDuringClose(isClosing, isClosingDetailFadeActive, hasDynamicClosingCard, controller.isOffscreenDissolving)
 
         fun currentFrame(): JellyZoomFrame =
             controller.resolveCurrentFrame(openingScrimAlpha = resolvedOpeningScrimAlpha, isDynamicFullBleedOverride = isDynamicFullBleed)
@@ -909,10 +910,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
             Box(
                 modifier = Modifier.fillMaxSize().zIndex(-0.5f).pointerInput(sessionId) {
                     awaitPointerEventScope {
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            event.changes.forEach { it.consume() }
-                        }
+                        while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
                     }
                 },
             )
@@ -923,18 +921,17 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         // parks behind IosParallaxNavHost so 100% of touches pass straight to Layer 0, recording
         // its live display list into `closingDetailLayer` for Layer C until detailContentAlpha == 0f.
         if (shouldMountDetailContent) {
+            val isParkedClosingDetail = isClosing && !isClosingDetailFadeActive
             val detailHandoffBlocker = if (isHandingOffToNavPush) {
                 Modifier.pointerInput(sessionId) {
                     awaitPointerEventScope {
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            event.changes.forEach { it.consume() }
-                        }
+                        while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
                     }
                 }
             } else Modifier
             Box(
                 modifier = Modifier.fillMaxSize().zIndex(if (isClosing) -1f else 1f)
+                    .then(if (isParkedClosingDetail) Modifier.clearAndSetSemantics {} else Modifier)
                     // Placed OUTSIDE all `.graphicsLayer`s so Layer B (`zIndex = -1f`) runs
                     // synchronously inside `BoxWithConstraints`'s root draw pass BEFORE Layer C
                     // (`zIndex = 1.5f`) replays `closingDetailLayer` on Frame 0 of `CLOSING`.
@@ -945,6 +942,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                         onDrawWithContent {
                             if (!controller.isSessionActive(sessionId)) return@onDrawWithContent
                             if (isClosing) {
+                                if (!isClosingDetailFadeActive) return@onDrawWithContent
                                 val alreadyRecorded = Snapshot.withoutReadObservation { closingDetailRecorded.hasRecorded }
                                 val suppressNow = Snapshot.withoutReadObservation { suppressDynamicStageBackingProvider() }
                                 if (
@@ -959,9 +957,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                                 }
                             } else {
                                 if (Snapshot.withoutReadObservation { closingDetailRecorded.hasRecorded }) {
-                                    closingDetailRecorded.hasRecorded = false
-                                    closingDetailRecorded.recordedSize = IntSize.Zero
-                                    closingDetailRecorded.recordedWithSuppressedBacking = false
+                                    closingDetailRecorded.hasRecorded = false; closingDetailRecorded.recordedSize = IntSize.Zero; closingDetailRecorded.recordedWithSuppressedBacking = false
                                 }
                                 drawContent()
                             }
@@ -980,7 +976,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                     }
                     .graphicsLayer {
                         if (!controller.isSessionActive(sessionId)) { alpha = 0f; return@graphicsLayer }
-                        if (isClosing) { translationX = 0f; translationY = 0f; scaleX = 1f; scaleY = 1f; alpha = 1f; return@graphicsLayer }
+                        if (isClosing) { translationX = 0f; translationY = 0f; scaleX = 1f; scaleY = 1f; alpha = if (isClosingDetailFadeActive) 1f else 0f; return@graphicsLayer }
                         if (isHandingOffToNavPush) {
                             translationX = -(size.width * 0.24f) * controller.readNavPushProgress()
                             translationY = 0f; scaleX = 1f; scaleY = 1f; alpha = 1f; return@graphicsLayer

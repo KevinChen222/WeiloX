@@ -244,6 +244,12 @@ class AlbumZoomController(
     internal var activeDynamicFrameBitmap: ImageBitmap? by mutableStateOf(null)
     internal var activeDynamicEdgeMargins: VideoEdgeMargins by mutableStateOf(VideoEdgeMargins())
     internal var activeDynamicLiveFrameCapture: ((isDragging: Boolean) -> ImageBitmap?)? = null
+    internal var activeDetailIdleDynamicAtTop: Boolean by mutableStateOf(false)
+    internal var pendingDynamicCloseDismiss: Boolean by mutableStateOf(false)
+        private set
+    internal val hasActiveDynamicClosingCard: Boolean
+        get() = phase == JellyZoomPhase.CLOSING && !closingFromScrolledHero &&
+            activeDynamicFrameBitmap != null && activeDynamicArtworkProgress > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD
 
     private fun captureLiveDynamicFrameBeforeTransition(isDragging: Boolean) {
         if (activeDynamicArtworkProgress <= AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD) return
@@ -667,7 +673,7 @@ class AlbumZoomController(
 
     /** True while Back should dismiss this zoomed album rather than popping the underlying nav stack. */
     val isBlockingBackNavigation: Boolean by derivedStateOf {
-        isActive && phase != JellyZoomPhase.CLOSING && navPushHandoffTargetEntryId == null
+        isActive && phase != JellyZoomPhase.CLOSING && !pendingDynamicCloseDismiss && navPushHandoffTargetEntryId == null
     }
 
     /** True while the zoom card is flying or being dragged (gates heavy nested backdrop blurs). */
@@ -973,9 +979,8 @@ class AlbumZoomController(
 
         val myEpoch = transitionEpoch + 1L
         transitionEpoch = myEpoch
-        activeJob?.cancel()
-        dissolveJob?.cancel()
-        dissolveJob = null
+        activeJob?.cancel(); dissolveJob?.cancel(); dissolveJob = null
+        pendingDynamicCloseDismiss = false; activeDetailIdleDynamicAtTop = false
 
         if (canReverseSameClosingTarget) {
             if (!detailStillMounted) {
@@ -1176,99 +1181,100 @@ class AlbumZoomController(
      * Normal zoom collapse triggered by top-left `<` back button or system edge-swipe back.
      */
     fun dismissWithSpring() {
-        if (!isActive) return
-        if (phase == JellyZoomPhase.CLOSING || navPushHandoffTargetEntryId != null) return
-        val currentP = progress.coerceIn(0f, 1f)
-        val currentOff = offsetPx
-        val wasOpening = phase == JellyZoomPhase.OPENING
-        val wasReversingTight = reversingFromTightClose
-
+        if (!isActive || phase == JellyZoomPhase.CLOSING || pendingDynamicCloseDismiss || navPushHandoffTargetEntryId != null) return
+        val currentP = progress.coerceIn(0f, 1f); val currentOff = offsetPx
+        val wasOpening = phase == JellyZoomPhase.OPENING; val wasReversingTight = reversingFromTightClose
         val anchor = activeAnchor
+        val deferOneFrameForDynamicClose = phase == JellyZoomPhase.SETTLED && activeDynamicArtworkProgress > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD
+        if (deferOneFrameForDynamicClose) {
+            captureLiveDynamicFrameBeforeTransition(isDragging = false)
+            val myEpoch = transitionEpoch + 1L; transitionEpoch = myEpoch
+            activeJob?.cancel(); dissolveJob?.cancel(); dissolveJob = null
+            pendingDynamicCloseDismiss = true
+            activeJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                progressAnim.snapTo(currentP); offsetXAnim.snapTo(currentOff.x); offsetYAnim.snapTo(currentOff.y); dissolveAlphaAnim.snapTo(1f)
+                if (myEpoch != transitionEpoch) return@launch
+                activeAnimationEpoch = myEpoch
+                awaitNextFrame()
+                if (myEpoch != transitionEpoch) return@launch
+                pendingDynamicCloseDismiss = false; activeDetailIdleDynamicAtTop = false
+                reversingFromTightClose = false; closingFromMidOpen = false
+                closingFromScrolledHero = shouldUseScrolledHeroClose(
+                    phase = phase, isHeroArtworkComposed = isHeroArtworkComposed, heroArtworkBounds = heroArtworkBoundsInRoot,
+                    viewportHeightPx = hostViewportSize.height, visibleTopBoundaryPx = heroVisibleTopBoundaryPx,
+                )
+                val anchorVisibleInSafeViewport = anchor?.let { resolveAndValidateCloseAnchor(it) } ?: false
+                closingOriginRect = null; closingOriginCornerPx = null; isOffscreenDissolving = false
+                pendingInitialProgress = currentP; pendingInitialOffset = currentOff
+                settledHandoffLatched = false; phase = JellyZoomPhase.CLOSING
+                if (!anchorVisibleInSafeViewport) beginOffscreenDissolve()
+                runClosingSpringsWithEarlySettle(myEpoch = myEpoch, initialVelocity = Offset.Zero)
+            }
+            return
+        }
         val previewMidOpenPair = if (
             wasOpening && !wasReversingTight && currentP < 0.99f &&
             hostViewportSize.width > 1f && hostViewportSize.height > 1f && anchor != null
-        ) {
-            anchor.openingBoundsInRoot?.takeIf { !it.isEmpty }?.let { anchor to it }
-        } else null
-        val deferOneFrameForDynamicClose = !wasOpening && activeDynamicArtworkProgress > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD
-        if (deferOneFrameForDynamicClose) captureLiveDynamicFrameBeforeTransition(isDragging = false)
-
-        val myEpoch = transitionEpoch + 1L
-        transitionEpoch = myEpoch
-        activeJob?.cancel()
-        dissolveJob?.cancel(); dissolveJob = null
+        ) anchor.openingBoundsInRoot?.takeIf { !it.isEmpty }?.let { anchor to it } else null
+        if (!wasOpening && activeDynamicArtworkProgress > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD) {
+            captureLiveDynamicFrameBeforeTransition(isDragging = false)
+        }
+        activeDetailIdleDynamicAtTop = false
+        val myEpoch = transitionEpoch + 1L; transitionEpoch = myEpoch
+        activeJob?.cancel(); dissolveJob?.cancel(); dissolveJob = null
         reversingFromTightClose = false
         closingFromScrolledHero = if (wasOpening) false else shouldUseScrolledHeroClose(
             phase = phase, isHeroArtworkComposed = isHeroArtworkComposed, heroArtworkBounds = heroArtworkBoundsInRoot,
             viewportHeightPx = hostViewportSize.height, visibleTopBoundaryPx = heroVisibleTopBoundaryPx,
         )
         val anchorVisibleInSafeViewport = anchor?.let { resolveAndValidateCloseAnchor(it) } ?: false
-        val startProgress: Float
-        val startOffset: Offset
+        val startProgress: Float; val startOffset: Offset
         if (previewMidOpenPair != null) {
             val (midOpenAnchor, openingOrigin) = previewMidOpenPair
             val fullRect = Rect(0f, 0f, hostViewportSize.width, hostViewportSize.height)
-            val openingInHost = Rect(
-                openingOrigin.left - hostOriginInRoot.x, openingOrigin.top - hostOriginInRoot.y,
-                openingOrigin.right - hostOriginInRoot.x, openingOrigin.bottom - hostOriginInRoot.y,
-            )
+            val openingInHost = Rect(openingOrigin.left - hostOriginInRoot.x, openingOrigin.top - hostOriginInRoot.y, openingOrigin.right - hostOriginInRoot.x, openingOrigin.bottom - hostOriginInRoot.y)
             val liveGridBounds = resolvedAnchorBoundsInRoot(midOpenAnchor)
-            val gridInHost = Rect(
-                liveGridBounds.left - hostOriginInRoot.x, liveGridBounds.top - hostOriginInRoot.y,
-                liveGridBounds.right - hostOriginInRoot.x, liveGridBounds.bottom - hostOriginInRoot.y,
-            )
+            val gridInHost = Rect(liveGridBounds.left - hostOriginInRoot.x, liveGridBounds.top - hostOriginInRoot.y, liveGridBounds.right - hostOriginInRoot.x, liveGridBounds.bottom - hostOriginInRoot.y)
             val heroRect = heroArtworkBoundsInRoot?.takeIf { !it.isEmpty } ?: fullRect
             val dp = densityPxPerDp.coerceAtLeast(1f)
             val midOpenFrame = JellyZoomTransitionMath.computeFrame(
                 rawProgress = currentP, offsetPx = currentOff, phase = JellyZoomPhase.OPENING,
                 sourceArtworkRect = openingInHost, fullViewportRect = fullRect, targetHeroArtworkRect = heroRect,
                 sourceCornerDp = midOpenAnchor.openingCornerRadiusDp ?: midOpenAnchor.cornerRadiusDp,
-                screenCornerRadiusPx = screenCornerRadiusPx.takeIf { it > 0f } ?: (36f * dp),
-                densityPxPerDp = dp, settledHandoffLatched = false,
+                screenCornerRadiusPx = screenCornerRadiusPx.takeIf { it > 0f } ?: (36f * dp), densityPxPerDp = dp, settledHandoffLatched = false,
             )
-            closingFromMidOpen = false
-            closingOriginRect = midOpenFrame.containerRect
-            closingOriginCornerPx = midOpenFrame.containerCornerRadiusPx
+            closingFromMidOpen = false; closingOriginRect = midOpenFrame.containerRect; closingOriginCornerPx = midOpenFrame.containerCornerRadiusPx
             startProgress = 1f
             startOffset = Offset(midOpenFrame.containerRect.center.x - gridInHost.center.x, midOpenFrame.containerRect.center.y - gridInHost.center.y)
         } else {
             closingFromMidOpen = wasOpening && !wasReversingTight && currentP < 0.99f
-            closingOriginRect = null; closingOriginCornerPx = null
-            startProgress = currentP; startOffset = currentOff
+            closingOriginRect = null; closingOriginCornerPx = null; startProgress = currentP; startOffset = currentOff
         }
-        isOffscreenDissolving = false
-        pendingInitialProgress = startProgress; pendingInitialOffset = startOffset
+        isOffscreenDissolving = false; pendingInitialProgress = startProgress; pendingInitialOffset = startOffset
         settledHandoffLatched = false; phase = JellyZoomPhase.CLOSING
-
         activeJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             progressAnim.snapTo(startProgress); offsetXAnim.snapTo(startOffset.x); offsetYAnim.snapTo(startOffset.y); dissolveAlphaAnim.snapTo(1f)
             if (myEpoch != transitionEpoch) return@launch
             activeAnimationEpoch = myEpoch
             if (!anchorVisibleInSafeViewport) beginOffscreenDissolve()
-            if (deferOneFrameForDynamicClose) { awaitNextFrame(); if (myEpoch != transitionEpoch) return@launch }
             runClosingSpringsWithEarlySettle(myEpoch = myEpoch, initialVelocity = Offset.Zero)
         }
     }
 
     fun canBeginCoverDrag(): Boolean =
-        isActive &&
-            phase != JellyZoomPhase.CLOSING &&
-            phase != JellyZoomPhase.DRAGGING &&
-            navPushHandoffTargetEntryId == null &&
+        isActive && phase != JellyZoomPhase.CLOSING && phase != JellyZoomPhase.DRAGGING &&
+            !pendingDynamicCloseDismiss && navPushHandoffTargetEntryId == null &&
             (phase != JellyZoomPhase.OPENING || progress >= MIN_OPENING_DRAG_TAKEOVER_PROGRESS)
 
     fun beginCoverDrag(): Boolean {
         if (!canBeginCoverDrag()) return false
         captureLiveDynamicFrameBeforeTransition(isDragging = true)
-        val currentP = progress.coerceIn(0f, 1f)
-        val currentOff = offsetPx
-        val myEpoch = transitionEpoch + 1L
-        transitionEpoch = myEpoch
-        activeJob?.cancel(); activeJob = null
-        dissolveJob?.cancel(); dissolveJob = null
+        val currentP = progress.coerceIn(0f, 1f); val currentOff = offsetPx
+        val myEpoch = transitionEpoch + 1L; transitionEpoch = myEpoch
+        activeJob?.cancel(); activeJob = null; dissolveJob?.cancel(); dissolveJob = null
+        activeDetailIdleDynamicAtTop = false; pendingDynamicCloseDismiss = false
         closingFromScrolledHero = false; closingFromMidOpen = false; reversingFromTightClose = false
-        isOffscreenDissolving = false; fallbackCloseAnchorInRoot = null
-        closingOriginRect = null; closingOriginCornerPx = null
+        isOffscreenDissolving = false; fallbackCloseAnchorInRoot = null; closingOriginRect = null; closingOriginCornerPx = null
         pendingInitialProgress = currentP; pendingInitialOffset = currentOff
         settledHandoffLatched = false; phase = JellyZoomPhase.DRAGGING
         return true
@@ -1385,13 +1391,11 @@ class AlbumZoomController(
      */
     fun beginNavPushHandoff(targetEntryId: Long) {
         if (!isActive) return
-        val myEpoch = transitionEpoch + 1L
-        transitionEpoch = myEpoch
-        activeJob?.cancel(); activeJob = null
-        dissolveJob?.cancel(); dissolveJob = null
+        val myEpoch = transitionEpoch + 1L; transitionEpoch = myEpoch
+        activeJob?.cancel(); activeJob = null; dissolveJob?.cancel(); dissolveJob = null
+        activeDetailIdleDynamicAtTop = false; pendingDynamicCloseDismiss = false
         closingFromScrolledHero = false; closingFromMidOpen = false; reversingFromTightClose = false
-        isOffscreenDissolving = false; fallbackCloseAnchorInRoot = null
-        closingOriginRect = null; closingOriginCornerPx = null
+        isOffscreenDissolving = false; fallbackCloseAnchorInRoot = null; closingOriginRect = null; closingOriginCornerPx = null
         pendingInitialProgress = 1f; pendingInitialOffset = Offset.Zero
         settledHandoffLatched = true; phase = JellyZoomPhase.SETTLED
         navPushHandoffTargetEntryId = targetEntryId
@@ -1564,15 +1568,13 @@ class AlbumZoomController(
         activeTarget = null; activeAnchor = null; activeCoverPainter = null
         activeCardBackingColor = Color.Transparent; activeCardIsLightBackdrop = false
         activeDynamicArtworkProgress = 0f; activeDynamicBackdropColor = null; activeDynamicFrameBitmap = null; activeDynamicEdgeMargins = VideoEdgeMargins(); activeDynamicLiveFrameCapture = null
+        activeDetailIdleDynamicAtTop = false; pendingDynamicCloseDismiss = false
         liveActiveAnchorBoundsInRoot = null; liveActiveAnchorVisibleBoundsInRoot = null
         fallbackCloseAnchorInRoot = null; heroArtworkBoundsInRoot = null
         isHeroArtworkComposed = false; isSourceArtworkComposed = true
         closingFromScrolledHero = false; closingFromMidOpen = false; reversingFromTightClose = false
-        isOffscreenDissolving = false
-        closingOriginRect = null; closingOriginCornerPx = null
-        navPushHandoffTargetEntryId = null; settledHandoffLatched = false
-        frameMemo.clear()
-        phase = JellyZoomPhase.SETTLED
+        isOffscreenDissolving = false; closingOriginRect = null; closingOriginCornerPx = null
+        navPushHandoffTargetEntryId = null; settledHandoffLatched = false; frameMemo.clear(); phase = JellyZoomPhase.SETTLED
     }
 
     companion object {
@@ -1585,14 +1587,6 @@ class AlbumZoomController(
 
 @Composable
 fun rememberAlbumZoomController(): AlbumZoomController {
-    val scope = rememberCoroutineScope()
-    val timeScale = LocalJellyTimeScale.current
-    return remember(scope) {
-        AlbumZoomController(
-            scope = scope,
-            timeScale = timeScale,
-        )
-    }.also {
-        it.timeScale = timeScale
-    }
+    val scope = rememberCoroutineScope(); val timeScale = LocalJellyTimeScale.current
+    return remember(scope) { AlbumZoomController(scope = scope, timeScale = timeScale) }.also { it.timeScale = timeScale }
 }

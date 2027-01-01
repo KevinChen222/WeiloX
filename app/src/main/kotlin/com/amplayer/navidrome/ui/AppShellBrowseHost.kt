@@ -75,10 +75,11 @@ import com.amplayer.navidrome.ui.navigation.MochiCardPredictiveBackState
 import com.amplayer.navidrome.ui.navigation.NavStackEntry
 import com.amplayer.navidrome.ui.navigation.PredictiveBackPolicy
 import com.amplayer.navidrome.ui.navigation.anchorCardKeyForBrowseRoute
-import com.amplayer.navidrome.ui.navigation.computeAlbumZoomUnderlayBlurDp
 import com.amplayer.navidrome.ui.navigation.computeAlbumZoomUnderlayScale
+import com.amplayer.navidrome.ui.navigation.computeEffectiveAlbumZoomUnderlayBlurDp
 import com.amplayer.navidrome.ui.navigation.mochiCardExpandKeyForBrowseRoute
 import com.amplayer.navidrome.ui.navigation.shouldFreezeBrowseBackdropDuringCloseTail
+import com.amplayer.navidrome.ui.navigation.shouldFreezeBrowseBackdropForAlbumZoom
 import com.amplayer.navidrome.ui.navigation.shouldFreezeBrowseBackdropForMochiCardExpand
 import com.amplayer.navidrome.ui.navigation.rememberBrowseDetailScrollStates
 import com.amplayer.navidrome.ui.navigation.rememberBrowseNavigator
@@ -218,27 +219,22 @@ internal fun AppShellBrowseHost(
             } else if (isLayer0UserScrolling) {
                 false
             } else {
-                val isAlbumClosing = albumZoomController.phase == JellyZoomPhase.CLOSING &&
-                    albumZoomController.retiringFlights.isEmpty()
-                val freezeForAlbum = if (isAlbumClosing) {
-                    val anchor = albumZoomController.activeAnchor
-                    val targetBottomInHostPx = if (anchor != null) {
-                        albumZoomController.resolvedAnchorBoundsInRoot(anchor).bottom -
-                            albumZoomController.hostOriginInRoot.y
-                    } else {
-                        Float.NaN
-                    }
-                    shouldFreezeBrowseBackdropDuringCloseTail(
-                        isClosing = true,
-                        closeProgress = albumZoomController.effectiveVisualProgress,
-                        isUserScrolling = false,
-                        targetBottomInHostPx = targetBottomInHostPx,
-                        viewportHeightPx = albumZoomController.hostViewportSize.height,
-                        dockExclusionHeightPx = dockExclusionHeightPx,
-                    )
-                } else {
-                    false
-                }
+                val targetBottomInHostPx = if (albumZoomController.phase == JellyZoomPhase.CLOSING) {
+                    albumZoomController.activeAnchor?.let {
+                        albumZoomController.resolvedAnchorBoundsInRoot(it).bottom - albumZoomController.hostOriginInRoot.y
+                    } ?: Float.NaN
+                } else Float.NaN
+                val freezeForAlbum = shouldFreezeBrowseBackdropForAlbumZoom(
+                    phase = albumZoomController.phase, hasRetiringFlights = albumZoomController.retiringFlights.isNotEmpty(),
+                    isHandingOffToNavPush = albumZoomController.isHandingOffToNavPush,
+                    activeDetailIdleDynamicAtTop = albumZoomController.activeDetailIdleDynamicAtTop,
+                    pendingDynamicCloseDismiss = albumZoomController.pendingDynamicCloseDismiss,
+                    hasDynamicClosingCard = albumZoomController.hasActiveDynamicClosingCard,
+                    isOffscreenDissolving = albumZoomController.isOffscreenDissolving,
+                    closeProgress = albumZoomController.effectiveVisualProgress, isUserScrolling = false,
+                    targetBottomInHostPx = targetBottomInHostPx, viewportHeightPx = albumZoomController.hostViewportSize.height,
+                    dockExclusionHeightPx = dockExclusionHeightPx,
+                )
                 if (freezeForAlbum) {
                     true
                 } else {
@@ -674,14 +670,12 @@ private fun SignedInBrowseHost(
                         scaleY = albumScale
                     }
                     .mochiBlur(continuous = true, overflow = 16.dp, minDownsample = 4) {
-                        computeAlbumZoomUnderlayBlurDp(
-                            isActive = albumZoomController.isActive,
-                            phase = albumZoomController.phase,
+                        computeEffectiveAlbumZoomUnderlayBlurDp(
+                            isActive = albumZoomController.isActive, phase = albumZoomController.phase,
                             isHandingOffToNavPush = albumZoomController.isHandingOffToNavPush,
-                            progress = albumZoomController.effectiveVisualProgress,
-                            dissolveAlpha = albumZoomController.dissolveAlpha,
-                            reduceMotion = reduceMotion,
-                            retiringUnderlayFactor = albumZoomController.maxRetiringUnderlayFactor,
+                            progress = albumZoomController.effectiveVisualProgress, dissolveAlpha = albumZoomController.dissolveAlpha,
+                            reduceMotion = reduceMotion, retiringUnderlayFactor = albumZoomController.maxRetiringUnderlayFactor,
+                            isOffscreenDissolving = albumZoomController.isOffscreenDissolving, offsetPx = albumZoomController.offsetPx,
                         ).dp
                     },
             ) {

@@ -2439,7 +2439,11 @@ class AlbumZoomControllerTransitionTest {
             zoom.setHeroArtworkComposed(true)
             zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
             zoom.dismissWithSpring()
+            assertTrue("Frame 0 enters pendingDynamicCloseDismiss stagger before flipping CLOSING", zoom.pendingDynamicCloseDismiss)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+            clock.advanceFrame()
             assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
+            assertFalse(zoom.pendingDynamicCloseDismiss)
             assertEquals(1f, zoom.dynamicSharedCoverAlpha(), 1e-4f)
             assertEquals(1f, zoom.dynamicTallCardAlpha(), 1e-4f)
 
@@ -2793,7 +2797,7 @@ class AlbumZoomControllerTransitionTest {
             clock.advanceFrames(80)
             assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
 
-            // 3. dismissWithSpring invokes capture(isDragging=false) BEFORE phase transitions to CLOSING
+            // 3. dismissWithSpring invokes capture(isDragging=false) on Frame 0 BEFORE flipping phase to CLOSING on Frame 1
             captureLog.clear()
             zoom.activeDynamicFrameBitmap = frame0Poster
             zoom.activeDynamicLiveFrameCapture = { isDragging ->
@@ -2801,9 +2805,14 @@ class AlbumZoomControllerTransitionTest {
                 midPlayBackFrame
             }
             zoom.dismissWithSpring()
-            assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+            assertTrue(zoom.pendingDynamicCloseDismiss)
             assertEquals(listOf(false to JellyZoomPhase.SETTLED), captureLog)
-            assertTrue("Frame 0 of CLOSING must already carry mid-play capture", zoom.activeDynamicFrameBitmap === midPlayBackFrame)
+            assertTrue("Frame 0 must already latch mid-play capture before Frame 1 CLOSING flip", zoom.activeDynamicFrameBitmap === midPlayBackFrame)
+            clock.advanceFrame()
+            assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
+            assertFalse(zoom.pendingDynamicCloseDismiss)
+            assertTrue("Frame 1 CLOSING must have hasActiveDynamicClosingCard latched for single record", zoom.hasActiveDynamicClosingCard)
 
             // Closing settle clears activeDynamicLiveFrameCapture cleanly
             clock.advanceFrames(140)
@@ -2904,22 +2913,42 @@ class AlbumZoomControllerTransitionTest {
             val anchorA = testAnchor("grid_stagger_A", top = 1200f, left = 60f, size = 420f)
             val anchorB = testAnchor("grid_stagger_B", top = 1200f, left = 540f, size = 420f)
 
-            // 1. Dynamic settled dismissWithSpring: holds p == 1.0f through 1 awaitNextFrame, then launches CloseProfile cleanly
+            // 1. Dynamic settled dismissWithSpring: Frame 0 captures & freezes decoder with pendingDynamicCloseDismiss guard,
+            //    blocking duplicate dismiss & cover drag; Frame 1 flips phase=CLOSING with hasActiveDynamicClosingCard already latched
             zoom.open(testAlbum("alb-dyn-stagger"), anchorA)
             zoom.setHeroArtworkComposed(true)
             zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
             clock.advanceFrames(120)
             assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
 
+            var captureCalls = 0
+            val capturedFrame = fakeDynamicFrameBitmap()
             zoom.activeDynamicArtworkProgress = 1f
             zoom.activeDynamicFrameBitmap = fakeDynamicFrameBitmap()
+            zoom.activeDetailIdleDynamicAtTop = true
+            zoom.activeDynamicLiveFrameCapture = {
+                captureCalls++
+                capturedFrame
+            }
             zoom.dismissWithSpring()
-            assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
-            assertEquals("Frame 0 holds p=1.0f during capture+record", 1f, zoom.progress, 1e-5f)
+            assertEquals("Frame 0 keeps SETTLED while capture/freeze completes", JellyZoomPhase.SETTLED, zoom.phase)
+            assertTrue("Frame 0 sets pendingDynamicCloseDismiss re-entry guard", zoom.pendingDynamicCloseDismiss)
+            assertFalse("Pending close does not swallow subsequent Back", zoom.isBlockingBackNavigation)
+            assertFalse("Pending close blocks new cover drag during Frame 0", zoom.canBeginCoverDrag())
+            assertTrue("Frame 0 keeps idle Layer-0 freeze latched during capture", zoom.activeDetailIdleDynamicAtTop)
+            assertEquals(1, captureCalls)
+            assertTrue(zoom.activeDynamicFrameBitmap === capturedFrame)
+            // Duplicate dismissWithSpring during Frame 0 is cleanly ignored
+            zoom.dismissWithSpring()
+            assertEquals("Duplicate dismissWithSpring must not re-capture", 1, captureCalls)
+            assertEquals("Frame 0 holds p=1.0f during capture", 1f, zoom.progress, 1e-5f)
 
-            // First vsync resumes awaitNextFrame() and enters CloseProfile at p=1.0f (zero spring progress eaten by Frame-0 stall!)
+            // First vsync resumes awaitNextFrame() and flips phase=CLOSING with p=1.0f & hasActiveDynamicClosingCard latched
             clock.advanceFrame(8L)
             assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
+            assertFalse(zoom.pendingDynamicCloseDismiss)
+            assertFalse("Frame 1 clears activeDetailIdleDynamicAtTop upon leaving SETTLED", zoom.activeDetailIdleDynamicAtTop)
+            assertTrue("Frame 1 CLOSING has dynamic closing card already latched", zoom.hasActiveDynamicClosingCard)
             assertEquals("After 1st frame awaitNextFrame stagger, spring starts cleanly at p=1.0f", 1f, zoom.progress, 1e-5f)
 
             // Subsequent frames advance CloseProfile smoothly to completion
@@ -2928,17 +2957,21 @@ class AlbumZoomControllerTransitionTest {
             clock.advanceFrames(150)
             assertFalse(zoom.isActive)
 
-            // 2. Interruption during the 1-frame stagger (opening another album) cancels cleanly with zero race
+            // 2. Interruption during Frame 0 stagger (opening another album) cancels pendingDynamicCloseDismiss cleanly with zero race
             zoom.open(testAlbum("alb-dyn-stagger"), anchorA)
             zoom.setHeroArtworkComposed(true)
             zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
             clock.advanceFrames(120)
             zoom.activeDynamicArtworkProgress = 1f
             zoom.activeDynamicFrameBitmap = fakeDynamicFrameBitmap()
+            zoom.activeDetailIdleDynamicAtTop = true
             zoom.dismissWithSpring()
-            assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
+            assertTrue(zoom.pendingDynamicCloseDismiss)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
 
             zoom.open(testAlbum("alb-next"), anchorB)
+            assertFalse("open() must clear pendingDynamicCloseDismiss", zoom.pendingDynamicCloseDismiss)
+            assertFalse("open() must clear activeDetailIdleDynamicAtTop", zoom.activeDetailIdleDynamicAtTop)
             assertEquals("alb-next", zoom.activeAlbum?.id)
             assertEquals(JellyZoomPhase.OPENING, zoom.phase)
             assertEquals(0f, zoom.progress, 1e-5f)
@@ -2947,13 +2980,27 @@ class AlbumZoomControllerTransitionTest {
             assertEquals("alb-next", zoom.activeAlbum?.id)
             assertEquals(1f, zoom.progress, 1e-4f)
 
-            // 3. Static settled dismissWithSpring (activeDynamicArtworkProgress == 0f): starts spring on first vsync without extra stagger
+            // 2b. Interruption during Frame 0 stagger via dismissImmediately() clears pendingDynamicCloseDismiss cleanly
+            zoom.activeDynamicArtworkProgress = 1f
+            zoom.activeDynamicFrameBitmap = fakeDynamicFrameBitmap()
+            zoom.activeDetailIdleDynamicAtTop = true
+            zoom.dismissWithSpring()
+            assertTrue(zoom.pendingDynamicCloseDismiss)
             zoom.dismissImmediately()
+            assertFalse(zoom.pendingDynamicCloseDismiss)
+            assertFalse(zoom.activeDetailIdleDynamicAtTop)
+            assertFalse(zoom.isActive)
+            clock.advanceFrames(10)
+            assertFalse("Stale Frame-0 coroutine must stay cancelled after dismissImmediately()", zoom.isActive)
+
+            // 3. Static settled dismissWithSpring (activeDynamicArtworkProgress == 0f): flips CLOSING immediately without stagger
             zoom.open(testAlbum("alb-static-nostagger"), anchorA)
             zoom.setHeroArtworkComposed(true)
             zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
             clock.advanceFrames(120)
             zoom.dismissWithSpring()
+            assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
+            assertFalse(zoom.pendingDynamicCloseDismiss)
             clock.advanceFrames(2, deltaMs = 8L)
             assertTrue("Static close starts moving immediately without stagger (p=${zoom.progress})", zoom.progress < 1f)
             clock.advanceFrames(140)

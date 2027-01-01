@@ -7,6 +7,7 @@ import androidx.compose.ui.util.lerp as lerpFloat
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import com.amplayer.navidrome.core.jelly.JellyZoomFrame
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import kotlin.math.abs
 
 internal const val DYNAMIC_CLOSE_MELT_OUT_START_OPEN_PROGRESS: Float = 0.46f
 internal const val DYNAMIC_CLOSE_MELT_OUT_END_OPEN_PROGRESS: Float = 0.20f
@@ -433,4 +434,50 @@ internal fun applyClosingViewportTopClip(
         fullViewportRect = fullViewportRect, effectiveVisualProgress = effectiveVisualProgress,
     )
     return if (alignedClip == frame.viewportClipRect) frame else frame.copy(viewportClipRect = alignedClip)
+}
+
+internal const val BROWSE_BACKDROP_DYNAMIC_CLOSE_OCCLUDED_PROGRESS: Float = 0.85f
+internal const val ALBUM_ZOOM_FULL_OCCLUSION_PROGRESS: Float = 0.99f
+
+/**
+ * Unified Layer-0 `liquidBackdrop` freeze gate for [AlbumZoomController]: freezes idle dynamic
+ * `AlbumDetailScreen` at scroll top (or pending Frame-0 dynamic close), dynamic `CLOSING` full-
+ * occlusion window (`p >= 0.85f`), and quiet close tails via [shouldFreezeBrowseBackdropDuringCloseTail].
+ */
+internal fun shouldFreezeBrowseBackdropForAlbumZoom(
+    phase: JellyZoomPhase, hasRetiringFlights: Boolean, isHandingOffToNavPush: Boolean,
+    activeDetailIdleDynamicAtTop: Boolean, pendingDynamicCloseDismiss: Boolean = false,
+    hasDynamicClosingCard: Boolean, isOffscreenDissolving: Boolean, closeProgress: Float,
+    isUserScrolling: Boolean, targetBottomInHostPx: Float, viewportHeightPx: Float, dockExclusionHeightPx: Float,
+): Boolean {
+    if (isUserScrolling || hasRetiringFlights || isHandingOffToNavPush) return false
+    if (phase == JellyZoomPhase.SETTLED && (activeDetailIdleDynamicAtTop || pendingDynamicCloseDismiss)) return true
+    if (phase != JellyZoomPhase.CLOSING) return false
+    if (hasDynamicClosingCard && !isOffscreenDissolving && closeProgress.isFinite() &&
+        closeProgress >= BROWSE_BACKDROP_DYNAMIC_CLOSE_OCCLUDED_PROGRESS
+    ) return true
+    return shouldFreezeBrowseBackdropDuringCloseTail(
+        isClosing = true, closeProgress = closeProgress, isUserScrolling = false,
+        targetBottomInHostPx = targetBottomInHostPx, viewportHeightPx = viewportHeightPx, dockExclusionHeightPx = dockExclusionHeightPx,
+    )
+}
+
+/** Keeps dynamic Layer B parked through `CLOSING` until `clearState()` while preserving static/dissolve unmounts. */
+internal fun shouldKeepAlbumDetailMountedDuringClose(
+    isClosing: Boolean, isClosingDetailFadeActive: Boolean, hasDynamicClosingCard: Boolean, isOffscreenDissolving: Boolean,
+): Boolean = !isClosing || isClosingDetailFadeActive || (hasDynamicClosingCard && !isOffscreenDissolving)
+
+/** Delegates to [computeAlbumZoomUnderlayBlurDp], skipping `mochiBlur` FBO cold-start on 100%-occluded `CLOSING` Frame 0 (`p >= 0.99f`). */
+internal fun computeEffectiveAlbumZoomUnderlayBlurDp(
+    isActive: Boolean, phase: JellyZoomPhase, isHandingOffToNavPush: Boolean, progress: Float, dissolveAlpha: Float,
+    reduceMotion: Boolean, retiringUnderlayFactor: Float = 0f, isOffscreenDissolving: Boolean = false, offsetPx: Offset = Offset.Zero,
+): Float {
+    val fullyOccludedClosing = isActive && phase == JellyZoomPhase.CLOSING && !isHandingOffToNavPush &&
+        !reduceMotion && !isOffscreenDissolving && progress.isFinite() && progress >= ALBUM_ZOOM_FULL_OCCLUSION_PROGRESS &&
+        dissolveAlpha.isFinite() && dissolveAlpha >= ALBUM_ZOOM_FULL_OCCLUSION_PROGRESS &&
+        (!retiringUnderlayFactor.isFinite() || retiringUnderlayFactor <= 0.001f) &&
+        offsetPx.x.isFinite() && offsetPx.y.isFinite() && abs(offsetPx.x) <= 0.5f && abs(offsetPx.y) <= 0.5f
+    return if (fullyOccludedClosing) 0f else computeAlbumZoomUnderlayBlurDp(
+        isActive, phase, isHandingOffToNavPush, progress, dissolveAlpha, reduceMotion, retiringUnderlayFactor,
+    )
 }
