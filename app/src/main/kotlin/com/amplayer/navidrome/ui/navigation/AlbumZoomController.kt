@@ -245,7 +245,7 @@ class AlbumZoomController(
     internal var activeDynamicEdgeMargins: VideoEdgeMargins by mutableStateOf(VideoEdgeMargins())
     internal var activeDynamicLiveFrameCapture: ((isDragging: Boolean) -> ImageBitmap?)? = null
     internal var activeDynamicResumeAfterPredictiveBackCancel: (() -> Unit)? = null
-    internal var hasPredictiveBackPreCapturedFrame: Boolean = false
+    internal var hasPredictiveBackPreCapturedFrame: Boolean by mutableStateOf(false)
     internal var activeDetailIdleDynamicAtTop: Boolean by mutableStateOf(false)
     internal var pendingDynamicCloseDismiss: Boolean by mutableStateOf(false)
         private set

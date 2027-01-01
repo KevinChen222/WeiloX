@@ -229,7 +229,7 @@ internal fun AppShellBrowseHost(
                     phase = albumZoomController.phase, hasRetiringFlights = albumZoomController.retiringFlights.isNotEmpty(),
                     isHandingOffToNavPush = albumZoomController.isHandingOffToNavPush,
                     activeDetailIdleDynamicAtTop = albumZoomController.activeDetailIdleDynamicAtTop,
-                    pendingDynamicCloseDismiss = albumZoomController.pendingDynamicCloseDismiss,
+                    pendingDynamicCloseDismiss = albumZoomController.pendingDynamicCloseDismiss || albumZoomController.hasPredictiveBackPreCapturedFrame,
                     hasDynamicClosingCard = albumZoomController.hasActiveDynamicClosingCard,
                     isOffscreenDissolving = albumZoomController.isOffscreenDissolving,
                     closeProgress = albumZoomController.effectiveVisualProgress, isUserScrolling = false,

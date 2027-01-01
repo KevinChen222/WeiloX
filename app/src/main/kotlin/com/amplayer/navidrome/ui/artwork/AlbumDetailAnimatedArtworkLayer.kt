@@ -63,6 +63,9 @@ internal fun shouldDisableAlbumDetailStageRenderEffect(
     isClosing: Boolean, isBackingSuppressed: Boolean, hasClosingControllerFrame: Boolean, stageClearedOffScreen: Boolean,
 ): Boolean = isClosing && (isBackingSuppressed || hasClosingControllerFrame || stageClearedOffScreen)
 
+internal fun shouldPauseAlbumDecoderOnPreTransitionCapture(canCaptureLive: Boolean, hasResolvedFrame: Boolean): Boolean =
+    canCaptureLive && hasResolvedFrame
+
 /**
  * Full-bleed Album Detail animated artwork backdrop state with strict zero-decoder scaling/drag
  * gating: fresh `OPENING` scales `firstFramePoster` and starts at `0ms` once settled; `DRAGGING`/
@@ -262,12 +265,13 @@ internal fun AlbumDetailAnimatedArtworkBackdropLayer(
                 val canCaptureLive = shouldRenderDynamicLayer && stageHandle.hasCommittedLiveFrame &&
                     (pageState.isDecoderFirstFrameLive || prevDecoderLive[0])
                 val captured = if (canCaptureLive) captureLiveTextureNow(resolveAlbumDetailTransitionCaptureMaxDimPx(forDragging)) else null
-                if (canCaptureLive) runtime.videoPool.pauseOwner(AnimatedArtworkOwner.ALBUM, pauseReason)
+                val resolved = captured ?: pausedCurrentFrame ?: pageState.firstFramePoster ?: staticCoverFallback
+                if (shouldPauseAlbumDecoderOnPreTransitionCapture(canCaptureLive, resolved != null)) runtime.videoPool.pauseOwner(AnimatedArtworkOwner.ALBUM, pauseReason)
                 if (captured != null) {
                     pausedCurrentFrame = captured; hasFreshPausedFrame = true; dragCaptureExhausted = false
                     if (albumKey != null) runtime.liveHandoff.cacheCapturedFrame(albumKey, captured)
-                    captured
-                } else pausedCurrentFrame ?: pageState.firstFramePoster ?: staticCoverFallback
+                }
+                resolved
             }
         }
     }

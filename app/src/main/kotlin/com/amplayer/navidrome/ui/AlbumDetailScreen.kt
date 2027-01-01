@@ -480,7 +480,7 @@ fun AlbumDetailScreen(
                         isScrollInProgress = listState.isScrollInProgress, isListSettledAtTop = isListSettledAtTop(),
                         isBackdropCrossfading = isBackdropCrossfading, isNavTransitioning = isNavTransitioning,
                         showArtworkViewer = showArtworkViewer, isLoading = isLoading, isLoadingMoreSongs = isLoadingMoreSongs,
-                        isDecoderActivelyDecoding = animatedArtworkState.isDecoderActivelyDecoding,
+                        isDecoderActivelyDecoding = animatedArtworkState.isDecoderActivelyDecoding || zoomController?.hasPredictiveBackPreCapturedFrame == true,
                         handoffProgress = animatedArtworkState.handoffProgressProvider(),
                     )
                 },
@@ -498,7 +498,7 @@ fun AlbumDetailScreen(
                         freezeRecording = {
                             val suppressed = suppressDynamicStageBackingProvider?.invoke() == true
                             val isIdleDynamicAtTop = !listState.isScrollInProgress && isListSettledAtTop() && !isBackdropCrossfading &&
-                                animatedArtworkState.isDecoderActivelyDecoding && animatedArtworkState.handoffProgressProvider() >= 0.99f
+                                (animatedArtworkState.isDecoderActivelyDecoding || zoomController?.hasPredictiveBackPreCapturedFrame == true) && animatedArtworkState.handoffProgressProvider() >= 0.99f
                             resolveAlbumDetailBackdropFreezeState(
                                 shouldFreezeBackdrop, suppressed, suppressed && zoomController?.phase == JellyZoomPhase.OPENING,
                                 dynamicBackdropWasSuppressed, isIdleDynamicAtTop,

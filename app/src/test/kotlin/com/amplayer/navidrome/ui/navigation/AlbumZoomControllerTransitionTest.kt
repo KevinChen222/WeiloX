@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.navigation
 
 import androidx.compose.runtime.MonotonicFrameClock
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -3095,12 +3096,35 @@ class AlbumZoomControllerTransitionTest {
             zoom.activeDynamicResumeAfterPredictiveBackCancel = { resumeCalls++ }
 
             // 1. First predictive back gesture -> pre-captures once; repeated calls while latched are no-ops
+            //    and snapshot observers see hasPredictiveBackPreCapturedFrame flip true while Layer 0 stays frozen!
+            var observedSnapshotRead = false
+            val readObserver = Snapshot.takeSnapshot(readObserver = { observedSnapshotRead = true })
+            try {
+                assertFalse(readObserver.enter { zoom.hasPredictiveBackPreCapturedFrame })
+            } finally {
+                readObserver.dispose()
+            }
+            assertTrue("hasPredictiveBackPreCapturedFrame must be Snapshot-backed for Compose draw/freeze observers", observedSnapshotRead)
+
             zoom.prepareDynamicFrameForPredictiveBack()
             zoom.prepareDynamicFrameForPredictiveBack()
             assertTrue(zoom.hasPredictiveBackPreCapturedFrame)
             assertEquals(1, captureCalls)
             assertTrue(zoom.activeDynamicFrameBitmap === captured1)
             assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+            // Finding 2: Even if activeDetailIdleDynamicAtTop were false when decoder pauses mid-swipe,
+            // pendingDynamicCloseDismiss || hasPredictiveBackPreCapturedFrame keeps Layer 0 frozen!
+            assertTrue(
+                "Layer 0 must stay frozen during predictive-back lead-in after decoder pauses",
+                shouldFreezeBrowseBackdropForAlbumZoom(
+                    phase = zoom.phase, hasRetiringFlights = false, isHandingOffToNavPush = false,
+                    activeDetailIdleDynamicAtTop = false,
+                    pendingDynamicCloseDismiss = zoom.pendingDynamicCloseDismiss || zoom.hasPredictiveBackPreCapturedFrame,
+                    hasDynamicClosingCard = zoom.hasActiveDynamicClosingCard, isOffscreenDissolving = false,
+                    closeProgress = zoom.effectiveVisualProgress, isUserScrolling = false,
+                    targetBottomInHostPx = Float.NaN, viewportHeightPx = 2400f, dockExclusionHeightPx = 528f,
+                ),
+            )
 
             // 2. Cancel gesture -> clears flag & invokes resume callback; duplicate cancel is a no-op
             zoom.cancelPredictiveBackPreCapture()

@@ -150,5 +150,12 @@ class AlbumDetailBackdropPatchTest {
         assertFalse(eval(zoomPhase = JellyZoomPhase.CLOSING))
         assertFalse(eval(settledHandoffLatched = false))
         assertFalse(eval(isHandingOffToNavPush = true))
+
+        // Finding 2: Predictive-back pre-capture pauses the ALBUM decoder mid-swipe; treating
+        // (isDecoderActivelyDecoding || hasPredictiveBackPreCapturedFrame) keeps Layer 0 & top bar frozen.
+        val hasPredictivePreCapture = true
+        assertTrue(eval(isDecoderActivelyDecoding = false || hasPredictivePreCapture))
+        assertFalse(eval(isDecoderActivelyDecoding = false || hasPredictivePreCapture, isScrollInProgress = true))
+        assertFalse(eval(isDecoderActivelyDecoding = false || hasPredictivePreCapture, isListSettledAtTop = false))
     }
 }

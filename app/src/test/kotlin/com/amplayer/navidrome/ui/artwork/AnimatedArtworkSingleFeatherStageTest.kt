@@ -746,4 +746,15 @@ class AnimatedArtworkSingleFeatherStageTest {
             assertEquals("Direct opaque SRC_OVER must match DST_IN over backing at stop $i", dstInOut, directOpaqueOut, 1.0f)
         }
     }
+
+    @Test
+    fun `Finding 3 shouldPauseAlbumDecoderOnPreTransitionCapture never pauses decoder when resolved frame is null`() {
+        assertTrue(shouldPauseAlbumDecoderOnPreTransitionCapture(canCaptureLive = true, hasResolvedFrame = true))
+        assertFalse(
+            "Must NOT pause decoder when capture and all fallbacks are null (prevents stuck-paused decoder on cancel)",
+            shouldPauseAlbumDecoderOnPreTransitionCapture(canCaptureLive = true, hasResolvedFrame = false),
+        )
+        assertFalse(shouldPauseAlbumDecoderOnPreTransitionCapture(canCaptureLive = false, hasResolvedFrame = true))
+        assertFalse(shouldPauseAlbumDecoderOnPreTransitionCapture(canCaptureLive = false, hasResolvedFrame = false))
+    }
 }
