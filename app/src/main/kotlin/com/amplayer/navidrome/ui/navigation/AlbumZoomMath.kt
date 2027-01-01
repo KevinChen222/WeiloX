@@ -369,11 +369,11 @@ internal fun shouldReRecordProxiedTopChrome(
     currentSize: IntSize,
     hasScrolledSource: Boolean,
     isTransitioning: Boolean = false,
+    isBackdropFrozen: Boolean = false,
 ): Boolean {
     if (currentSize.width <= 0 || currentSize.height <= 0) return false
-    if (!hasRecorded) return true
-    if (recordedSize != currentSize) return true
-    return hasScrolledSource || isTransitioning
+    if (!hasRecorded || recordedSize != currentSize || hasScrolledSource) return true
+    return isTransitioning && !isBackdropFrozen
 }
 
 /**

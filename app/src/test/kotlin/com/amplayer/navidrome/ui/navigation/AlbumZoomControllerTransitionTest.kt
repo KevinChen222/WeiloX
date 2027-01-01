@@ -3274,4 +3274,103 @@ class AlbumZoomControllerTransitionTest {
         )
         assertEquals(0, prepares); assertEquals(1, commits); assertEquals(0, cancels)
     }
+
+    @Test
+    fun `R3 Fix 2 and Fix 3 top-chrome freeze skips re-record, high-refresh burst stays warm on predictive back, 0_5x closing detail and cached 1_4x underlay blur behave safely`() {
+        val barSize = IntSize(1080, 260)
+        // Fix 2: Warm chromeLayer stays frozen during CLOSING when top-bar backdrop is frozen and un-scrolled
+        assertFalse(
+            "Frozen top-bar backdrop must reuse warm chromeLayer during CLOSING (eliminates +454ms GPU spike)",
+            shouldReRecordProxiedTopChrome(
+                hasRecorded = true, recordedSize = barSize, currentSize = barSize,
+                hasScrolledSource = false, isTransitioning = true, isBackdropFrozen = true,
+            ),
+        )
+        // Live scroll or resize or cold layer still re-records immediately even if isBackdropFrozen=true
+        assertTrue(
+            shouldReRecordProxiedTopChrome(
+                hasRecorded = true, recordedSize = barSize, currentSize = barSize,
+                hasScrolledSource = true, isTransitioning = true, isBackdropFrozen = true,
+            ),
+        )
+        assertTrue(
+            shouldReRecordProxiedTopChrome(
+                hasRecorded = false, recordedSize = IntSize.Zero, currentSize = barSize,
+                hasScrolledSource = false, isTransitioning = true, isBackdropFrozen = true,
+            ),
+        )
+        assertTrue(
+            shouldReRecordProxiedTopChrome(
+                hasRecorded = true, recordedSize = barSize, currentSize = IntSize(1080, 280),
+                hasScrolledSource = false, isTransitioning = true, isBackdropFrozen = true,
+            ),
+        )
+        // Unfrozen backdrop preserves live transition re-recording
+        assertTrue(
+            shouldReRecordProxiedTopChrome(
+                hasRecorded = true, recordedSize = barSize, currentSize = barSize,
+                hasScrolledSource = false, isTransitioning = true, isBackdropFrozen = false,
+            ),
+        )
+
+        // Fix 3a: High-refresh burst stays armed across predictive-back lead-in and clears on cancel
+        assertFalse(shouldActivateAlbumZoomHighRefreshBurst(isZoomTransitioning = false, hasPredictiveBackPreCapturedFrame = false))
+        assertTrue(shouldActivateAlbumZoomHighRefreshBurst(isZoomTransitioning = false, hasPredictiveBackPreCapturedFrame = true))
+        assertTrue(shouldActivateAlbumZoomHighRefreshBurst(isZoomTransitioning = true, hasPredictiveBackPreCapturedFrame = false))
+        assertTrue(shouldActivateAlbumZoomHighRefreshBurst(isZoomTransitioning = true, hasPredictiveBackPreCapturedFrame = true))
+
+        // Fix 3b: 0.5x closingDetailLayer record sizing (4x fewer pixels on 1080x2340, safe odd/zero handling)
+        assertEquals(IntSize(540, 1170), resolveAlbumZoomClosingDetailRecordSize(IntSize(1080, 2340)))
+        assertEquals(IntSize(541, 1171), resolveAlbumZoomClosingDetailRecordSize(IntSize(1081, 2341)))
+        assertEquals(IntSize.Zero, resolveAlbumZoomClosingDetailRecordSize(IntSize(0, 2340)))
+        assertEquals(IntSize(1080, 2340), resolveAlbumZoomClosingDetailRecordSize(IntSize(1080, 2340), Float.NaN))
+
+        // Fix 3c: 1/4x cached underlay blur low-radius math, smooth alpha crossfade, single-capture caching, and Frame 0 occluded hide
+        val lowS24 = computeAlbumZoomUnderlayBlurLowRadiusPx(densityPxPerDp = 2.625f)
+        assertTrue("S24+ 7dp @ 1/4x low radius should land in 3.5..4.5px, got $lowS24", lowS24 in 3.5f..4.5f)
+        assertEquals(0f, computeAlbumZoomUnderlayBlurOverlayAlpha(effectiveBlurDp = 0f, isUserScrolling = false), 1e-5f)
+        assertEquals(0f, computeAlbumZoomUnderlayBlurOverlayAlpha(effectiveBlurDp = 7f, isUserScrolling = true), 1e-5f)
+        assertEquals(1f, computeAlbumZoomUnderlayBlurOverlayAlpha(effectiveBlurDp = 7f, isUserScrolling = false), 1e-5f)
+        assertEquals(0.5f, computeAlbumZoomUnderlayBlurOverlayAlpha(effectiveBlurDp = 3.5f, isUserScrolling = false), 1e-4f)
+
+        val vp = IntSize(1080, 2340)
+        assertTrue(shouldRecordAlbumZoomUnderlayBlurSnapshot(true, true, vp, false, IntSize.Zero, null, "k1"))
+        assertFalse("Already recorded snapshot with matching size and key must NOT re-record on Frames 2..65", shouldRecordAlbumZoomUnderlayBlurSnapshot(true, true, vp, true, vp, "k1", "k1"))
+        assertTrue("Theme/route/session key change must re-record snapshot", shouldRecordAlbumZoomUnderlayBlurSnapshot(true, true, vp, true, vp, "k1", "k2"))
+        assertTrue("Viewport resize must re-record snapshot", shouldRecordAlbumZoomUnderlayBlurSnapshot(true, true, IntSize(1080, 2400), true, vp, "k1", "k1"))
+        assertFalse(shouldRecordAlbumZoomUnderlayBlurSnapshot(false, true, vp, false, IntSize.Zero, null, "k1"))
+
+        assertTrue(
+            "Dynamic CLOSING Frame 0 (p=1.0, offset=0) hides 100%-occluded Layer 0 browse grid",
+            shouldHideOccludedBrowseUnderlayOnCloseLaunch(
+                isActive = true, phase = JellyZoomPhase.CLOSING, hasActiveDynamicClosingCard = true,
+                isHandingOffToNavPush = false, isOffscreenDissolving = false, isUserScrolling = false,
+                progress = 1f, dissolveAlpha = 1f, retiringUnderlayFactor = 0f, offsetPx = Offset.Zero,
+            ),
+        )
+        assertFalse(
+            "Below p=0.995 (edges uncovering) Layer 0 MUST be visible",
+            shouldHideOccludedBrowseUnderlayOnCloseLaunch(
+                isActive = true, phase = JellyZoomPhase.CLOSING, hasActiveDynamicClosingCard = true,
+                isHandingOffToNavPush = false, isOffscreenDissolving = false, isUserScrolling = false,
+                progress = 0.99f, dissolveAlpha = 1f, retiringUnderlayFactor = 0f, offsetPx = Offset.Zero,
+            ),
+        )
+        assertFalse(
+            "User scrolling must never hide Layer 0 (prevents liquidBackdrop blank capture)",
+            shouldHideOccludedBrowseUnderlayOnCloseLaunch(
+                isActive = true, phase = JellyZoomPhase.CLOSING, hasActiveDynamicClosingCard = true,
+                isHandingOffToNavPush = false, isOffscreenDissolving = false, isUserScrolling = true,
+                progress = 1f, dissolveAlpha = 1f, retiringUnderlayFactor = 0f, offsetPx = Offset.Zero,
+            ),
+        )
+        assertFalse(
+            "Static album closing does not hide Layer 0",
+            shouldHideOccludedBrowseUnderlayOnCloseLaunch(
+                isActive = true, phase = JellyZoomPhase.CLOSING, hasActiveDynamicClosingCard = false,
+                isHandingOffToNavPush = false, isOffscreenDissolving = false, isUserScrolling = false,
+                progress = 1f, dissolveAlpha = 1f, retiringUnderlayFactor = 0f, offsetPx = Offset.Zero,
+            ),
+        )
+    }
 }

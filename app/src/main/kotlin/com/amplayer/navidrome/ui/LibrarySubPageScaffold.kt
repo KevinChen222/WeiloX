@@ -291,11 +291,14 @@ internal fun LibrarySubPageScaffold(
                         backdrop = topBarBackdrop,
                         enabled = topBarBackdropEnabled,
                         freezeRecording = {
-                            isNavTransitioning &&
-                                anchorRegistry?.activeTopChromeKey != subPageTopChromeKey &&
-                                anchorRegistry?.isActiveFlightClosing != true &&
-                                mochiCardRegistry?.activeTopChromeKey != subPageTopChromeKey &&
-                                mochiCardRegistry?.isActiveFlightClosing != true
+                            albumZoomController?.shouldFreezeSourceTopChromeBackdrop(subPageTopChromeKey) == true ||
+                                (
+                                    isNavTransitioning &&
+                                        anchorRegistry?.activeTopChromeKey != subPageTopChromeKey &&
+                                        anchorRegistry?.isActiveFlightClosing != true &&
+                                        mochiCardRegistry?.activeTopChromeKey != subPageTopChromeKey &&
+                                        mochiCardRegistry?.isActiveFlightClosing != true
+                                    )
                         },
                         onDrawOverlay = if (needsTopChromePatch) {
                             { backdropOriginInRoot ->
