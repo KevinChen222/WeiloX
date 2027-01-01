@@ -64,6 +64,14 @@ class MiniPlayerDynamicChromeMathTest {
             compactMode = true,
         ),
         DockFixture(
+            label = "360dp-720x1560-regular-narrow",
+            density = 2.0f,
+            fullRect = Rect(0f, 0f, 720f, 1560f),
+            miniContainer = Rect(32f, 1320f, 688f, 1424f),
+            miniArtwork = Rect(56f, 1340f, 120f, 1404f),
+            compactMode = false,
+        ),
+        DockFixture(
             label = "1080x2400-regular-rtl",
             density = 2.625f,
             fullRect = Rect(0f, 0f, 1080f, 2400f),
@@ -111,9 +119,12 @@ class MiniPlayerDynamicChromeMathTest {
             densityPxPerDp = fixture.density,
             isDragging = false,
             outerContainerRect = outer.containerRect,
+            miniContainerRect = fixture.miniContainer,
+            miniCornerRadiusPx = fixture.miniContainer.height * 0.5f,
+            isRtl = fixture.isRtl,
         )
         val textStartX = MiniPlayerDynamicChromeMath.computeMiniChromeTextStartX(
-            containerRect = outer.containerRect,
+            containerRect = dyn.outerVesselRect,
             rowWidthPx = fixture.miniContainer.width,
             miniChromeStartPx = miniChromeStartPx,
             isRtl = fixture.isRtl,
@@ -136,6 +147,7 @@ class MiniPlayerDynamicChromeMathTest {
 
     @Test
     fun `collapsing enforces hard zero-overlap invariant and reaches full 1f at rest across regular compact narrow and rtl`() {
+        assertEquals(0.18f, MiniPlayerDynamicChromeMath.COLLAPSE_CHROME_FADE_START_PROGRESS, 1e-6f)
         for (fixture in dockFixtures) {
             val gapPx = MiniPlayerChromeSpec.artworkToTextGapDp(fixture.compactMode) * fixture.density
             val marginPx = MiniPlayerDynamicChromeMath.defaultClearanceMarginPx(gapPx)
@@ -155,13 +167,13 @@ class MiniPlayerDynamicChromeMathTest {
                 if (alpha > 0f) {
                     if (fixture.isRtl) {
                         assertTrue(
-                            "${fixture.label} RTL overlap at p=$rawP: innerCard.left=${dyn.innerCardRect.left} - margin=$marginPx < textStartX=$textStartX (alpha=$alpha)",
-                            dyn.innerCardRect.left - marginPx >= textStartX,
+                            "${fixture.label} RTL overlap at p=$rawP: innerCard.left=${dyn.innerCardRect.left} - margin=$marginPx <= textStartX=$textStartX (alpha=$alpha)",
+                            dyn.innerCardRect.left - marginPx > textStartX,
                         )
                     } else {
                         assertTrue(
-                            "${fixture.label} LTR overlap at p=$rawP: innerCard.right=${dyn.innerCardRect.right} + margin=$marginPx > textStartX=$textStartX (alpha=$alpha)",
-                            dyn.innerCardRect.right + marginPx <= textStartX,
+                            "${fixture.label} LTR overlap at p=$rawP: innerCard.right=${dyn.innerCardRect.right} + margin=$marginPx >= textStartX=$textStartX (alpha=$alpha)",
+                            dyn.innerCardRect.right + marginPx < textStartX,
                         )
                     }
                 }

@@ -33,6 +33,10 @@ data class MiniPlayerDynamicMorphFrame(
     val clipCard: Boolean,
     /** Dark melt gradient overlay opacity (clears early on collapse, blooms in smoothly on expand). */
     val meltTailAlpha: Float = 1f,
+    /** Dedicated compact outer Liquid Glass vessel rect (never reuses static `550px` `containerRect`). */
+    val outerVesselRect: Rect = innerCardRect,
+    /** Pill corner radius (px) for [outerVesselRect]. */
+    val outerVesselCornerPx: Float = cardCornerPx,
 )
 
 /**
@@ -64,27 +68,25 @@ object MiniPlayerDynamicMorphMath {
     const val EXPAND_BOTTOM_DELAY_START: Float = 0.16f
     const val EXPAND_BOTTOM_END: Float = 0.78f
 
-    const val COLLAPSE_INNER_CONVERGE_END_U: Float = 0.86f
-    const val COLLAPSE_INNER_CENTER_X_C1: Float = 0.26f
+    const val COLLAPSE_INNER_CONVERGE_END_U: Float = 0.92f
+    const val COLLAPSE_INNER_CENTER_X_C1: Float = 0.30f
     const val COLLAPSE_INNER_CENTER_X_C2: Float = 1.0f
-    const val COLLAPSE_INNER_WIDTH_C1: Float = 0.20f
+    const val COLLAPSE_INNER_WIDTH_C1: Float = 0.24f
     const val COLLAPSE_INNER_WIDTH_C2: Float = 1.0f
-    const val COLLAPSE_INNER_BOTTOM_END_U: Float = 0.44f
-    const val COLLAPSE_INNER_TOP_C1: Float = 0.70f
+    const val COLLAPSE_INNER_BOTTOM_END_U: Float = 0.46f
+    const val COLLAPSE_INNER_TOP_C1: Float = 0.745f
     const val COLLAPSE_INNER_TOP_C2: Float = 1.0f
 
     const val ENVELOPE_CLAMP_EXPAND_END_PROGRESS: Float = 0.55f
     const val ENVELOPE_CLAMP_EXPAND_RELEASE_END_PROGRESS: Float = 0.72f
 
-    const val PEAK_FLIGHT_CORNER_DP: Float = 32f
-    const val CORNER_PEAK_PROGRESS: Float = 0.45f
     const val CORNER_FLUSH_START_PROGRESS: Float = 0.80f
 
     const val OUTER_VESSEL_EXPAND_START: Float = 0.04f
     const val OUTER_VESSEL_EXPAND_END: Float = 0.22f
-    const val OUTER_VESSEL_COLLAPSE_HIGH: Float = 0.54f
-    const val OUTER_VESSEL_COLLAPSE_LOW: Float = 0.18f
-    const val VESSEL_COLLAPSE_PREMOUNT_PROGRESS: Float = 0.62f
+    const val OUTER_VESSEL_COLLAPSE_HIGH: Float = MiniPlayerDynamicVesselMath.DYNAMIC_COLLAPSE_VESSEL_START_PROGRESS
+    const val OUTER_VESSEL_COLLAPSE_LOW: Float = MiniPlayerDynamicVesselMath.DYNAMIC_COLLAPSE_VESSEL_END_PROGRESS
+    const val VESSEL_COLLAPSE_PREMOUNT_PROGRESS: Float = MiniPlayerDynamicVesselMath.DYNAMIC_COLLAPSE_VESSEL_PREMOUNT_PROGRESS
     const val VESSEL_DRAG_LENS_MAX_PROGRESS: Float = 0.25f
 
     const val LAUNCH_THUMB_EXPAND_END: Float = 0.20f
@@ -111,6 +113,9 @@ object MiniPlayerDynamicMorphMath {
         isDragging: Boolean = false,
         expandedHandoffLatched: Boolean = false,
         outerContainerRect: Rect? = null,
+        miniContainerRect: Rect? = null,
+        miniCornerRadiusPx: Float = 0f,
+        isRtl: Boolean = false,
     ): MiniPlayerDynamicMorphFrame {
         if (expandedHandoffLatched && !isDragging) {
             return MiniPlayerDynamicMorphFrame(
@@ -118,6 +123,7 @@ object MiniPlayerDynamicMorphMath {
                 contentTranslationX = 0f, contentTranslationY = 0f, outerVesselAlpha = 0f,
                 launchThumbCrossfadeAlpha = 0f, tallCardLayerAlpha = 0f,
                 settledBackdropAlpha = 1f, clipCard = false, meltTailAlpha = 1f,
+                outerVesselRect = fullContainerRect, outerVesselCornerPx = 0f,
             )
         }
 
@@ -192,13 +198,32 @@ object MiniPlayerDynamicMorphMath {
             outerContainerRect = outerContainerRect,
         )
 
-        val cardCornerPx = computeCardCornerPx(
+        val cardCornerPx = MiniPlayerDynamicVesselMath.computeSizeCoupledDynamicCardCornerPx(
             progress = p,
             innerCardRect = innerCardRect,
+            miniArtworkRect = miniArtworkRect,
+            fullContainerRect = fullContainerRect,
             screenCornerRadiusPx = screenCornerRadiusPx,
             densityPxPerDp = dp,
             upperBreach = upperBreach,
             isDragging = isDragging,
+        )
+
+        val resolvedMiniContainer = miniContainerRect ?: MiniPlayerDynamicVesselMath.inferFallbackMiniContainerRect(
+            miniArtworkRect = miniArtworkRect,
+            fullContainerRect = fullContainerRect,
+            densityPxPerDp = dp,
+        )
+        val vesselGeometry = MiniPlayerDynamicVesselMath.computeDynamicOuterVesselGeometry(
+            rawProgress = rawProgress,
+            direction = direction,
+            miniContainerRect = resolvedMiniContainer,
+            miniArtworkRect = miniArtworkRect,
+            innerCardRect = innerCardRect,
+            miniCornerRadiusPx = miniCornerRadiusPx,
+            coverDipYPx = coverDipYPx,
+            isRtl = isRtl,
+            fullContainerRect = fullContainerRect,
         )
 
         val fullW = if (fullContainerRect.width.isFinite()) fullContainerRect.width.coerceAtLeast(1f) else 1f
@@ -221,53 +246,14 @@ object MiniPlayerDynamicMorphMath {
             outerVesselAlpha = outerVesselAlpha, launchThumbCrossfadeAlpha = launchThumbCrossfadeAlpha,
             tallCardLayerAlpha = tallCardLayerAlpha, settledBackdropAlpha = settledBackdropAlpha,
             clipCard = clipCard, meltTailAlpha = meltTailAlpha,
+            outerVesselRect = vesselGeometry.rect, outerVesselCornerPx = vesselGeometry.cornerPx,
         )
-    }
-
-    /**
-     * C1-continuous corner radius progression: `6.5dp` resting mini thumb -> mid-flight
-     * `max(32dp, screenCornerRadiusPx)` at `p = 0.45f` -> `screenCornerRadiusPx` at `p = 0.80f`
-     * -> flush `0f` at settled `p == 1f`.
-     */
-    fun computeCardCornerPx(
-        progress: Float,
-        innerCardRect: Rect,
-        screenCornerRadiusPx: Float,
-        densityPxPerDp: Float,
-        upperBreach: Float = 0f,
-        isDragging: Boolean = false,
-    ): Float {
-        val p = sanitizeUnit(progress)
-        val dp = if (densityPxPerDp.isFinite()) densityPxPerDp.coerceAtLeast(1f) else 1f
-        val miniCornerPx = MiniPlayerMorphEngine.MINI_ARTWORK_CORNER_DP * dp
-        val safeScreenCornerPx = if (screenCornerRadiusPx.isFinite()) screenCornerRadiusPx.coerceAtLeast(0f) else 0f
-        val peakCornerPx = maxOf(PEAK_FLIGHT_CORNER_DP * dp, safeScreenCornerPx)
-
-        val rawCorner = when {
-            p >= 1f && !isDragging && upperBreach <= 0.0005f -> 0f
-            p <= CORNER_PEAK_PROGRESS -> {
-                val t = AmJellyPhysics.smoothstep((p / CORNER_PEAK_PROGRESS).coerceIn(0f, 1f))
-                lerp(miniCornerPx, peakCornerPx, t)
-            }
-            p <= CORNER_FLUSH_START_PROGRESS -> {
-                val span = (CORNER_FLUSH_START_PROGRESS - CORNER_PEAK_PROGRESS).coerceAtLeast(1e-4f)
-                val t = AmJellyPhysics.smoothstep(((p - CORNER_PEAK_PROGRESS) / span).coerceIn(0f, 1f))
-                lerp(peakCornerPx, safeScreenCornerPx, t)
-            }
-            else -> {
-                val span = (1f - CORNER_FLUSH_START_PROGRESS).coerceAtLeast(1e-4f)
-                val t = AmJellyPhysics.smoothstep(((p - CORNER_FLUSH_START_PROGRESS) / span).coerceIn(0f, 1f))
-                lerp(safeScreenCornerPx, 0f, t)
-            }
-        }
-        val maxLegalCorner = (minOf(innerCardRect.width, innerCardRect.height) * 0.5f).coerceAtLeast(0f)
-        return rawCorner.coerceIn(0f, maxLegalCorner)
     }
 
     /**
      * Outer frosted glass capsule opacity multiplier:
      * - Expand: recedes smoothly `1f -> 0f` over `p in [0.04f, 0.22f]`.
-     * - Collapse: returns smoothly `0f -> 1f` over `p in [0.54f, 0.18f]`.
+     * - Collapse: returns smoothly `0f -> 1f` over `p in [0.26f, 0.08f]` (zero mid-air slab).
      */
     fun computeOuterVesselAlpha(progress: Float, direction: MiniPlayerMorphDirection): Float {
         val p = sanitizeUnit(progress)
@@ -332,8 +318,8 @@ object MiniPlayerDynamicMorphMath {
     /**
      * Decides whether the morph vessel's `liquidMorphVesselBackdrop` should stay mounted:
      * - Suppresses backdrop blur when `reduceMotion && !isDragging`.
-     * - Pre-mounts silently during dynamic collapse at `p <= 0.62f` (while `outerVesselAlpha == 0f`)
-     *   so single-pass `0.5x` blur bakes ahead of capsule reveal (`p = 0.54f`).
+     * - Pre-mounts silently during dynamic collapse at `p <= 0.34f` (while `outerVesselAlpha == 0f`)
+     *   so single-pass `0.5x` blur bakes ahead of capsule reveal (`p = 0.26f`).
      */
     fun shouldMountVesselBackdrop(
         progress: Float,
@@ -431,8 +417,11 @@ internal class DynamicMorphFrameMemo {
     private var lastMiniArtRect: Rect? = null
     private var lastFullRect: Rect? = null
     private var lastOuterContainerRect: Rect? = null
+    private var lastMiniContainerRect: Rect? = null
     private var lastScreenCornerBits: Int = 0
+    private var lastMiniCornerBits: Int = 0
     private var lastDensityBits: Int = 0
+    private var lastIsRtl: Boolean = false
     private var lastFrame: MiniPlayerDynamicMorphFrame? = null
 
     fun getOrCompute(
@@ -445,10 +434,14 @@ internal class DynamicMorphFrameMemo {
         screenCornerRadiusPx: Float,
         densityPxPerDp: Float,
         outerContainerRect: Rect? = null,
+        miniContainerRect: Rect? = null,
+        miniCornerRadiusPx: Float = 0f,
+        isRtl: Boolean = false,
     ): MiniPlayerDynamicMorphFrame {
         val cached = lastFrame
         val progressBits = rawProgress.toRawBits()
         val cornerBits = screenCornerRadiusPx.toRawBits()
+        val miniCornerBits = miniCornerRadiusPx.toRawBits()
         val densityBits = densityPxPerDp.toRawBits()
         if (
             cached != null &&
@@ -459,8 +452,11 @@ internal class DynamicMorphFrameMemo {
             miniArtRect == lastMiniArtRect &&
             fullRect == lastFullRect &&
             outerContainerRect == lastOuterContainerRect &&
+            miniContainerRect == lastMiniContainerRect &&
             cornerBits == lastScreenCornerBits &&
-            densityBits == lastDensityBits
+            miniCornerBits == lastMiniCornerBits &&
+            densityBits == lastDensityBits &&
+            isRtl == lastIsRtl
         ) {
             return cached
         }
@@ -474,6 +470,9 @@ internal class DynamicMorphFrameMemo {
             isDragging = isDragging,
             expandedHandoffLatched = latched,
             outerContainerRect = outerContainerRect,
+            miniContainerRect = miniContainerRect,
+            miniCornerRadiusPx = miniCornerRadiusPx,
+            isRtl = isRtl,
         )
         lastRawProgressBits = progressBits
         lastDirection = direction
@@ -482,8 +481,11 @@ internal class DynamicMorphFrameMemo {
         lastMiniArtRect = miniArtRect
         lastFullRect = fullRect
         lastOuterContainerRect = outerContainerRect
+        lastMiniContainerRect = miniContainerRect
         lastScreenCornerBits = cornerBits
+        lastMiniCornerBits = miniCornerBits
         lastDensityBits = densityBits
+        lastIsRtl = isRtl
         lastFrame = computed
         return computed
     }

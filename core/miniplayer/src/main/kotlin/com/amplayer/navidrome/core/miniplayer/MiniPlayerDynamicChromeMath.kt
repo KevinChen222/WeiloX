@@ -11,7 +11,7 @@ import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
  * Guarantees the hard zero-overlap invariant:
  * - On `COLLAPSING`, `computeDynamicMiniChromeAlpha(...) > 0f` implies the shrinking dynamic tall
  *   card has strictly cleared `textStartX` by at least `clearanceMarginPx` (symmetrically in LTR
- *   and RTL), followed by a smooth `smootherstep` reveal across `p in [0.16f, 0.03f]` (`~50-75ms`
+ *   and RTL), followed by a smooth `smootherstep` reveal across `p in [0.18f, 0.03f]` (`~50-75ms`
  *   at 120Hz) that reaches `1.0f` cleanly before `finalizeCollapseHandoff()`.
  * - On `EXPANDING`, chrome begins at `1.0f` at rest (`p = 0f`) and clears smoothly ahead of the
  *   expanding card edge before the card touches the first character of the title.
@@ -19,7 +19,7 @@ import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
 @Immutable
 object MiniPlayerDynamicChromeMath {
     /** Progress where post-clearance MiniPlayer chrome fade-in starts on collapse (`alpha = 0f`). */
-    const val COLLAPSE_CHROME_FADE_START_PROGRESS: Float = 0.16f
+    const val COLLAPSE_CHROME_FADE_START_PROGRESS: Float = 0.18f
 
     /** Progress where post-clearance MiniPlayer chrome fade-in finishes on collapse (`alpha = 1f`). */
     const val COLLAPSE_CHROME_FADE_END_PROGRESS: Float = 0.03f
@@ -42,6 +42,25 @@ object MiniPlayerDynamicChromeMath {
         if (artworkGapPx.isFinite()) (artworkGapPx * DEFAULT_CLEARANCE_FADE_SPAN_GAP_FRACTION).coerceAtLeast(1f) else 1f
 
     /**
+     * Computes the horizontal left coordinate (px) for the resting-width chrome `Row` inside
+     * [containerRect], centering when wider and anchoring to the layout start edge (left in LTR,
+     * right in RTL) while a compact dynamic outer vessel is still unfurling horizontally.
+     */
+    fun computeMiniChromeRowLeft(
+        containerRect: Rect,
+        rowWidthPx: Float,
+        isRtl: Boolean = false,
+    ): Float {
+        val safeRowW = if (rowWidthPx.isFinite()) rowWidthPx.coerceAtLeast(0f) else 0f
+        val extraW = containerRect.width - safeRowW
+        return when {
+            extraW >= 0f -> containerRect.left + extraW * 0.5f
+            isRtl -> containerRect.right - safeRowW
+            else -> containerRect.left
+        }
+    }
+
+    /**
      * Computes the horizontal screen coordinate (px) where the MiniPlayer title/artist text column
      * begins inside the morphing outer vessel (`inOuterVessel == true`), matching `MorphMiniChromeLayer`
      * in both LTR and RTL layouts.
@@ -54,8 +73,7 @@ object MiniPlayerDynamicChromeMath {
     ): Float {
         val safeRowW = if (rowWidthPx.isFinite()) rowWidthPx.coerceAtLeast(0f) else 0f
         val safeStart = if (miniChromeStartPx.isFinite()) miniChromeStartPx.coerceAtLeast(0f) else 0f
-        val extraW = (containerRect.width - safeRowW).coerceAtLeast(0f)
-        val baseRowLeft = containerRect.left + extraW * 0.5f
+        val baseRowLeft = computeMiniChromeRowLeft(containerRect, safeRowW, isRtl)
         return if (isRtl) {
             baseRowLeft + safeRowW - safeStart
         } else {

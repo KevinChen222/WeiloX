@@ -32,6 +32,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -380,6 +381,7 @@ fun UnifiedMiniPlayerHost(
         val miniCornerRadiusPx = (resolvedMiniContainerRect.height * 0.5f)
             .coerceAtLeast(1f)
 
+        val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         val frameMemo = remember { MorphFrameMemo() }
         val dynamicFrameMemo = remember { DynamicMorphFrameMemo() }
         fun currentFrame(): MiniPlayerMorphFrame = frameMemo.getOrCompute(
@@ -423,9 +425,27 @@ fun UnifiedMiniPlayerHost(
             screenCornerRadiusPx = screenCornerRadiusPx,
             densityPxPerDp = density.density,
             outerContainerRect = currentFrame().containerRect,
+            miniContainerRect = resolvedMiniContainerRect,
+            miniCornerRadiusPx = miniCornerRadiusPx,
+            isRtl = isRtl,
         )
         fun currentOuterVesselAlpha(): Float =
             if (isDynamicTallCardMode) currentDynamicFrame().outerVesselAlpha else 1f
+        fun activeVesselRect(f: MiniPlayerMorphFrame): Rect =
+            if (isDynamicTallCardMode) currentDynamicFrame().outerVesselRect else f.containerRect
+        fun activeVesselCornerPx(f: MiniPlayerMorphFrame): Float =
+            if (isDynamicTallCardMode) currentDynamicFrame().outerVesselCornerPx else f.containerCornerRadiusPx
+        fun GraphicsLayerScope.applyVesselJellyTransform(f: MiniPlayerMorphFrame, rect: Rect) {
+            val jelly = f.containerJelly
+            transformOrigin = TransformOrigin(
+                pivotFractionX = (rect.center.x / size.width.coerceAtLeast(1f)).coerceIn(0f, 1f),
+                pivotFractionY = (rect.center.y / size.height.coerceAtLeast(1f)).coerceIn(0f, 1f),
+            )
+            translationX = jelly.translationXDp.dp.toPx()
+            translationY = if (sheetState.geometryDirection != MiniPlayerMorphDirection.COLLAPSING) jelly.translationYDp.dp.toPx() else 0f
+            scaleX = jelly.scaleX
+            scaleY = jelly.scaleY
+        }
 
         // Match MiniPlayerBar's exact resting Liquid Glass tokens on both hardware backdrop
         // (API 33+) and fallback (API 29-32 / no-backdrop) pipelines. Reading
@@ -529,7 +549,6 @@ fun UnifiedMiniPlayerHost(
         val miniHeightDp = with(density) { resolvedMiniContainerRect.height.toDp() }
         val miniWidthDp = with(density) { resolvedMiniContainerRect.width.toDp() }
         val artworkGapDp = MiniPlayerChromeSpec.artworkToTextGapDp(compactMode).dp
-        val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         val artLeadingSpanPx = if (isRtl) resolvedMiniContainerRect.right - resolvedMiniArtRect.left else resolvedMiniArtRect.right - resolvedMiniContainerRect.left
         val miniChromeStartDp = with(density) { (artLeadingSpanPx + artworkGapDp.toPx()).coerceIn(40.dp.toPx(), 64.dp.toPx()).toDp() }
 
@@ -542,17 +561,7 @@ fun UnifiedMiniPlayerHost(
                 .fillMaxSize()
                 .graphicsLayer {
                     val f = currentFrame()
-                    val rect = f.containerRect
-                    val jelly = f.containerJelly
-                    val applyJellyTranslationY = sheetState.geometryDirection != MiniPlayerMorphDirection.COLLAPSING
-                    transformOrigin = TransformOrigin(
-                        pivotFractionX = (rect.center.x / size.width.coerceAtLeast(1f)).coerceIn(0f, 1f),
-                        pivotFractionY = (rect.center.y / size.height.coerceAtLeast(1f)).coerceIn(0f, 1f),
-                    )
-                    translationX = jelly.translationXDp.dp.toPx()
-                    translationY = if (applyJellyTranslationY) jelly.translationYDp.dp.toPx() else 0f
-                    scaleX = jelly.scaleX
-                    scaleY = jelly.scaleY
+                    applyVesselJellyTransform(f, activeVesselRect(f))
                 }
                 .drawBehind {
                     val f = currentFrame()
@@ -564,7 +573,7 @@ fun UnifiedMiniPlayerHost(
                         morphSurfaceAlpha = f.morphSurfaceAlpha,
                     ) * currentOuterVesselAlpha()
                     if (shadowFade <= 0.004f) return@drawBehind
-                    val rect = f.containerRect
+                    val rect = activeVesselRect(f)
                     if (rect.width <= 2f || rect.height <= 2f) return@drawBehind
                     val shadowSpec = resolveLiquidGlassElevationShadow(
                         isDarkSurface = colors.isDark,
@@ -573,7 +582,7 @@ fun UnifiedMiniPlayerHost(
                     exteriorShadowPainter.drawRect(
                         drawScope = this,
                         rect = rect,
-                        cornerRadiusPx = f.containerCornerRadiusPx,
+                        cornerRadiusPx = activeVesselCornerPx(f),
                         shadow = shadowSpec.copy(alpha = shadowSpec.alpha * shadowFade),
                     )
                 },
@@ -584,17 +593,8 @@ fun UnifiedMiniPlayerHost(
                 .fillMaxSize()
                 .graphicsLayer {
                     val f = currentFrame()
-                    val rect = f.containerRect
-                    val jelly = f.containerJelly
-                    val applyJellyTranslationY = sheetState.geometryDirection != MiniPlayerMorphDirection.COLLAPSING
-                    transformOrigin = TransformOrigin(
-                        pivotFractionX = (rect.center.x / size.width.coerceAtLeast(1f)).coerceIn(0f, 1f),
-                        pivotFractionY = (rect.center.y / size.height.coerceAtLeast(1f)).coerceIn(0f, 1f),
-                    )
-                    translationX = jelly.translationXDp.dp.toPx()
-                    translationY = if (applyJellyTranslationY) jelly.translationYDp.dp.toPx() else 0f
-                    scaleX = jelly.scaleX
-                    scaleY = jelly.scaleY
+                    val rect = activeVesselRect(f)
+                    applyVesselJellyTransform(f, rect)
                     val p = sheetState.progress
                     val optical = currentVesselOpticalState(f, p)
                     val vesselAlpha = (optical.vesselLayerAlpha * currentOuterVesselAlpha()).coerceIn(0f, 1f)
@@ -602,7 +602,7 @@ fun UnifiedMiniPlayerHost(
                     if (vesselAlpha > 0.001f) {
                         shape = DynamicMorphContainerShape(
                             rect = rect,
-                            cornerRadiusPx = f.containerCornerRadiusPx,
+                            cornerRadiusPx = activeVesselCornerPx(f),
                         )
                         clip = true
                     } else {
@@ -666,7 +666,7 @@ fun UnifiedMiniPlayerHost(
                             val restingTokens = currentRestingGlassTokens()
                             val fillAlpha = (restingTokens.backdropFill.alpha * f.morphSurfaceAlpha).coerceIn(0f, 1f)
                             drawInsetFeatheredGlassVeilInRect(
-                                rect = f.containerRect,
+                                rect = activeVesselRect(f),
                                 tintColor = restingTokens.backdropFill.copy(alpha = fillAlpha),
                             )
                         }
@@ -689,21 +689,21 @@ fun UnifiedMiniPlayerHost(
             }
         }
 
-        // In dynamic tall-card mode, keep the outer glass contour behind Layer 2.5 so the receding
-        // or emerging capsule rim never cuts across the taller inner card during collapse.
-        if (isDynamicTallCardMode) {
+        val renderVesselFrontContour: @Composable () -> Unit = {
             MorphVesselFrontContourLayer(
-                sheetState = sheetState,
-                backdrop = backdrop,
-                isDarkSurface = colors.isDark,
-                highlightTuning = highlightTuning,
-                frameProvider = { currentFrame() },
+                sheetState = sheetState, backdrop = backdrop, isDarkSurface = colors.isDark,
+                highlightTuning = highlightTuning, frameProvider = { currentFrame() },
                 opticalStateProvider = { currentVesselOpticalState(it) },
                 outerVesselAlphaProvider = { currentOuterVesselAlpha() },
                 backdropDarknessProvider = currentBackdropDarknessProvider,
                 restingGlassTokensProvider = { currentRestingGlassTokens() },
+                vesselRectProvider = { activeVesselRect(it) }, vesselCornerProvider = { activeVesselCornerPx(it) },
             )
         }
+
+        // In dynamic tall-card mode, keep the outer glass contour behind Layer 2.5 so the receding
+        // or emerging capsule rim never cuts across the taller inner card during collapse.
+        if (isDynamicTallCardMode) renderVesselFrontContour()
 
         // Layer 2.5: Double-layer nested dynamic tall-card overlay (zero idle cost once settled).
         if (isDynamicTallCardMode && (!sheetState.expandedHandoffLatched || sheetState.isDragging)) {
@@ -960,19 +960,7 @@ fun UnifiedMiniPlayerHost(
         // Layer 4: Unclipped front dual-contrast glass contour (0.75dp dark contour + Fresnel
         // specular ring + 0.5dp contact hairline) matching MiniPlayerBar's onDrawFront 1:1 before
         // finalizeCollapseHandoff() so there is zero rim/ring pop-in.
-        if (!isDynamicTallCardMode) {
-            MorphVesselFrontContourLayer(
-                sheetState = sheetState,
-                backdrop = backdrop,
-                isDarkSurface = colors.isDark,
-                highlightTuning = highlightTuning,
-                frameProvider = { currentFrame() },
-                opticalStateProvider = { currentVesselOpticalState(it) },
-                outerVesselAlphaProvider = { currentOuterVesselAlpha() },
-                backdropDarknessProvider = currentBackdropDarknessProvider,
-                restingGlassTokensProvider = { currentRestingGlassTokens() },
-            )
-        }
+        if (!isDynamicTallCardMode) renderVesselFrontContour()
     }
 }
 
