@@ -67,9 +67,11 @@ object MiniPlayerMorphEngine {
 
     /** Progress at or below which full-screen Now Playing background has fully yielded to Liquid Glass (`0f`). */
     const val FULL_BACKGROUND_FADE_START_PROGRESS: Float = 0.14f
-
     /** Progress at or above which full-screen Now Playing background is 100% opaque (`1f`). */
     const val FULL_BACKGROUND_FADE_END_PROGRESS: Float = 0.74f
+    /** Early background fade window `[0.04f, 0.36f]` when re-expanding directly from lyrics/queue. */
+    const val COMPACT_ANCHOR_BACKGROUND_FADE_START_PROGRESS: Float = 0.04f
+    const val COMPACT_ANCHOR_BACKGROUND_FADE_END_PROGRESS: Float = 0.36f
 
     /**
      * Progress below which the underlying Liquid Glass vessel pre-engages live backdrop sampling,
@@ -89,8 +91,8 @@ object MiniPlayerMorphEngine {
     /** Progress at or below which the morph vessel's exterior shadow reaches full `1f` parity before landing. */
     const val VESSEL_SHADOW_FULL_PROGRESS: Float = 0.04f
 
-    /** Expanded sheet stays open on release only when dragged down less than ~12% (`p > 0.88f`). */
-    const val EXPANDED_KEEP_THRESHOLD: Float = 0.88f
+    /** Expanded sheet stays open on slow release when dragged down less than ~27% screen height (`p > 0.65f`). */
+    const val EXPANDED_KEEP_THRESHOLD: Float = 0.65f
 
     /** Collapsed MiniPlayer expands on release once dragged upward past ~14% (`p > 0.14f`). */
     const val COLLAPSED_EXPAND_THRESHOLD: Float = 0.14f
@@ -242,7 +244,7 @@ object MiniPlayerMorphEngine {
         if (direction == MiniPlayerMorphDirection.EXPANDING) {
             // --- EXPAND (Single unified channel, zero-slope endpoint landing) ---
             val topT = AmJellyPhysics.cubicBezier1D(p, 0.24f, 0.96f)
-            val bottomT = AmJellyPhysics.easeOutQuad((p / 0.72f).coerceIn(0f, 1f))
+            val bottomT = AmJellyPhysics.smootherstep(((p - 0.12f) / 0.64f).coerceIn(0f, 1f))
             val sideT = AmJellyPhysics.smootherstep((p / 0.90f).coerceIn(0f, 1f))
 
             val cLeft = lerp(miniContainerRect.left, fullContainerRect.left, sideT)
@@ -290,19 +292,11 @@ object MiniPlayerMorphEngine {
             val h = lerp(miniArtworkRect.height, effTargetRect.height, sizeT)
             rawArtworkRect = Rect(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f)
 
-            // Fade resting MiniPlayer chrome swiftly over [0.00, 0.12] so the expanding thumbnail
-            // never cuts across the title text.
-            miniChromeAlpha = (1f - AmJellyPhysics.smoothstep((p / 0.12f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
-            fullBackgroundAlpha = computeFullBackgroundAlpha(
-                progress = p,
-                expandedHandoffLatched = expandedHandoffLatched,
-                isDragging = isDragging,
-            )
-            fullContentAlpha = if (expandedHandoffLatched && !isDragging) {
-                1f
-            } else {
-                unifiedContentRevealAlpha(p, MiniPlayerMorphDirection.EXPANDING)
-            }
+            // Fade resting MiniPlayer chrome swiftly over [0.00, 0.10] so the expanding thumbnail
+            // never overlaps the first character of the title text.
+            miniChromeAlpha = (1f - AmJellyPhysics.smoothstep((p / 0.10f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
+            fullBackgroundAlpha = computeFullBackgroundAlpha(p, expandedHandoffLatched, isDragging, useCompactArtworkAnchor)
+            fullContentAlpha = if (expandedHandoffLatched && !isDragging) 1f else unifiedContentRevealAlpha(p, MiniPlayerMorphDirection.EXPANDING)
             morphSurfaceAlpha = 1f
         } else {
             val u = (1f - p).coerceIn(0f, 1f)
@@ -331,12 +325,7 @@ object MiniPlayerMorphEngine {
             val cRight = (baseRight + sideJellySpreadPx).coerceAtMost(fullContainerRect.right)
             val cTop = baseTop + topDipPx
             val cBottom = (baseBottom + bottomJellyCradlePx).coerceAtMost(fullContainerRect.bottom)
-            containerRect = Rect(
-                cLeft,
-                cTop,
-                cRight.coerceAtLeast(cLeft + 1f),
-                cBottom.coerceAtLeast(cTop + 1f),
-            )
+            containerRect = Rect(cLeft, cTop, cRight.coerceAtLeast(cLeft + 1f), cBottom.coerceAtLeast(cTop + 1f))
             containerJelly = AmJellyPhysics.computeCollapseBoundaryJelly(smoothLowerBreach)
 
             val midCorner = maxOf(miniCornerRadiusPx, screenCornerRadiusPx)
@@ -346,7 +335,12 @@ object MiniPlayerMorphEngine {
                 lerp(midCorner, miniCornerRadiusPx, AmJellyPhysics.smoothstep((u - 0.5f) * 2f))
             }
             val maxLegalCorner = (containerRect.height * 0.5f).coerceAtLeast(0f)
-            containerCornerPx = rawCorner.coerceIn(0f, maxLegalCorner)
+            // Canceled collapse drags stay on COLLAPSING geometry back to p -> 1f; clear corner at settle.
+            containerCornerPx = if (expandedHandoffLatched || (p >= SETTLED_HANDOFF_PROGRESS && !isDragging && upperBreach <= 0.0005f)) {
+                0f
+            } else {
+                rawCorner.coerceIn(0f, maxLegalCorner)
+            }
 
             // Cover glides directly & cleanly into resting MiniPlayer thumbnail slot (zero sideways
             // J-hook detour), staying above the fading title row early (`c1 = 0.10`) before
@@ -363,16 +357,11 @@ object MiniPlayerMorphEngine {
             val h = lerp(miniArtworkRect.height, effTargetRect.height, sizeT)
             rawArtworkRect = Rect(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f)
 
-            // Target MiniPlayer chrome starts appearing past mid-collapse (p = 0.54) and reaches
-            // full resting opacity by p = 0.14 so the final landing glide is 100% settled visually.
-            miniChromeAlpha = (1f - AmJellyPhysics.smootherstep(((p - 0.14f) / 0.40f).coerceIn(0f, 1f)))
-                .coerceIn(0f, 1f)
-            fullBackgroundAlpha = computeFullBackgroundAlpha(
-                progress = p,
-                expandedHandoffLatched = false,
-                isDragging = isDragging,
-            )
-            fullContentAlpha = unifiedContentRevealAlpha(p, MiniPlayerMorphDirection.COLLAPSING)
+            // Staggered after outer vessel returns ([0.54, 0.18]): MiniPlayer chrome starts
+            // revealing at p = 0.38 and reaches full 1.0f at p = 0.12 before resting handoff.
+            miniChromeAlpha = (1f - AmJellyPhysics.smootherstep(((p - 0.12f) / 0.26f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
+            fullBackgroundAlpha = computeFullBackgroundAlpha(p, expandedHandoffLatched, isDragging, useCompactArtworkAnchor)
+            fullContentAlpha = if (expandedHandoffLatched && !isDragging) 1f else unifiedContentRevealAlpha(p, MiniPlayerMorphDirection.COLLAPSING)
             morphSurfaceAlpha = 1f
         }
 
@@ -480,31 +469,30 @@ object MiniPlayerMorphEngine {
         progress: Float,
         expandedHandoffLatched: Boolean = false,
         isDragging: Boolean = false,
+        useCompactArtworkAnchor: Boolean = false,
     ): Float {
         if (expandedHandoffLatched && !isDragging) return 1f
         val p = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
-        val span = (FULL_BACKGROUND_FADE_END_PROGRESS - FULL_BACKGROUND_FADE_START_PROGRESS)
-            .coerceAtLeast(1e-4f)
-        return AmJellyPhysics.smootherstep(
-            ((p - FULL_BACKGROUND_FADE_START_PROGRESS) / span).coerceIn(0f, 1f),
-        )
+        val start = if (useCompactArtworkAnchor) COMPACT_ANCHOR_BACKGROUND_FADE_START_PROGRESS else FULL_BACKGROUND_FADE_START_PROGRESS
+        val end = if (useCompactArtworkAnchor) COMPACT_ANCHOR_BACKGROUND_FADE_END_PROGRESS else FULL_BACKGROUND_FADE_END_PROGRESS
+        val span = (end - start).coerceAtLeast(1e-4f)
+        return AmJellyPhysics.smootherstep(((p - start) / span).coerceIn(0f, 1f))
     }
 
     /**
      * Returns `true` when the underlying Liquid Glass vessel is strictly occluded behind the
-     * 100%-opaque full-screen Now Playing background during a non-interactive expand flight
-     * (`p >= FULL_BACKGROUND_FADE_END_PROGRESS`). Keeping layout, backdrop sampling, highlight,
-     * layer alpha, and surface/fallback draws on this shared predicate avoids partial alpha/draw
-     * leakage on the collapsed `1x1` vessel for `p in [0.74, 0.80)`.
+     * 100%-opaque full-screen Now Playing background during a non-interactive expand flight.
      */
     fun isVesselExpandOccluded(
         progress: Float,
         direction: MiniPlayerMorphDirection,
         isDragging: Boolean,
+        useCompactArtworkAnchor: Boolean = false,
     ): Boolean {
         if (isDragging || direction != MiniPlayerMorphDirection.EXPANDING) return false
         val p = if (progress.isFinite()) progress else 0f
-        return p >= FULL_BACKGROUND_FADE_END_PROGRESS
+        val end = if (useCompactArtworkAnchor) COMPACT_ANCHOR_BACKGROUND_FADE_END_PROGRESS else FULL_BACKGROUND_FADE_END_PROGRESS
+        return p >= end
     }
 
     /**

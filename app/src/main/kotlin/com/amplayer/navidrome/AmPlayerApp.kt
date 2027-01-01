@@ -137,6 +137,7 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
         val deps = entryPoint()
         if (shouldTrimAnimatedArtworkWarmRamCache(plan)) {
             deps.animatedArtworkRuntime().trimMemory()
+            deps.animatedArtworkRuntime().videoPool.releaseDecoder("trim_memory")
         }
         if (plan.clearAdaptivePrefetch) {
             deps.adaptivePrefetchCache().clear()

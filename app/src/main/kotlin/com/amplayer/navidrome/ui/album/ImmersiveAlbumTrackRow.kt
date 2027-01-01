@@ -70,7 +70,7 @@ import com.amplayer.navidrome.ui.showSongMenu
 import kotlinx.collections.immutable.ImmutableList
 import ui.feice.mochi.basic.Text
 
-internal val ALBUM_TRACK_NUMBER_SLOT_WIDTH = 22.dp
+internal val ALBUM_TRACK_NUMBER_SLOT_WIDTH = 26.dp
 internal val ALBUM_TRACK_NUMBER_TITLE_GAP = 10.dp
 internal val ALBUM_TRACK_DIVIDER_START_INDENT =
     ALBUM_CONTENT_HORIZONTAL_PADDING + ALBUM_TRACK_NUMBER_SLOT_WIDTH + ALBUM_TRACK_NUMBER_TITLE_GAP
@@ -78,9 +78,9 @@ internal val ALBUM_TRACK_ROW_HEIGHT = 52.dp
 internal val ALBUM_TRACK_MORE_END_PADDING = 10.dp
 
 /**
- * Computes the horizontal track-number slot width for an album so 3-digit (`100+`) and 4-digit
- * (`1000+`) tabular indices never clip while preserving the `22.dp` layout for standard 1–2 digit
- * albums.
+ * Computes the horizontal track-number slot width for an album so 2-digit tabular indices
+ * (`20`–`99`), 3-digit (`100+`), and 4-digit (`1000+`) never clip while keeping the left star
+ * gutter gap >= 5.dp.
  */
 internal fun resolveAlbumTrackNumberSlotWidth(maxTrackNumberLabelLength: Int): Dp = when {
     maxTrackNumberLabelLength <= 2 -> ALBUM_TRACK_NUMBER_SLOT_WIDTH

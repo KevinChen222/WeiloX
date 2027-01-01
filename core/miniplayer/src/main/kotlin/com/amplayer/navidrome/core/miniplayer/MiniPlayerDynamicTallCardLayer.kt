@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -186,6 +187,7 @@ internal fun MiniPlayerDynamicTallCardLayer(
                         alphaProvider = { 1f },
                         edgeMargins = snapshot.edgeMargins,
                         contentDescription = coverTitle,
+                        videoAspectRatio = snapshot.videoAspectRatio,
                         modifier = stageModifier,
                     )
                 } else if (flyingPainter != null) {
@@ -204,7 +206,7 @@ internal fun MiniPlayerDynamicTallCardLayer(
                         rightStops = meltSpec.rightSideStops,
                         hasHorizontalHueSplit = meltSpec.hasHorizontalHueSplit,
                         topScrimStops = meltSpec.topScrimStops,
-                        alphaProvider = { 1f },
+                        alphaProvider = { dynamicFrameProvider().meltTailAlpha },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -289,29 +291,61 @@ internal fun MorphMiniChromeLayer(
     isOccludedByModal: Boolean,
     frameProvider: () -> MiniPlayerMorphFrame,
     backdropDarknessProvider: () -> Float?,
+    dynamicMorphFrameProvider: (() -> MiniPlayerDynamicMorphFrame?)? = null,
+    progressProvider: (() -> Float)? = null,
+    directionProvider: (() -> MiniPlayerMorphDirection)? = null,
 ) {
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Row(
         modifier = Modifier
             .width(miniWidthDp)
             .height(miniHeightDp)
             .graphicsLayer {
                 val frame = frameProvider()
-                alpha = frame.miniChromeAlpha
-                val extraW = (frame.containerRect.width - size.width).coerceAtLeast(0f)
-                val baseRowLeft = frame.containerRect.left + extraW * 0.5f
-                val maxRowTop = (frame.containerRect.bottom - size.height)
-                    .coerceAtLeast(frame.containerRect.top)
+                val dynamicFrame = if (inOuterVessel) dynamicMorphFrameProvider?.invoke() else null
+                val vesselRect = dynamicFrame?.outerVesselRect ?: frame.containerRect
+                val maxRowTop = (vesselRect.bottom - size.height).coerceAtLeast(vesselRect.top)
                 if (inOuterVessel) {
+                    val baseRowLeft = MiniPlayerDynamicChromeMath.computeMiniChromeRowLeft(
+                        containerRect = vesselRect,
+                        rowWidthPx = size.width,
+                        isRtl = isRtl,
+                    )
+                    alpha = if (dynamicFrame != null) {
+                        val gapPx = artworkGapDp.toPx()
+                        val textStartX = MiniPlayerDynamicChromeMath.computeMiniChromeTextStartX(
+                            containerRect = vesselRect,
+                            rowWidthPx = size.width,
+                            miniChromeStartPx = miniChromeStartDp.toPx(),
+                            isRtl = isRtl,
+                        )
+                        MiniPlayerDynamicChromeMath.computeDynamicMiniChromeAlpha(
+                            progress = progressProvider?.invoke() ?: 0f,
+                            direction = directionProvider?.invoke() ?: MiniPlayerMorphDirection.COLLAPSING,
+                            baseMiniChromeAlpha = frame.miniChromeAlpha,
+                            innerCardRightPx = dynamicFrame.innerCardRect.right,
+                            textStartX = textStartX,
+                            clearanceMarginPx = MiniPlayerDynamicChromeMath.defaultClearanceMarginPx(gapPx),
+                            fadeSpanPx = MiniPlayerDynamicChromeMath.defaultClearanceFadeSpanPx(gapPx),
+                            innerCardLeftPx = dynamicFrame.innerCardRect.left,
+                            isRtl = isRtl,
+                        )
+                    } else {
+                        frame.miniChromeAlpha
+                    }
                     translationX = baseRowLeft
-                    translationY = (frame.containerRect.center.y - size.height * 0.5f)
-                        .coerceIn(frame.containerRect.top, maxRowTop)
+                    translationY = (vesselRect.center.y - size.height * 0.5f)
+                        .coerceIn(vesselRect.top, maxRowTop)
                 } else {
+                    val extraW = (vesselRect.width - size.width).coerceAtLeast(0f)
+                    val baseRowLeft = vesselRect.left + extraW * 0.5f
+                    alpha = frame.miniChromeAlpha
                     val coverClearanceShift = (
                         frame.artworkRect.right + artworkGapDp.toPx() - (baseRowLeft + miniChromeStartDp.toPx())
                         ).coerceAtLeast(0f)
                     translationX = baseRowLeft + coverClearanceShift
                     translationY = (frame.artworkRect.center.y - size.height * 0.5f)
-                        .coerceIn(frame.containerRect.top, maxRowTop)
+                        .coerceIn(vesselRect.top, maxRowTop)
                 }
             }
             .padding(start = miniChromeStartDp, end = MiniPlayerChromeSpec.HORIZONTAL_END_PADDING_DP.dp),
@@ -346,15 +380,17 @@ internal fun MorphVesselFrontContourLayer(
     outerVesselAlphaProvider: () -> Float,
     backdropDarknessProvider: () -> Float?,
     restingGlassTokensProvider: () -> MiniPlayerRestingGlassTokens,
+    vesselRectProvider: ((MiniPlayerMorphFrame) -> Rect)? = null,
+    vesselCornerProvider: ((MiniPlayerMorphFrame) -> Float)? = null,
 ) {
     Spacer(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
                 val f = frameProvider()
-                val rect = f.containerRect
+                val rect = vesselRectProvider?.invoke(f) ?: f.containerRect
                 val jelly = f.containerJelly
-                val applyJellyTranslationY = sheetState.morphDirection != MiniPlayerMorphDirection.COLLAPSING
+                val applyJellyTranslationY = sheetState.geometryDirection != MiniPlayerMorphDirection.COLLAPSING
                 transformOrigin = TransformOrigin(
                     pivotFractionX = (rect.center.x / size.width.coerceAtLeast(1f)).coerceIn(0f, 1f),
                     pivotFractionY = (rect.center.y / size.height.coerceAtLeast(1f)).coerceIn(0f, 1f),
@@ -370,10 +406,10 @@ internal fun MorphVesselFrontContourLayer(
                 val contourWeight = (optical.highlightWeight * f.morphSurfaceAlpha * outerVesselAlphaProvider())
                     .coerceIn(0f, 1f)
                 if (optical.vesselLayerAlpha <= 0.001f || contourWeight <= 0.002f) return@drawBehind
-                val rect = f.containerRect
+                val rect = vesselRectProvider?.invoke(f) ?: f.containerRect
                 if (rect.width <= 2f || rect.height <= 2f) return@drawBehind
                 val maxR = (minOf(rect.width, rect.height) * 0.5f).coerceAtLeast(0f)
-                val cr = f.containerCornerRadiusPx.coerceIn(0f, maxR)
+                val cr = (vesselCornerProvider?.invoke(f) ?: f.containerCornerRadiusPx).coerceIn(0f, maxR)
                 val darkness = backdropDarknessProvider()
                 val contactStroke = resolveLiquidGlassOuterContactStrokeColor(
                     isDarkSurface = isDarkSurface,

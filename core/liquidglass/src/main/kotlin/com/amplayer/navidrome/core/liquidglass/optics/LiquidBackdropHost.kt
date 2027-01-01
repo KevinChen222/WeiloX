@@ -53,19 +53,22 @@ internal fun shouldSkipBackdropRecord(
     isFrozen: Boolean,
     hasRecorded: Boolean,
     isReleased: Boolean,
-): Boolean = isFrozen && hasRecorded && !isReleased
+    epochDirty: Boolean = false,
+): Boolean = isFrozen && hasRecorded && !isReleased && !epochDirty
 
-/**
- * Returns `true` when [FreezableLayerBackdropNode] can record its child tree into the backdrop
- * `GraphicsLayer` once and replay that `RenderNode` onto the main screen, avoiding a duplicate
- * UI-thread `drawContent()` traversal on every scrolled frame.
- */
+internal fun isBackdropInvalidationEpochDirty(
+    invalidationEpoch: Int,
+    lastRecordedInvalidationEpoch: Long,
+): Boolean = invalidationEpoch.toLong() != lastRecordedInvalidationEpoch
+
+/** Returns `true` when [FreezableLayerBackdropNode] can record once and replay onto the main screen. */
 internal fun shouldUseSinglePassBackdropRecord(
     isFrozen: Boolean,
     hasOverlay: Boolean,
     isReleased: Boolean,
     isHeightCapped: Boolean = false,
-): Boolean = !isFrozen && !hasOverlay && !isReleased && !isHeightCapped
+    hasLiveTextureStage: Boolean = false,
+): Boolean = !isFrozen && !hasOverlay && !isReleased && !isHeightCapped && !hasLiveTextureStage
 
 /**
  * Resolves the effective recording height in pixels for [FreezableLayerBackdropNode], returning
@@ -88,12 +91,8 @@ internal const val LAYER0_INITIAL_WARMUP_GRACE_NS: Long = 2_500_000_000L
 
 /**
  * Pure gate deciding whether [SharedBlurredBackdropNode]'s `OnPreDrawListener` should re-bake the
- * shared offscreen blurred strip on the current frame.
- *
- * Returns `true` only when Layer 0 recorded a new draw epoch since the last bake OR is within an
- * active Layer-0 scroll / fling / touch / transition grace window, so Layer-1-only animations above
- * the dock (such as `MiniPlayerBar` marquee scrolling or buffering spinners) do not unnecessarily
- * re-run Layer-0 replay, Gaussian blur, and multi-capsule AGSL refraction while Layer 0 is static.
+ * shared offscreen blurred strip on the current frame. Returns `true` on slot rebake or new Layer-0
+ * draw epoch, `false` when Layer 0 is frozen, else checks the active Layer-0 grace window.
  */
 internal fun shouldRefreshSharedBackdropOnPreDraw(
     layer0DrawEpoch: Long,
@@ -101,10 +100,12 @@ internal fun shouldRefreshSharedBackdropOnPreDraw(
     nowNs: Long,
     layer0ActiveUntilNs: Long,
     pendingSlotRebake: Boolean = false,
-): Boolean =
-    pendingSlotRebake ||
-        layer0DrawEpoch != lastBakedDrawEpoch ||
-        (layer0ActiveUntilNs > 0L && nowNs <= layer0ActiveUntilNs)
+    isLayer0Frozen: Boolean = false,
+): Boolean {
+    if (pendingSlotRebake || layer0DrawEpoch != lastBakedDrawEpoch) return true
+    if (isLayer0Frozen) return false
+    return layer0ActiveUntilNs > 0L && nowNs <= layer0ActiveUntilNs
+}
 
 /**
  * Pure gate deciding whether consumers may sample [FreezableLayerBackdrop.graphicsLayer].
@@ -223,12 +224,11 @@ internal class FreezableLayerBackdropElement(
         val nextFrozen = freezeRecording?.invoke() == true
         val unfroze = node.lastFreezeState && !nextFrozen
         if (backdropChanged && previousBackdrop != null) {
-            if (previousBackdrop.isSourceEnabled) {
-                previousBackdrop.isSourceEnabled = false
-            }
+            if (previousBackdrop.isSourceEnabled) previousBackdrop.isSourceEnabled = false
             previousBackdrop.syncStandaloneConsumers = false
             previousBackdrop.layerCoordinates = null
         }
+        if (backdropChanged) node.lastRecordedInvalidationEpoch = Long.MIN_VALUE
         node.backdrop = backdrop
         node.enabled = enabled
         node.freezeRecording = freezeRecording
@@ -236,7 +236,7 @@ internal class FreezableLayerBackdropElement(
         node.maxRecordHeightPxProvider = maxRecordHeightPxProvider
         node.invalidationEpoch = invalidationEpoch
         node.syncStandaloneConsumers = syncStandaloneConsumers
-        node.lastFreezeState = nextFrozen
+        if (!enabled || !unfroze || backdropChanged) node.lastFreezeState = nextFrozen
         if (backdrop != null) {
             if (backdrop.isSourceEnabled != enabled) backdrop.isSourceEnabled = enabled
             backdrop.isRecordingFrozen = nextFrozen
@@ -299,6 +299,7 @@ internal class FreezableLayerBackdropNode(
 
     internal var latestCoordinates: LayoutCoordinates? = null
     internal var lastFreezeState: Boolean = false
+    internal var lastRecordedInvalidationEpoch: Long = Long.MIN_VALUE
 
     /**
      * Pure passive scroll/fling observer on Layer 0: never consumes scroll deltas or velocity,
@@ -363,10 +364,7 @@ internal class FreezableLayerBackdropNode(
         pass: PointerEventPass,
         bounds: IntSize,
     ) {
-        if (!enabled) return
-        if (pass == PointerEventPass.Initial) {
-            backdrop?.markLayer0Active(LAYER0_DRAW_ACTIVITY_GRACE_NS)
-        }
+        if (enabled && pass == PointerEventPass.Initial) backdrop?.markLayer0Active(LAYER0_DRAW_ACTIVITY_GRACE_NS)
     }
 
     override fun onCancelPointerInput() {
@@ -380,16 +378,12 @@ internal class FreezableLayerBackdropNode(
             return
         }
         val isFrozen = freezeRecording?.invoke() == true
+        val unfroze = lastFreezeState && !isFrozen
         lastFreezeState = isFrozen
         activeBackdrop.isRecordingFrozen = isFrozen
         if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_GLASS_BACKDROP)) LiquidGlassDiagnosticsBridge.recordFreezeState(LiquidGlassDiagnosticsBridge.backdropIdFor(activeBackdrop.recordingToken), isFrozen)
-        if (
-            shouldSkipBackdropRecord(
-                isFrozen = isFrozen,
-                hasRecorded = activeBackdrop.hasRecorded,
-                isReleased = activeBackdrop.graphicsLayer.isReleased,
-            )
-        ) {
+        val epochDirty = isBackdropInvalidationEpochDirty(invalidationEpoch, lastRecordedInvalidationEpoch)
+        if (shouldSkipBackdropRecord(isFrozen, activeBackdrop.hasRecorded, activeBackdrop.graphicsLayer.isReleased, epochDirty)) {
             drawContent()
             return
         }
@@ -399,77 +393,57 @@ internal class FreezableLayerBackdropNode(
             drawContent()
             return
         }
-        val recordHeightPx = resolveBackdropRecordHeightPx(
-            fullHeightPx = heightPx,
-            maxRecordHeightPx = maxRecordHeightPxProvider?.invoke(),
-        )
+        val recordHeightPx = resolveBackdropRecordHeightPx(heightPx, maxRecordHeightPxProvider?.invoke())
         val isHeightCapped = recordHeightPx in 1 until heightPx
         val density = requireDensity()
         val overlay = onDrawOverlay
-        if (
-            shouldUseSinglePassBackdropRecord(
-                isFrozen = isFrozen,
-                hasOverlay = overlay != null,
-                isReleased = activeBackdrop.graphicsLayer.isReleased,
-                isHeightCapped = isHeightCapped,
-            )
-        ) {
+        if (shouldUseSinglePassBackdropRecord(isFrozen, overlay != null, activeBackdrop.graphicsLayer.isReleased, isHeightCapped, BackdropLayerRecordingScope.hasMountedLiveTextureStage)) {
             activeBackdrop.graphicsLayer.record(size = IntSize(widthPx, heightPx)) {
                 val prevDensity = drawContext.density
                 drawContext.density = density
                 try {
-                    LiquidBackdropRecordingGuard.whileRecording(activeBackdrop.recordingToken) {
-                        this@draw.drawContent()
-                    }
+                    LiquidBackdropRecordingGuard.whileRecording(activeBackdrop.recordingToken) { this@draw.drawContent() }
                 } finally {
                     drawContext.density = prevDensity
                 }
             }
-            if (!activeBackdrop.hasRecorded) {
-                activeBackdrop.hasRecorded = true
-            }
+            lastRecordedInvalidationEpoch = invalidationEpoch.toLong()
+            if (!activeBackdrop.hasRecorded) activeBackdrop.hasRecorded = true
             activeBackdrop.markLayer0Draw()
+            if (unfroze || epochDirty) activeBackdrop.invalidateConsumers()
             drawLayer(activeBackdrop.graphicsLayer)
             return
         }
         drawContent()
         val backdropOrigin = if (overlay != null) {
             activeBackdrop.layerCoordinates?.takeIf { it.isAttached }?.positionInRoot() ?: Offset.Zero
-        } else {
-            Offset.Zero
-        }
+        } else Offset.Zero
         activeBackdrop.graphicsLayer.record(size = IntSize(widthPx, recordHeightPx)) {
             val prevDensity = drawContext.density
             drawContext.density = density
             try {
-                LiquidBackdropRecordingGuard.whileRecording(activeBackdrop.recordingToken) {
-                    if (isHeightCapped) {
-                        clipRect(0f, 0f, widthPx.toFloat(), recordHeightPx.toFloat()) {
-                            this@draw.drawContent()
-                            overlay?.invoke(this, backdropOrigin)
-                        }
-                    } else {
-                        this@draw.drawContent()
-                        overlay?.invoke(this, backdropOrigin)
+                BackdropLayerRecordingScope.withRecording {
+                    LiquidBackdropRecordingGuard.whileRecording(activeBackdrop.recordingToken) {
+                        if (isHeightCapped) {
+                            clipRect(0f, 0f, widthPx.toFloat(), recordHeightPx.toFloat()) { this@draw.drawContent(); overlay?.invoke(this, backdropOrigin) }
+                        } else { this@draw.drawContent(); overlay?.invoke(this, backdropOrigin) }
                     }
                 }
             } finally {
                 drawContext.density = prevDensity
             }
         }
-        if (!activeBackdrop.hasRecorded) {
-            activeBackdrop.hasRecorded = true
-        }
+        lastRecordedInvalidationEpoch = invalidationEpoch.toLong()
+        if (!activeBackdrop.hasRecorded) activeBackdrop.hasRecorded = true
         activeBackdrop.markLayer0Draw()
+        if (unfroze || epochDirty) activeBackdrop.invalidateConsumers()
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
         if (coordinates.isAttached) {
             latestCoordinates = coordinates
             backdrop?.layerCoordinates = coordinates
-        } else {
-            latestCoordinates = null
-        }
+        } else latestCoordinates = null
     }
 
     override fun onDetach() {
@@ -479,6 +453,7 @@ internal class FreezableLayerBackdropNode(
             it.layerCoordinates = null
         }
         latestCoordinates = null
+        lastRecordedInvalidationEpoch = Long.MIN_VALUE
     }
 }
 

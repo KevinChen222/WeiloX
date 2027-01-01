@@ -77,4 +77,110 @@ class NowPlayingUiControllerTest {
         assertFalse(controller.showArtworkViewer)
         assertFalse(controller.showRatingPopover)
     }
+
+    @Test
+    fun wakeLyricsControlsAndVisibilityFlagBridgeFocusModeCleanly() {
+        val controller = NowPlayingUiController(initialSubView = NowPlayingSubView.LYRICS)
+        assertTrue(controller.isLyricsControlsShown)
+
+        // Safe no-op when detached
+        controller.wakeLyricsControls()
+
+        var wakeCount = 0
+        controller.isLyricsControlsShown = false
+        controller.lyricsControlsWakeHandler = {
+            wakeCount += 1
+            controller.isLyricsControlsShown = true
+        }
+        assertFalse(controller.isLyricsControlsShown)
+
+        controller.wakeLyricsControls()
+        assertEquals(1, wakeCount)
+        assertTrue(controller.isLyricsControlsShown)
+    }
+
+    @Test
+    fun isSubViewTransitioningDetectsFrame0TargetDeltaAndSpringSettleInPortraitAndWideLayouts() {
+        val controller = NowPlayingUiController()
+
+        // Detached controller without active FullScreen probe never blocks settle
+        assertFalse(controller.isSubViewTransitioning)
+        controller.openSubView(NowPlayingSubView.LYRICS)
+        assertFalse(controller.isSubViewTransitioning)
+        controller.openControls()
+
+        var snap = NowPlayingSubViewTransitionSnapshot(
+            isWideLayout = false,
+            detailProgress = 0f,
+            isDetailRunning = false,
+            detailPanelProgress = 1f,
+            isDetailPanelRunning = false,
+            widePanelProgress = 1f,
+            isWidePanelRunning = false,
+        )
+        controller.subViewTransitionProbe = { snap }
+
+        // Resting on portrait Controls
+        assertFalse(controller.isSubViewTransitioning)
+
+        // Frame 0 of Controls -> Lyrics (before LaunchedEffect starts animateTo!)
+        controller.openSubView(NowPlayingSubView.LYRICS)
+        assertTrue(
+            "Frame 0 must immediately report transitioning before spring starts",
+            controller.isSubViewTransitioning,
+        )
+
+        // Mid-flight spring
+        snap = snap.copy(detailProgress = 0.65f, isDetailRunning = true, detailPanelProgress = 0f)
+        assertTrue(controller.isSubViewTransitioning)
+
+        // Within tolerance (0.004) but spring still running -> still transitioning
+        snap = snap.copy(detailProgress = 0.996f, isDetailRunning = true)
+        assertTrue(controller.isSubViewTransitioning)
+
+        // Settled on Lyrics (detailProgress == 1f, detailPanelProgress == 0f)
+        snap = snap.copy(detailProgress = 0.996f, isDetailRunning = false, detailPanelProgress = 0.002f)
+        assertFalse(controller.isSubViewTransitioning)
+
+        // Frame 0 of Lyrics -> Queue (detailProgress is 1f, detailPanelProgress is still 0f!)
+        controller.openSubView(NowPlayingSubView.QUEUE)
+        assertTrue(
+            "Frame 0 of Lyrics -> Queue must immediately report transitioning",
+            controller.isSubViewTransitioning,
+        )
+
+        // Settled on Queue (detailProgress == 1f, detailPanelProgress == 1f)
+        snap = snap.copy(detailProgress = 1f, detailPanelProgress = 0.998f, isDetailPanelRunning = false)
+        assertFalse(controller.isSubViewTransitioning)
+
+        // Frame 0 of Queue -> Controls
+        controller.openControls()
+        assertTrue(controller.isSubViewTransitioning)
+
+        // Settled back on Controls
+        snap = snap.copy(detailProgress = 0.004f, isDetailRunning = false)
+        assertFalse(controller.isSubViewTransitioning)
+
+        // Wide layout panel switch Frame 0 & settle
+        snap = snap.copy(isWideLayout = true, widePanelProgress = 1f, isWidePanelRunning = false)
+        controller.selectWideRightPanel(NowPlayingSubView.QUEUE)
+        assertFalse(controller.isSubViewTransitioning)
+
+        controller.selectWideRightPanel(NowPlayingSubView.LYRICS)
+        assertTrue(
+            "Frame 0 of wide Queue -> Lyrics must immediately report transitioning",
+            controller.isSubViewTransitioning,
+        )
+        snap = snap.copy(widePanelProgress = 0.003f, isWidePanelRunning = false)
+        assertFalse(controller.isSubViewTransitioning)
+    }
+
+    @Test
+    fun playerAutomationContributorExposesCanonicalSubViewHeaderTargetsAndLegacyAliases() {
+        val ids = PlayerAutomationContributor().targets().map { it.id }.toSet()
+        assertTrue(PLAYER_SUBVIEW_HEADER_CURRENT_TARGET_ID in ids)
+        assertTrue(PLAYER_SUBVIEW_HEADER_MORE_TARGET_ID in ids)
+        assertTrue(LEGACY_PLAYER_QUEUE_CURRENT_TARGET_ID in ids)
+        assertTrue(LEGACY_PLAYER_LYRICS_MORE_TARGET_ID in ids)
+    }
 }

@@ -2,6 +2,16 @@ package com.amplayer.navidrome.core.designsystem.diagnostics
 
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Priority-ordered owner slots for low-frequency active backdrop seed telemetry (`PLAYER > ALBUM > FLUID`).
+ */
+enum class ActiveBackdropOwner(val priority: Int) {
+    FLUID(1),
+    ALBUM(2),
+    PLAYER(3),
+}
 
 /**
  * Immutable snapshot of cover artwork load gating and animated cover availability.
@@ -32,17 +42,36 @@ data class FluidArtworkDiagnosticSnapshot(
 /**
  * Lock-free diagnostics bridge for cover load deferral and fluid artwork / palette telemetry.
  *
- * Cover methods are gated by [DiagnosticsGate.BIT_ARTWORK_COVER] and fluid/palette methods by
- * [DiagnosticsGate.BIT_ARTWORK_FLUID] on their first line so inactive paths incur zero overhead.
+ * Cover methods are gated by [DiagnosticsGate.BIT_ARTWORK_COVER] and fluid/palette `record*`
+ * methods by [DiagnosticsGate.BIT_ARTWORK_FLUID] on their first line so inactive paths incur zero
+ * overhead. Low-frequency backdrop seed registrations write a single [AtomicReference] only on
+ * song/album/palette changes and serve as fallback inside [snapshotFluid] when diagnostics start
+ * mid-session or while an animated melt backdrop is active.
  */
 object ArtworkDiagnosticsBridge {
 
     const val ANIMATED_VIDEO_COVER_UNAVAILABLE: String = "unavailable"
     const val TIER_UNKNOWN: String = "unknown"
     const val PIPELINE_UNKNOWN: String = "unknown"
+    const val PIPELINE_ANIMATED_MELT_BACKDROP: String = "animated_melt_backdrop"
+
+    private data class ActiveBackdropSeedEntry(
+        val owner: ActiveBackdropOwner,
+        val token: Any?,
+        val coverArtId: String?,
+        val seedArgb: Int,
+        val pipeline: String,
+        val isAchromatic: Boolean,
+        val revision: Long,
+        val updatedMonoNanos: Long,
+    )
 
     private val deferredLoadCounter = AtomicLong(0L)
     private val paletteRevisionCounter = AtomicLong(0L)
+    private val activeBackdropRevisionCounter = AtomicLong(0L)
+    private val playerBackdropSlot = AtomicReference<ActiveBackdropSeedEntry?>(null)
+    private val albumBackdropSlot = AtomicReference<ActiveBackdropSeedEntry?>(null)
+    private val fluidBackdropSlot = AtomicReference<ActiveBackdropSeedEntry?>(null)
 
     @Volatile
     private var lastDeferColdLoad: Boolean = false
@@ -79,6 +108,74 @@ object ArtworkDiagnosticsBridge {
 
     @Volatile
     private var lastFluidUpdatedMonoNanos: Long = 0L
+
+    private fun slotFor(owner: ActiveBackdropOwner): AtomicReference<ActiveBackdropSeedEntry?> = when (owner) {
+        ActiveBackdropOwner.PLAYER -> playerBackdropSlot
+        ActiveBackdropOwner.ALBUM -> albumBackdropSlot
+        ActiveBackdropOwner.FLUID -> fluidBackdropSlot
+    }
+
+    /**
+     * Ultra-lightweight low-frequency registration of the currently visible adaptive backdrop seed.
+     * Writes a single [AtomicReference] only when song/album/palette changes (0 per-frame cost).
+     */
+    fun registerActiveBackdropSeed(
+        owner: ActiveBackdropOwner,
+        coverArtId: String?,
+        seedArgb: Int,
+        pipeline: String,
+        isAchromatic: Boolean = false,
+        token: Any? = null,
+        nowMonoNanos: Long = System.nanoTime(),
+    ) {
+        if (seedArgb == 0) return
+        val safePipeline = pipeline.trim().ifEmpty { PIPELINE_UNKNOWN }
+        val safeCoverId = coverArtId?.takeIf { it.isNotBlank() }
+        val slot = slotFor(owner)
+        val prev = slot.get()
+        if (prev != null &&
+            prev.token === token &&
+            prev.seedArgb == seedArgb &&
+            prev.pipeline == safePipeline &&
+            prev.coverArtId == safeCoverId &&
+            prev.isAchromatic == isAchromatic
+        ) {
+            return
+        }
+        val rev = if (prev == null || prev.seedArgb != seedArgb || prev.coverArtId != safeCoverId) {
+            activeBackdropRevisionCounter.incrementAndGet()
+        } else {
+            prev.revision
+        }
+        slot.set(
+            ActiveBackdropSeedEntry(
+                owner = owner,
+                token = token,
+                coverArtId = safeCoverId,
+                seedArgb = seedArgb,
+                pipeline = safePipeline,
+                isAchromatic = isAchromatic,
+                revision = rev,
+                updatedMonoNanos = nowMonoNanos,
+            ),
+        )
+    }
+
+    /** Clears the active backdrop seed slot for [owner] (token-safe when [token] is supplied). */
+    fun clearActiveBackdropSeed(
+        owner: ActiveBackdropOwner,
+        token: Any? = null,
+    ) {
+        val slot = slotFor(owner)
+        if (token == null) {
+            slot.set(null)
+            return
+        }
+        val prev = slot.get()
+        if (prev != null && prev.token === token) {
+            slot.compareAndSet(prev, null)
+        }
+    }
 
     /**
      * Records cover artwork load deferral and animated video cover availability state.
@@ -179,20 +276,45 @@ object ArtworkDiagnosticsBridge {
         updatedMonoNanos = lastCoverUpdatedMonoNanos,
     )
 
-    fun snapshotFluid(): FluidArtworkDiagnosticSnapshot = FluidArtworkDiagnosticSnapshot(
-        activeSlot = lastActiveSlot,
-        incomingProgress = lastIncomingProgress,
-        paletteRevision = paletteRevisionCounter.get(),
-        seedArgb = lastSeedArgb,
-        pipeline = lastPipeline,
-        coverArtId = lastFluidCoverArtId,
-        isAchromatic = lastIsAchromatic,
-        updatedMonoNanos = lastFluidUpdatedMonoNanos,
-    )
+    fun snapshotFluid(): FluidArtworkDiagnosticSnapshot {
+        val gatedRev = paletteRevisionCounter.get()
+        val gatedSeed = lastSeedArgb
+        val gatedPipeline = lastPipeline
+        val gatedCover = lastFluidCoverArtId
+        val gatedAchromatic = lastIsAchromatic
+        val gatedUpdated = lastFluidUpdatedMonoNanos
+        val activeEntry = playerBackdropSlot.get() ?: albumBackdropSlot.get() ?: fluidBackdropSlot.get()
+        if (activeEntry != null && (gatedSeed == 0 || activeEntry.updatedMonoNanos > gatedUpdated)) {
+            return FluidArtworkDiagnosticSnapshot(
+                activeSlot = lastActiveSlot,
+                incomingProgress = lastIncomingProgress,
+                paletteRevision = maxOf(gatedRev, activeEntry.revision),
+                seedArgb = activeEntry.seedArgb,
+                pipeline = activeEntry.pipeline,
+                coverArtId = activeEntry.coverArtId ?: gatedCover,
+                isAchromatic = activeEntry.isAchromatic,
+                updatedMonoNanos = maxOf(gatedUpdated, activeEntry.updatedMonoNanos),
+            )
+        }
+        return FluidArtworkDiagnosticSnapshot(
+            activeSlot = lastActiveSlot,
+            incomingProgress = lastIncomingProgress,
+            paletteRevision = if (activeEntry != null) maxOf(gatedRev, activeEntry.revision) else gatedRev,
+            seedArgb = gatedSeed,
+            pipeline = if (gatedPipeline != PIPELINE_UNKNOWN) gatedPipeline else activeEntry?.pipeline ?: PIPELINE_UNKNOWN,
+            coverArtId = gatedCover ?: activeEntry?.coverArtId,
+            isAchromatic = gatedAchromatic,
+            updatedMonoNanos = gatedUpdated,
+        )
+    }
 
     fun reset() {
         deferredLoadCounter.set(0L)
         paletteRevisionCounter.set(0L)
+        activeBackdropRevisionCounter.set(0L)
+        playerBackdropSlot.set(null)
+        albumBackdropSlot.set(null)
+        fluidBackdropSlot.set(null)
         lastDeferColdLoad = false
         lastAnimatedVideoCoverStatus = ANIMATED_VIDEO_COVER_UNAVAILABLE
         lastActiveCoverKey = null

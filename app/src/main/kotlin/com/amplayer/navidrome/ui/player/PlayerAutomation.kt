@@ -10,6 +10,18 @@ import com.amplayer.navidrome.core.automation.registry.TargetCatalogContributor
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** Canonical compact sub-view header return-to-Controls target shared by Queue and Live Lyrics. */
+internal const val PLAYER_SUBVIEW_HEADER_CURRENT_TARGET_ID: String = "player.subview.header.current"
+
+/** Canonical compact sub-view header more-menu trigger shared by Queue and Live Lyrics. */
+internal const val PLAYER_SUBVIEW_HEADER_MORE_TARGET_ID: String = "player.subview.header.more"
+
+/** Legacy compatibility alias for [PLAYER_SUBVIEW_HEADER_CURRENT_TARGET_ID] inside Queue. */
+internal const val LEGACY_PLAYER_QUEUE_CURRENT_TARGET_ID: String = "player.queue.current"
+
+/** Legacy compatibility alias for [PLAYER_SUBVIEW_HEADER_MORE_TARGET_ID] inside Lyrics. */
+internal const val LEGACY_PLAYER_LYRICS_MORE_TARGET_ID: String = "player.lyrics.more"
+
 /**
  * Domain automation contributor for Now Playing, Up Next queue, and synchronized lyrics surfaces.
  */
@@ -31,7 +43,7 @@ class PlayerAutomationContributor @Inject constructor() :
         UiTargetDescriptor(
             id = "player.controls",
             category = "player",
-            description = "Now Playing transport and seek controls",
+            description = "Now Playing upper artwork and title controls stage",
             supportedActions = listOf(UiNavActions.CLICK, UiNavActions.SET_SLIDER),
             supportedVia = listOf("player"),
             type = AutomationTargetType.CUSTOM.wireName,
@@ -45,11 +57,35 @@ class PlayerAutomationContributor @Inject constructor() :
             type = AutomationTargetType.LIST.wireName,
         ),
         UiTargetDescriptor(
-            id = "player.queue.current",
+            id = PLAYER_SUBVIEW_HEADER_CURRENT_TARGET_ID,
             category = "player",
-            description = "Currently playing item inside the Up Next queue",
+            description = "Compact current-track header card inside Queue and Lyrics sub-views (returns to Controls)",
+            supportedActions = listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
+            supportedVia = listOf("player", "player.queue", "player.lyrics"),
+            type = AutomationTargetType.BUTTON.wireName,
+        ),
+        UiTargetDescriptor(
+            id = PLAYER_SUBVIEW_HEADER_MORE_TARGET_ID,
+            category = "player",
+            description = "Compact header more-actions menu button inside Queue and Lyrics sub-views",
+            supportedActions = listOf(UiNavActions.CLICK),
+            supportedVia = listOf("player", "player.queue", "player.lyrics"),
+            type = AutomationTargetType.BUTTON.wireName,
+        ),
+        UiTargetDescriptor(
+            id = LEGACY_PLAYER_QUEUE_CURRENT_TARGET_ID,
+            category = "player",
+            description = "Legacy alias for player.subview.header.current inside the Up Next queue",
             supportedActions = listOf(UiNavActions.CLICK, UiNavActions.SCROLL),
             supportedVia = listOf("player", "player.queue"),
+            type = AutomationTargetType.BUTTON.wireName,
+        ),
+        UiTargetDescriptor(
+            id = LEGACY_PLAYER_LYRICS_MORE_TARGET_ID,
+            category = "player",
+            description = "Legacy alias for player.subview.header.more inside synchronized lyrics",
+            supportedActions = listOf(UiNavActions.CLICK),
+            supportedVia = listOf("player", "player.lyrics"),
             type = AutomationTargetType.BUTTON.wireName,
         ),
         UiTargetDescriptor(

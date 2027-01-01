@@ -79,6 +79,7 @@ data class AnimatedArtworkPoolDecision(
  */
 object AnimatedArtworkVideoPoolPolicy {
     const val MAX_ACTIVE_DECODERS: Int = 1
+    const val IDLE_DECODER_RELEASE_TIMEOUT_MS: Long = 5_000L
 
     const val REASON_SETTING_DISABLED: String = "setting_disabled"
     const val REASON_REDUCE_MOTION: String = "reduce_motion"
@@ -91,6 +92,18 @@ object AnimatedArtworkVideoPoolPolicy {
     const val REASON_OCCLUDED_BY_NOW_PLAYING: String = "occluded_by_now_playing"
     const val REASON_OCCLUDED_BY_MODAL: String = "occluded_by_modal"
     const val REASON_SURFACE_DETACHED: String = "surface_detached"
+    const val REASON_TRANSITION_SCALING: String = "transition_scaling"
+    const val REASON_TRANSITION_DRAGGING: String = "transition_dragging"
+
+    /** Backgrounding / screen-off must tear down MediaCodec immediately rather than holding a paused ExoPlayer. */
+    fun shouldReleaseDecoderOnPause(reason: String?): Boolean =
+        reason == REASON_BACKGROUND_OR_SCREEN_OFF
+
+    /** Releases the idle ExoPlayer once no owner is active and no Album Detail handback is queued. */
+    fun shouldReleaseDecoderWhenIdle(
+        activeOwner: AnimatedArtworkOwner,
+        hasPendingAlbumHandback: Boolean,
+    ): Boolean = activeOwner == AnimatedArtworkOwner.NONE && !hasPendingAlbumHandback
 
     fun evaluate(input: AnimatedArtworkEligibilityInput): AnimatedArtworkPoolDecision {
         if (!input.featureEnabled) {
@@ -194,6 +207,30 @@ object AnimatedArtworkVideoPoolPolicy {
             pauseReason = effectiveReason,
         )
     }
+
+    /**
+     * Pure ownership guard ensuring an occluded/paused [AnimatedArtworkOwner.ALBUM] surface cannot
+     * overwrite a diagnostics bridge snapshot already owned by [AnimatedArtworkOwner.PLAYER] or
+     * cleared to [AnimatedArtworkOwner.NONE] while Now Playing is expanded.
+     */
+    fun shouldAllowDiagnosticsUpdate(
+        currentOwner: AnimatedArtworkOwner,
+        incomingOwner: AnimatedArtworkOwner,
+        incomingPhase: AnimatedArtworkPlaybackPhase,
+        incomingActiveDecoders: Int,
+        incomingPauseReason: String? = null,
+        nowPlayingExpanded: Boolean = false,
+    ): Boolean {
+        if (incomingOwner != AnimatedArtworkOwner.ALBUM) return true
+        val isStoppedOrOccluded = incomingActiveDecoders == 0 ||
+            incomingPhase == AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK ||
+            incomingPhase == AnimatedArtworkPlaybackPhase.IDLE ||
+            incomingPauseReason == REASON_OCCLUDED_BY_NOW_PLAYING
+        if (!isStoppedOrOccluded) return true
+        if (currentOwner == AnimatedArtworkOwner.PLAYER) return false
+        if (nowPlayingExpanded && currentOwner != AnimatedArtworkOwner.ALBUM) return false
+        return true
+    }
 }
 
 /** Reconciled telemetry output guaranteeing `phase == PLAYING` implies `activeDecoders == 1`. */
@@ -242,6 +279,9 @@ data class AnimatedArtworkDiagnosticsSnapshot(
  * Never retains raw URLs, file paths, or user identifiers.
  */
 object AnimatedArtworkDiagnosticsBridge {
+    const val EVENT_PLAYER_FREEZE_HANDOFF: String = "player_freeze_handoff"
+    const val EVENT_ALBUM_HANDOFF_ADOPTED: String = "album_handoff_adopted"
+
     private const val MAX_RECENT_EVENTS: Int = 32
     private val URL_OR_PATH_REGEX = Regex("""(https?://\S+|file://\S+|content://\S+|/\S+)""", RegexOption.IGNORE_CASE)
 
@@ -255,7 +295,46 @@ object AnimatedArtworkDiagnosticsBridge {
     private var totalErrors: Int = 0
     private var cacheHit: Boolean = false
     private var visualDynamicActive: Boolean = false
+    private var nowPlayingExpanded: Boolean = false
+    private var pendingCrossOwnerHandoff: Boolean = false
     private val events = ArrayDeque<AnimatedArtworkDiagnosticEvent>(MAX_RECENT_EVENTS)
+
+    fun setNowPlayingExpanded(expanded: Boolean) {
+        synchronized(lock) {
+            nowPlayingExpanded = expanded
+        }
+    }
+
+    /**
+     * Records a lightweight handoff diagnostic event into the bounded [recentEvents] ring buffer
+     * without mutating active owner, phase, decoder count, or handoff counters.
+     */
+    fun recordHandoffEvent(
+        event: String,
+        owner: AnimatedArtworkOwner = AnimatedArtworkOwner.NONE,
+        reason: String? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val safeEvent = event.trim().take(48)
+        if (safeEvent.isEmpty()) return
+        val safeReason = sanitizeReason(reason)
+        synchronized(lock) {
+            val effectiveOwner = if (owner != AnimatedArtworkOwner.NONE) owner else this.owner
+            if (events.size >= MAX_RECENT_EVENTS) {
+                events.removeFirst()
+            }
+            events.addLast(
+                AnimatedArtworkDiagnosticEvent(
+                    timestampMs = nowMs,
+                    event = safeEvent,
+                    owner = effectiveOwner.wireKey,
+                    phase = this.phase.wireKey,
+                    activeDecoders = this.activeDecoders,
+                    reason = safeReason,
+                ),
+            )
+        }
+    }
 
     fun updateState(
         owner: AnimatedArtworkOwner,
@@ -271,6 +350,18 @@ object AnimatedArtworkDiagnosticsBridge {
         val clampedDecoders = activeDecoders.coerceIn(0, AnimatedArtworkVideoPoolPolicy.MAX_ACTIVE_DECODERS)
         val safeReason = sanitizeReason(pauseReason)
         synchronized(lock) {
+            if (!AnimatedArtworkVideoPoolPolicy.shouldAllowDiagnosticsUpdate(
+                    currentOwner = this.owner,
+                    incomingOwner = owner,
+                    incomingPhase = phase,
+                    incomingActiveDecoders = clampedDecoders,
+                    incomingPauseReason = safeReason,
+                    nowPlayingExpanded = this.nowPlayingExpanded,
+                )
+            ) {
+                return
+            }
+            val prevOwner = this.owner
             val prevPhase = this.phase
             this.owner = owner
             this.phase = phase
@@ -293,13 +384,33 @@ object AnimatedArtworkDiagnosticsBridge {
             } else if (isClearedState) {
                 this.visualDynamicActive = false
             }
-            if (safeReason != null) {
+            val preserveOccludedReason = this.nowPlayingExpanded &&
+                this.lastPauseReason == AnimatedArtworkVideoPoolPolicy.REASON_OCCLUDED_BY_NOW_PLAYING &&
+                safeReason == AnimatedArtworkVideoPoolPolicy.REASON_NO_ASSET &&
+                owner == AnimatedArtworkOwner.NONE &&
+                phase == AnimatedArtworkPlaybackPhase.IDLE
+            if (safeReason != null && !preserveOccludedReason) {
                 this.lastPauseReason = safeReason
             } else if (phase == AnimatedArtworkPlaybackPhase.PLAYING) {
                 this.lastPauseReason = null
             }
-            if (phase == AnimatedArtworkPlaybackPhase.HANDOFF && prevPhase != AnimatedArtworkPlaybackPhase.HANDOFF) {
+            val isActiveVisualPhase = phase == AnimatedArtworkPlaybackPhase.HANDOFF ||
+                phase == AnimatedArtworkPlaybackPhase.PLAYING
+            val isCrossOwnerSwitch = prevOwner != AnimatedArtworkOwner.NONE &&
+                owner != AnimatedArtworkOwner.NONE &&
+                prevOwner != owner
+            val isColdHandoffEdge = phase == AnimatedArtworkPlaybackPhase.HANDOFF &&
+                prevPhase != AnimatedArtworkPlaybackPhase.HANDOFF
+            val isLiveHandoffEvent = eventName == "live_handoff"
+            val isCrossOwnerTakeover = isActiveVisualPhase &&
+                (isCrossOwnerSwitch || (pendingCrossOwnerHandoff && owner != AnimatedArtworkOwner.NONE))
+            if (isColdHandoffEdge || isLiveHandoffEvent || isCrossOwnerTakeover) {
                 totalHandoffs++
+                pendingCrossOwnerHandoff = false
+            } else if (isCrossOwnerSwitch && phase == AnimatedArtworkPlaybackPhase.LOADING) {
+                pendingCrossOwnerHandoff = true
+            } else if (isClearedState) {
+                pendingCrossOwnerHandoff = false
             }
             if (phase == AnimatedArtworkPlaybackPhase.ERROR && prevPhase != AnimatedArtworkPlaybackPhase.ERROR) {
                 totalErrors++
@@ -348,6 +459,8 @@ object AnimatedArtworkDiagnosticsBridge {
             totalErrors = 0
             cacheHit = false
             visualDynamicActive = false
+            nowPlayingExpanded = false
+            pendingCrossOwnerHandoff = false
             events.clear()
         }
     }

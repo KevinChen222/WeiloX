@@ -321,9 +321,11 @@ class MiniPlayerMorphEngineTest {
             expandedHandoffLatched = false,
         )
 
-        // EXPANDING: miniChrome fades swiftly over [0.00, 0.12] so the expanding thumbnail never
-        // cuts into title text; fullContent reveals over [0.34, 0.84] -> already active at p=0.50!
-        val expMiniGone = frameAt(0.12f, MiniPlayerMorphDirection.EXPANDING)
+        // EXPANDING: miniChrome fades swiftly over [0.00, 0.10] so the expanding thumbnail never
+        // overlaps the first character of title text; fullContent reveals over [0.34, 0.84].
+        val expMiniMid = frameAt(0.05f, MiniPlayerMorphDirection.EXPANDING)
+        assertEquals(0.5f, expMiniMid.miniChromeAlpha, 1e-4f)
+        val expMiniGone = frameAt(0.10f, MiniPlayerMorphDirection.EXPANDING)
         assertEquals(0f, expMiniGone.miniChromeAlpha, 1e-4f)
         val expEarly = frameAt(0.34f, MiniPlayerMorphDirection.EXPANDING)
         assertEquals(0f, expEarly.miniChromeAlpha, 1e-4f)
@@ -354,20 +356,23 @@ class MiniPlayerMorphEngineTest {
         assertEquals(1f, expDone.fullContentAlpha, 1e-4f)
         assertEquals(1f, expDone.fullBackgroundAlpha, 1e-4f)
 
-        // COLLAPSING: fullContent swiftly exits over [0.96, 0.72] before cover descends past title row,
-        // miniChrome begins revealing past mid-collapse at p=0.54 (visible at p=0.45) and reaches 1.0f at p=0.14!
+        // COLLAPSING: fullContent swiftly exits over [0.96, 0.72] before cover descends past title row;
+        // miniChrome stays hidden until p=0.38 (staggered behind outer vessel return [0.54, 0.18])
+        // and reaches full 1.0f at p=0.12 before resting handoff.
         val colEarlyExit = frameAt(0.72f, MiniPlayerMorphDirection.COLLAPSING)
         assertEquals(0f, colEarlyExit.fullContentAlpha, 1e-4f)
         val colHalf = frameAt(0.52f, MiniPlayerMorphDirection.COLLAPSING)
         assertEquals(0f, colHalf.fullContentAlpha, 1e-4f)
+        assertEquals(0f, colHalf.miniChromeAlpha, 1e-4f)
 
-        val colMid = frameAt(0.45f, MiniPlayerMorphDirection.COLLAPSING)
-        assertTrue(
-            "Collapse miniChromeAlpha must already be revealing at p=0.45 (actual=${colMid.miniChromeAlpha})",
-            colMid.miniChromeAlpha > 0.01f && colMid.miniChromeAlpha < 0.8f,
-        )
+        val colChromeStart = frameAt(0.38f, MiniPlayerMorphDirection.COLLAPSING)
+        assertEquals(0f, colChromeStart.miniChromeAlpha, 1e-4f)
 
-        val colLanding = frameAt(0.14f, MiniPlayerMorphDirection.COLLAPSING)
+        val colChromeMid = frameAt(0.25f, MiniPlayerMorphDirection.COLLAPSING)
+        assertEquals(0.5f, colChromeMid.miniChromeAlpha, 1e-4f)
+        assertEquals(0f, colChromeMid.fullContentAlpha, 1e-4f)
+
+        val colLanding = frameAt(0.12f, MiniPlayerMorphDirection.COLLAPSING)
         assertEquals(1f, colLanding.miniChromeAlpha, 1e-4f)
         assertEquals(0f, colLanding.fullBackgroundAlpha, 1e-4f)
         assertEquals(0f, colLanding.fullContentAlpha, 1e-4f)
@@ -1479,10 +1484,10 @@ class MiniPlayerMorphEngineTest {
         val tapExpand = resolveAdaptiveSheetExpandProfile(0f)
         val mediumExpand = resolveAdaptiveSheetExpandProfile(2.0f)
         val fastExpand = resolveAdaptiveSheetExpandProfile(4.5f)
-        assertEquals(92f, tapExpand.stiffness, 1e-4f)
+        assertEquals(116f, tapExpand.stiffness, 1e-4f)
         assertEquals(0.88f, tapExpand.dampingRatio, 1e-4f)
         assertTrue("Expand stiffness must scale monotonically", tapExpand.stiffness < mediumExpand.stiffness && mediumExpand.stiffness < fastExpand.stiffness)
-        assertEquals(148f, fastExpand.stiffness, 1e-4f)
+        assertEquals(172f, fastExpand.stiffness, 1e-4f)
 
         val tapCollapse = resolveAdaptiveSheetCollapseProfile(0f)
         val fastCollapse = resolveAdaptiveSheetCollapseProfile(-4.5f, MiniPlayerMorphEngine.selectCollapseProfiles(0.85f, -4.5f).vertical)
@@ -1492,18 +1497,19 @@ class MiniPlayerMorphEngineTest {
     }
 
     @Test
-    fun `programmatic expand keeps 1_0x smooth damped cadence while programmatic collapse accelerates 1_15x`() {
-        assertEquals(1.0f, PROGRAMMATIC_EXPAND_STIFFNESS_MULTIPLIER, 1e-6f)
+    fun `programmatic expand accelerates 1_25x over raised base while programmatic collapse accelerates 1_15x`() {
+        assertEquals(1.25f, PROGRAMMATIC_EXPAND_SPEED_MULTIPLIER, 1e-6f)
+        assertEquals(1.5625f, PROGRAMMATIC_EXPAND_STIFFNESS_MULTIPLIER, 1e-6f)
         assertEquals(1.15f, PROGRAMMATIC_COLLAPSE_SPEED_MULTIPLIER, 1e-6f)
         assertEquals(1.3225f, PROGRAMMATIC_COLLAPSE_STIFFNESS_MULTIPLIER, 1e-6f)
 
-        // 1. Programmatic expand preserves 1.0x stiffness, damping & threshold (unified ~360-400ms iOS cadence)
+        // 1. Programmatic expand scales stiffness by exact 1.25^2 (1.5625x), preserving damping & threshold
         for (vel in listOf(0f, 1.5f, 4.5f)) {
             val dragExpand = resolveAdaptiveSheetExpandProfile(vel)
             val progExpand = resolveProgrammaticSheetExpandProfile(vel)
             assertEquals(dragExpand.dampingRatio, progExpand.dampingRatio, 1e-6f)
             assertEquals(dragExpand.visibilityThreshold, progExpand.visibilityThreshold, 1e-6f)
-            assertEquals(dragExpand.stiffness * 1.0f, progExpand.stiffness, 1e-3f)
+            assertEquals(dragExpand.stiffness * PROGRAMMATIC_EXPAND_STIFFNESS_MULTIPLIER, progExpand.stiffness, 1e-3f)
         }
 
         // 2. Programmatic collapse scales stiffness by exact 1.15^2 (1.3225x) for both cushion & quick-settle
@@ -1528,16 +1534,27 @@ class MiniPlayerMorphEngineTest {
         assertEquals(quickBase.dampingRatio, progQuick.dampingRatio, 1e-6f)
         assertEquals(quickBase.stiffness * PROGRAMMATIC_COLLAPSE_STIFFNESS_MULTIPLIER, progQuick.stiffness, 1e-3f)
 
-        // 3. Simulated 120Hz tap expand reaches 95% within 330..420ms; collapse completes ~1.15x faster
+        // 3. Simulated 120Hz tap expand reaches 95% within 275..315ms and latches (99.6%) in 365..420ms
         val progTapExpand = resolveProgrammaticSheetExpandProfile(0f)
+        assertEquals(181.25f, progTapExpand.stiffness, 1e-3f)
+        assertEquals(0.88f, progTapExpand.dampingRatio, 1e-6f)
         val progExpandTraj = AmJellyPhysics.simulateSpringTrajectory(0f, 1f, progTapExpand, durationSeconds = 1.0f, fps = 120)
         val progExpand95 = progExpandTraj.indexOfFirst { it >= 0.95f }
+        val progExpandLatch = progExpandTraj.indexOfFirst { it >= MiniPlayerMorphEngine.SETTLED_HANDOFF_PROGRESS }
         assertTrue("Programmatic tap expand must reach 95%", progExpand95 > 0)
+        assertTrue("Programmatic tap expand must latch 99.6%", progExpandLatch > progExpand95)
         val progExpand95Ms = progExpand95 * (1000f / 120f)
+        val progExpandLatchMs = progExpandLatch * (1000f / 120f)
         assertTrue(
-            "Programmatic tap expand 95% settle time must be in 330..420ms (actual=${progExpand95Ms}ms)",
-            progExpand95Ms in 330f..420f,
+            "Programmatic tap expand 95% settle time must be in 275..315ms (actual=${progExpand95Ms}ms)",
+            progExpand95Ms in 275f..315f,
         )
+        assertTrue(
+            "Programmatic tap expand 99.6% latch time must be in 365..420ms (actual=${progExpandLatchMs}ms)",
+            progExpandLatchMs in 365f..420f,
+        )
+        val peak = progExpandTraj.maxOrNull() ?: 0f
+        assertTrue("Programmatic tap expand retains gentle breathing without harsh bounce (peak=$peak)", peak in 1.0005f..1.005f)
 
         val baseTapCollapse = resolveAdaptiveSheetCollapseProfile(0f, cushionBase)
         val progTapCollapse = resolveProgrammaticSheetCollapseProfile(0f, cushionBase, usesCushionRebound = true)
@@ -1548,6 +1565,64 @@ class MiniPlayerMorphEngineTest {
         assertTrue(baseCollapse05 > 0 && progCollapse05 > 0)
         val collapseSpeedup = baseCollapse05.toFloat() / progCollapse05.toFloat()
         assertTrue("Programmatic collapse must be ~1.15x faster (actual=${collapseSpeedup}x)", collapseSpeedup in 1.10f..1.20f)
+    }
+
+    @Test
+    fun `MiniPlayerSheetState tracks lastExpandOriginWasDragCancel across fresh expand drag cancel collapse and predictive back cancel`() {
+        // Non-executing dispatcher allows testing synchronous MiniPlayerSheetState transitions in pure JVM without a Compose frame clock
+        val manualDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) = Unit
+        }
+        val state = MiniPlayerSheetState(scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + manualDispatcher))
+
+        assertFalse("Initial state is not a drag cancel", state.lastExpandOriginWasDragCancel)
+
+        // 1. Fresh tap expand -> false
+        state.expand()
+        assertFalse(state.lastExpandOriginWasDragCancel)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.morphDirection)
+
+        // 2. Interactive drag up from MiniPlayer settled to expand -> false
+        state.beginInteractiveDrag(fromExpanded = false)
+        assertFalse(state.lastExpandOriginWasDragCancel)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.morphDirection)
+        kotlinx.coroutines.runBlocking { state.snapProgress(0.45f) }
+        state.settleInteractiveDrag(velocityYPxPerSec = -100f, velocityThresholdPxPerSec = 700f)
+        assertFalse("Upward drag from miniplayer must not set lastExpandOriginWasDragCancel", state.lastExpandOriginWasDragCancel)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.morphDirection)
+
+        // 3. Interactive drag down from expanded, released above threshold (drag cancel!) -> true
+        state.beginInteractiveDrag(fromExpanded = true)
+        assertEquals(MiniPlayerMorphDirection.COLLAPSING, state.morphDirection)
+        assertTrue(state.isDragging)
+        kotlinx.coroutines.runBlocking { state.snapProgress(0.94f) }
+        state.settleInteractiveDrag(velocityYPxPerSec = 0f, velocityThresholdPxPerSec = 700f)
+        assertFalse(state.isDragging)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.morphDirection)
+        assertTrue("Drag cancel from expanded must set lastExpandOriginWasDragCancel=true", state.lastExpandOriginWasDragCancel)
+
+        // 4. Interactive drag down from expanded, released past threshold (confirmed collapse) -> false
+        state.beginInteractiveDrag(fromExpanded = true)
+        kotlinx.coroutines.runBlocking { state.snapProgress(0.55f) }
+        state.settleInteractiveDrag(velocityYPxPerSec = 100f, velocityThresholdPxPerSec = 700f)
+        assertEquals(MiniPlayerMorphDirection.COLLAPSING, state.morphDirection)
+        assertFalse("Confirmed collapse must clear lastExpandOriginWasDragCancel", state.lastExpandOriginWasDragCancel)
+
+        // 5. Predictive back cancel from expanded via cancelCollapseToExpanded() -> true
+        state.beginInteractiveDrag(fromExpanded = true)
+        kotlinx.coroutines.runBlocking { state.snapProgress(0.76f) }
+        state.cancelCollapseToExpanded()
+        assertFalse(state.isDragging)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.morphDirection)
+        assertTrue("Predictive back cancel must set lastExpandOriginWasDragCancel=true", state.lastExpandOriginWasDragCancel)
+
+        // 6. Programmatic collapse and fresh expand clear lastExpandOriginWasDragCancel
+        state.collapse()
+        assertFalse(state.lastExpandOriginWasDragCancel)
+        assertEquals(MiniPlayerMorphDirection.COLLAPSING, state.morphDirection)
+        state.expand()
+        assertFalse(state.lastExpandOriginWasDragCancel)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.morphDirection)
     }
 
     @Test
@@ -1698,5 +1773,193 @@ class MiniPlayerMorphEngineTest {
             "Remaining cover Y-dip at collapse handoff must be invisible sub-pixel (<= 0.35px @ 3x, actual=${remainingDipPx}px at p=$handoffProgress)",
             remainingDipPx <= 0.35f,
         )
+    }
+
+    @Test
+    fun `compact artwork anchor moves fullBackgroundAlpha earlier from 0_04 to 0_36 and updates expand occlusion`() {
+        assertEquals(0.04f, MiniPlayerMorphEngine.COMPACT_ANCHOR_BACKGROUND_FADE_START_PROGRESS, 1e-6f)
+        assertEquals(0.36f, MiniPlayerMorphEngine.COMPACT_ANCHOR_BACKGROUND_FADE_END_PROGRESS, 1e-6f)
+
+        // Compact anchor background fades [0.04, 0.36] symmetrically across EXPANDING and COLLAPSING
+        for (dir in MiniPlayerMorphDirection.entries) {
+            fun compactBg(p: Float) = MiniPlayerMorphEngine.computeFrame(
+                rawProgress = p,
+                direction = dir,
+                miniContainerRect = miniContainer,
+                miniArtworkRect = miniArtwork,
+                fullContainerRect = fullRect,
+                targetArtworkRect = Rect(60f, 168f, 234f, 342f),
+                miniCornerRadiusPx = 68f,
+                screenCornerRadiusPx = 96f,
+                targetArtworkScale = 1f,
+                targetArtworkCornerDp = 8f,
+                densityPxPerDp = density,
+                isDragging = true,
+                useCompactArtworkAnchor = true,
+            ).fullBackgroundAlpha
+
+            assertEquals("Compact anchor bg at p=0.00 ($dir)", 0f, compactBg(0.00f), 1e-6f)
+            assertEquals("Compact anchor bg at p=0.04 ($dir)", 0f, compactBg(0.04f), 1e-6f)
+            assertEquals("Compact anchor bg midpoint at p=0.20 ($dir)", 0.5f, compactBg(0.20f), 1e-4f)
+            assertEquals("Compact anchor bg at p=0.36 ($dir)", 1f, compactBg(0.36f), 1e-6f)
+            assertEquals("Compact anchor bg at p=0.50 ($dir)", 1f, compactBg(0.50f), 1e-6f)
+        }
+
+        // Standard hero anchor preserves [0.14, 0.74]
+        assertEquals(0f, MiniPlayerMorphEngine.computeFullBackgroundAlpha(0.14f, useCompactArtworkAnchor = false), 1e-6f)
+        assertEquals(0.5f, MiniPlayerMorphEngine.computeFullBackgroundAlpha(0.44f, useCompactArtworkAnchor = false), 1e-4f)
+        assertEquals(1f, MiniPlayerMorphEngine.computeFullBackgroundAlpha(0.74f, useCompactArtworkAnchor = false), 1e-6f)
+
+        // Expand occlusion matches the earlier 0.36f opaque point for compact anchor
+        assertFalse(
+            MiniPlayerMorphEngine.isVesselExpandOccluded(
+                progress = 0.359f,
+                direction = MiniPlayerMorphDirection.EXPANDING,
+                isDragging = false,
+                useCompactArtworkAnchor = true,
+            ),
+        )
+        assertTrue(
+            MiniPlayerMorphEngine.isVesselExpandOccluded(
+                progress = 0.36f,
+                direction = MiniPlayerMorphDirection.EXPANDING,
+                isDragging = false,
+                useCompactArtworkAnchor = true,
+            ),
+        )
+        assertFalse(
+            MiniPlayerMorphEngine.isVesselExpandOccluded(
+                progress = 0.40f,
+                direction = MiniPlayerMorphDirection.EXPANDING,
+                isDragging = true,
+                useCompactArtworkAnchor = true,
+            ),
+        )
+        assertFalse(
+            MiniPlayerMorphEngine.isVesselExpandOccluded(
+                progress = 0.40f,
+                direction = MiniPlayerMorphDirection.COLLAPSING,
+                isDragging = false,
+                useCompactArtworkAnchor = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `drag cancel and predictive back cancel preserve geometryDirection COLLAPSING with C0 continuity and clean p=1 settle`() {
+        val manualDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) = Unit
+        }
+        val state = MiniPlayerSheetState(
+            scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + manualDispatcher),
+        )
+
+        fun computeWithState(
+            p: Float,
+            direction: MiniPlayerMorphDirection = state.geometryDirection,
+            isDragging: Boolean = state.isDragging,
+            latched: Boolean = state.expandedHandoffLatched,
+        ) = MiniPlayerMorphEngine.computeFrame(
+            rawProgress = p,
+            direction = direction,
+            miniContainerRect = miniContainer,
+            miniArtworkRect = miniArtwork,
+            fullContainerRect = fullRect,
+            targetArtworkRect = heroArtwork,
+            miniCornerRadiusPx = 68f,
+            screenCornerRadiusPx = 96f,
+            targetArtworkScale = 1f,
+            targetArtworkCornerDp = 12f,
+            densityPxPerDp = density,
+            isDragging = isDragging,
+            expandedHandoffLatched = latched,
+        )
+
+        // Fresh expand uses EXPANDING geometryDirection
+        state.expand()
+        assertFalse(state.lastExpandOriginWasDragCancel)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.morphDirection)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.geometryDirection)
+
+        // 1. Pull-down cancel at p = 0.90: semantic morphDirection flips to EXPANDING while
+        // geometryDirection stays COLLAPSING -> < 0.01px containerRect & artworkRect delta
+        state.beginInteractiveDrag(fromExpanded = true)
+        kotlinx.coroutines.runBlocking { state.snapProgress(0.90f) }
+        assertEquals(MiniPlayerMorphDirection.COLLAPSING, state.geometryDirection)
+        val preRelease90 = computeWithState(0.90f)
+
+        state.settleInteractiveDrag(velocityYPxPerSec = 0f, velocityThresholdPxPerSec = 700f)
+        assertTrue(state.lastExpandOriginWasDragCancel)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.morphDirection)
+        assertEquals(MiniPlayerMorphDirection.COLLAPSING, state.geometryDirection)
+        assertFalse(state.isDragging)
+        val postRelease90 = computeWithState(0.90f)
+
+        assertEquals(preRelease90.containerRect.left, postRelease90.containerRect.left, 0.01f)
+        assertEquals(preRelease90.containerRect.top, postRelease90.containerRect.top, 0.01f)
+        assertEquals(preRelease90.containerRect.right, postRelease90.containerRect.right, 0.01f)
+        assertEquals(preRelease90.containerRect.bottom, postRelease90.containerRect.bottom, 0.01f)
+        assertEquals(preRelease90.artworkRect.left, postRelease90.artworkRect.left, 0.01f)
+        assertEquals(preRelease90.artworkRect.top, postRelease90.artworkRect.top, 0.01f)
+        assertEquals(preRelease90.artworkRect.right, postRelease90.artworkRect.right, 0.01f)
+        assertEquals(preRelease90.artworkRect.bottom, postRelease90.artworkRect.bottom, 0.01f)
+        assertEquals(preRelease90.containerCornerRadiusPx, postRelease90.containerCornerRadiusPx, 0.01f)
+        assertEquals(preRelease90.fullContentAlpha, postRelease90.fullContentAlpha, 1e-5f)
+
+        // Regression guard: flipping to EXPANDING at p = 0.90 would cause a massive single-frame top jump
+        val wrongExpanding90 = computeWithState(0.90f, direction = MiniPlayerMorphDirection.EXPANDING)
+        assertTrue(
+            "Regression guard: EXPANDING vs COLLAPSING top delta at p=0.90 must be > 80px",
+            abs(preRelease90.containerRect.top - wrongExpanding90.containerRect.top) > 80f,
+        )
+
+        // 2. Predictive-back cancel at p = 0.76 via cancelCollapseToExpanded(): < 0.01px delta
+        state.beginInteractiveDrag(fromExpanded = true)
+        kotlinx.coroutines.runBlocking { state.snapProgress(0.76f) }
+        val preCancel76 = computeWithState(0.76f)
+
+        state.cancelCollapseToExpanded()
+        assertTrue(state.lastExpandOriginWasDragCancel)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.morphDirection)
+        assertEquals(MiniPlayerMorphDirection.COLLAPSING, state.geometryDirection)
+        assertFalse(state.isDragging)
+        val postCancel76 = computeWithState(0.76f)
+
+        assertEquals(preCancel76.containerRect.left, postCancel76.containerRect.left, 0.01f)
+        assertEquals(preCancel76.containerRect.top, postCancel76.containerRect.top, 0.01f)
+        assertEquals(preCancel76.containerRect.right, postCancel76.containerRect.right, 0.01f)
+        assertEquals(preCancel76.containerRect.bottom, postCancel76.containerRect.bottom, 0.01f)
+        assertEquals(preCancel76.artworkRect.left, postCancel76.artworkRect.left, 0.01f)
+        assertEquals(preCancel76.artworkRect.top, postCancel76.artworkRect.top, 0.01f)
+        assertEquals(preCancel76.artworkRect.right, postCancel76.artworkRect.right, 0.01f)
+        assertEquals(preCancel76.artworkRect.bottom, postCancel76.artworkRect.bottom, 0.01f)
+
+        // 3. Clean p = 1f settle and latched overshoot settle in COLLAPSING geometryDirection
+        val settledUnlatched = computeWithState(1f, direction = MiniPlayerMorphDirection.COLLAPSING, isDragging = false, latched = false)
+        assertEquals(fullRect.left, settledUnlatched.containerRect.left, 0.01f)
+        assertEquals(fullRect.top, settledUnlatched.containerRect.top, 0.01f)
+        assertEquals(fullRect.right, settledUnlatched.containerRect.right, 0.01f)
+        assertEquals(fullRect.bottom, settledUnlatched.containerRect.bottom, 0.01f)
+        assertEquals(0f, settledUnlatched.containerCornerRadiusPx, 1e-5f)
+        assertEquals(1f, settledUnlatched.fullContentAlpha, 1e-5f)
+        assertEquals(1f, settledUnlatched.fullBackgroundAlpha, 1e-5f)
+        assertFalse(settledUnlatched.clipContainer)
+        assertTrue(settledUnlatched.isHeroArtworkVisible)
+        assertFalse(settledUnlatched.isMorphArtworkVisible)
+
+        for (latchedP in listOf(0.997f, 1.0f, 1.003f)) {
+            val settledLatched = computeWithState(latchedP, direction = MiniPlayerMorphDirection.COLLAPSING, isDragging = false, latched = true)
+            assertEquals("Latched COLLAPSING corner must be 0f at p=$latchedP", 0f, settledLatched.containerCornerRadiusPx, 1e-5f)
+            assertEquals("Latched COLLAPSING fullContentAlpha must be 1f at p=$latchedP", 1f, settledLatched.fullContentAlpha, 1e-5f)
+            assertEquals("Latched COLLAPSING fullBackgroundAlpha must be 1f at p=$latchedP", 1f, settledLatched.fullBackgroundAlpha, 1e-5f)
+            assertFalse(settledLatched.clipContainer)
+            assertTrue(settledLatched.isHeroArtworkVisible)
+            assertFalse(settledLatched.isMorphArtworkVisible)
+        }
+
+        // Fresh expand clears lastExpandOriginWasDragCancel and restores geometryDirection = EXPANDING
+        state.expand()
+        assertFalse(state.lastExpandOriginWasDragCancel)
+        assertEquals(MiniPlayerMorphDirection.EXPANDING, state.geometryDirection)
     }
 }

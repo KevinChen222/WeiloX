@@ -68,6 +68,7 @@ import com.amplayer.navidrome.ui.browse.PluginLibraryCoordinator
 import com.amplayer.navidrome.ui.browse.QuickPlayQueueCoordinator
 import com.amplayer.navidrome.ui.browse.SearchBrowseCoordinator
 import com.amplayer.navidrome.ui.browse.mapBrowseState
+import com.amplayer.navidrome.ui.browse.resolveNowPlayingPlaybackStateSnapshot
 import com.amplayer.navidrome.ui.browse.supportsRemoteFullCatalogSync
 import com.amplayer.navidrome.ui.common.ShareMediaCoordinator
 import com.amplayer.navidrome.ui.common.ShareMediaHelper
@@ -360,6 +361,10 @@ class LibraryBrowseViewModel internal constructor(
         get() = activeServer.value?.id
 
     val playbackState: StateFlow<PlaybackUiState> = playbackController.playbackState
+
+    fun currentPlaybackSongSync(): Song? = playbackState.value.currentSong
+    internal fun currentNowPlayingPlaybackStateSync(): PlaybackUiState =
+        resolveNowPlayingPlaybackStateSnapshot(playbackState.value, pluginLibraryState.value)
 
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
@@ -736,13 +741,8 @@ class LibraryBrowseViewModel internal constructor(
 
     fun setSongRating(song: Song, rating: Int) = mutationCoordinator.setSongRating(song, rating)
 
-    fun showArtistPicker(artists: ImmutableList<ArtistRef>) {
-        _artistPickerTargets.value = artists
-    }
-
-    fun dismissArtistPicker() {
-        _artistPickerTargets.value = persistentListOf()
-    }
+    fun showArtistPicker(artists: ImmutableList<ArtistRef>) { _artistPickerTargets.value = artists }
+    fun dismissArtistPicker() { _artistPickerTargets.value = persistentListOf() }
 
     // --- Search Delegation ---
     fun updateSearchQuery(query: String) = searchCoordinator.updateSearchQuery(query)

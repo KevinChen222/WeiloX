@@ -156,6 +156,7 @@ internal data class NowPlayingConsoleMetrics(
     val dockBottomPadding: Dp,
     val reservedHeight: Dp,
     val trackInfoBottomGap: Dp,
+    val minArtworkSide: Dp = DEFAULT_MIN_ARTWORK_SIDE,
 ) {
     companion object {
         /**
@@ -164,6 +165,7 @@ internal data class NowPlayingConsoleMetrics(
          * an invariant ~66dp icon-center height from screen bottom.
          */
         val FIXED_DOCK_BOTTOM_PADDING: Dp = 44.dp
+        val DEFAULT_MIN_ARTWORK_SIDE: Dp = 120.dp
 
         val Standard = NowPlayingConsoleMetrics(
             progressToTransportGap = 26.dp,
@@ -195,28 +197,11 @@ internal data class NowPlayingConsoleMetrics(
         /**
          * Computes portrait console metrics from available stage height (excluding only the status
          * bar and top drag handle; bottom gesture-bar insets are intentionally not applied).
-         * Standard modern phones (`>= 760dp` stage height) receive full reference spacing while
-         * shorter displays compress inter-row gaps without changing the fixed bottom dock offset.
+         * Standard phones (`>= 620dp`) keep the fixed 44dp dock offset, while small windows
+         * (`< 560dp`) smoothly compress dock padding, inter-row gaps, and artwork lower bound.
          */
-        fun forPortraitStageHeight(stageHeight: Dp): NowPlayingConsoleMetrics {
-            val t = ((stageHeight.value - 620f) / (760f - 620f)).coerceIn(0f, 1f)
-            val progressToTransport = lerp(Compact.progressToTransportGap.value, Standard.progressToTransportGap.value, t)
-            val transportToVolume = lerp(Compact.transportToVolumeGap.value, Standard.transportToVolumeGap.value, t)
-            val volumeToDock = lerp(Compact.volumeToDockGap.value, Standard.volumeToDockGap.value, t)
-            val dockBottom = FIXED_DOCK_BOTTOM_PADDING.value
-            val trackInfoBottom = lerp(Compact.trackInfoBottomGap.value, Standard.trackInfoBottomGap.value, t)
-            // Exact sum of mounted console heights:
-            // Progress (26 + 20 = 46) + gap + Transport (68) + gap + Volume (28) + gap + Dock (44 + dockBottom)
-            val totalHeight = 46f + progressToTransport + 68f + transportToVolume + 28f + volumeToDock + 44f + dockBottom
-            return NowPlayingConsoleMetrics(
-                progressToTransportGap = progressToTransport.dp,
-                transportToVolumeGap = transportToVolume.dp,
-                volumeToDockGap = volumeToDock.dp,
-                dockBottomPadding = FIXED_DOCK_BOTTOM_PADDING,
-                reservedHeight = totalHeight.dp,
-                trackInfoBottomGap = trackInfoBottom.dp,
-            )
-        }
+        fun forPortraitStageHeight(stageHeight: Dp): NowPlayingConsoleMetrics =
+            NowPlayingPortraitMetricsMath.forPortraitStageHeight(stageHeight)
     }
 }
 
@@ -295,7 +280,7 @@ internal fun NowPlayingControlsView(
     }
 
     Column(
-        modifier = modifier,
+        modifier = modifier.automationTarget("player.controls", AutomationTargetType.CUSTOM, interactive = false),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(modifier = Modifier.height(if (config.compactSpacing) 4.dp else 16.dp))
@@ -312,7 +297,7 @@ internal fun NowPlayingControlsView(
             } else {
                 minOf(maxWidth, 440.dp)
             }
-            val artworkSide = minOf(widthCap, maxHeight).coerceAtLeast(120.dp)
+            val artworkSide = minOf(widthCap, maxHeight).coerceAtLeast(config.consoleMetrics.minArtworkSide)
             val verticalSlack = (maxHeight - artworkSide).coerceAtLeast(0.dp)
             // Keep portrait artwork anchored cleanly below the top handle while extending visually
             // into the upper half of the screen and leaving balanced breathing room above title/artist.
@@ -627,7 +612,7 @@ internal fun NowPlayingPlaybackConsole(
             backdropShadowLuminance = appearance.backdropShadowLuminance,
         )
     }
-    Column(modifier = modifier.fillMaxWidth().automationTarget("player.controls", AutomationTargetType.CUSTOM, interactive = false)) {
+    Column(modifier = modifier.fillMaxWidth()) {
         NowPlayingProgressSection(
             currentSong = currentSong,
             playbackState = playbackState,

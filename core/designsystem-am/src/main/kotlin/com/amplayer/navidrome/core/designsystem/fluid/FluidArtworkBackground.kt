@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,6 +52,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
+import com.amplayer.navidrome.core.designsystem.diagnostics.ActiveBackdropOwner
 import com.amplayer.navidrome.core.designsystem.diagnostics.ArtworkDiagnosticsBridge
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import com.amplayer.navidrome.core.designsystem.theme.rememberPowerSaveModeState
@@ -160,15 +162,20 @@ fun FluidArtworkBackground(
     var lastAppliedBitmap by remember { mutableStateOf<AmStableBitmap?>(artworkBitmap) }
     var lastAppliedDark by remember { mutableStateOf<Boolean?>(effectiveDark) }
     var lastAppliedOled by remember { mutableStateOf<Boolean?>(isOledMode) }
+    val fluidSlotToken = remember { Any() }
+    val fluidSeedArgb = (palette.fluidAnchors.firstOrNull() ?: Color.Transparent).toArgb()
+    val fluidPipelineName = pipeline.name.lowercase()
+    DisposableEffect(fluidSlotToken, isExpanded, coverArtId, fluidSeedArgb, fluidPipelineName, palette.isAchromatic) {
+        if (isExpanded) ArtworkDiagnosticsBridge.registerActiveBackdropSeed(ActiveBackdropOwner.FLUID, coverArtId, fluidSeedArgb, fluidPipelineName, palette.isAchromatic, fluidSlotToken)
+        else ArtworkDiagnosticsBridge.clearActiveBackdropSeed(ActiveBackdropOwner.FLUID, fluidSlotToken)
+        onDispose { ArtworkDiagnosticsBridge.clearActiveBackdropSeed(ActiveBackdropOwner.FLUID, fluidSlotToken) }
+    }
 
     // Prepare 48x48 cover-derived fluid texture on palette/bitmap/theme change + 900ms ink crossfade
     LaunchedEffect(palette, artworkBitmap, effectiveDark, isOledMode) {
-        val sameVisualSource = newTexture != null &&
-            palette == lastAppliedPalette &&
-            artworkBitmap == lastAppliedBitmap &&
-            effectiveDark == lastAppliedDark &&
-            isOledMode == lastAppliedOled
+        val sameVisualSource = newTexture != null && palette == lastAppliedPalette && artworkBitmap == lastAppliedBitmap && effectiveDark == lastAppliedDark && isOledMode == lastAppliedOled
         if (sameVisualSource) {
+            if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_ARTWORK_FLUID)) ArtworkDiagnosticsBridge.recordFluidPipelineState(fluidPipelineName, crossfade.value, fluidSeedArgb, coverArtId)
             return@LaunchedEffect
         }
 
@@ -177,71 +184,37 @@ fun FluidArtworkBackground(
         val currentNewTex = newTexture?.bitmap
         val validArtworkBmp = artworkBitmap?.bitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
         val textureKey = FluidArtworkProcessor.buildTextureCacheKey(
-            palette = palette,
-            isDarkTheme = effectiveDark,
-            isOledMode = isOledMode,
-            hasArtworkBitmap = validArtworkBmp != null,
-            bitmapIdentity = FluidArtworkProcessor.bitmapIdentity(validArtworkBmp),
+            palette, effectiveDark, isOledMode, validArtworkBmp != null, FluidArtworkProcessor.bitmapIdentity(validArtworkBmp),
         )
-
         val (prepared, blendedOld) = if (pipeline != FluidRenderPipeline.RADIAL_GRADIENT) {
             val cachedNext = FluidArtworkProcessor.getCachedTexture(textureKey)
             withContext(Dispatchers.Default) {
-                val nextBmp = cachedNext ?: FluidArtworkProcessor.prewarmTexture(
-                    cacheKey = textureKey,
-                    palette = palette,
-                    artworkBitmap = validArtworkBmp,
-                )
+                val nextBmp = cachedNext ?: FluidArtworkProcessor.prewarmTexture(textureKey, palette, validArtworkBmp)
                 val startBmp = when {
                     currentNewTex == null -> nextBmp
-                    currentOldTex != null && currentProgress in 0.01f..0.99f -> {
-                        FluidArtworkProcessor.blendTextureBitmaps(
-                            oldTexture = currentOldTex,
-                            newTexture = currentNewTex,
-                            fraction = currentProgress,
-                        )
-                    }
+                    currentOldTex != null && currentProgress in 0.01f..0.99f -> FluidArtworkProcessor.blendTextureBitmaps(currentOldTex, currentNewTex, currentProgress)
                     else -> currentNewTex
                 }
                 AmStableBitmap(nextBmp) to AmStableBitmap(startBmp)
             }
-        } else {
-            null to null
-        }
+        } else null to null
 
         val hadPrevious = lastAppliedPalette != null
-        val startPalette = if (hadPrevious && currentProgress in 0.01f..0.99f) {
-            FluidArtworkProcessor.interpolatePaletteAnchors(prevPalette, currPalette, currentProgress)
-        } else {
-            currPalette
-        }
-
+        val startPalette = if (hadPrevious && currentProgress in 0.01f..0.99f) FluidArtworkProcessor.interpolatePaletteAnchors(prevPalette, currPalette, currentProgress) else currPalette
         prevPalette = startPalette
         currPalette = palette
-        if (prepared != null && blendedOld != null) {
-            oldTexture = blendedOld
-            newTexture = prepared
-        }
-        lastAppliedPalette = palette
-        lastAppliedBitmap = artworkBitmap
-        lastAppliedDark = effectiveDark
-        lastAppliedOled = isOledMode
-        if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_ARTWORK_FLUID)) ArtworkDiagnosticsBridge.recordFluidPipelineState(pipeline.name.lowercase(), crossfade.value, (palette.fluidAnchors.firstOrNull() ?: Color.Transparent).toArgb(), coverArtId)
+        if (prepared != null && blendedOld != null) { oldTexture = blendedOld; newTexture = prepared }
+        lastAppliedPalette = palette; lastAppliedBitmap = artworkBitmap; lastAppliedDark = effectiveDark; lastAppliedOled = isOledMode
+        if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_ARTWORK_FLUID)) ArtworkDiagnosticsBridge.recordFluidPipelineState(fluidPipelineName, crossfade.value, fluidSeedArgb, coverArtId)
 
         val motionScale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
         if (!hadPrevious || motionScale <= 0f || systemAnimatorScale <= 0f) {
             crossfade.snapTo(1f)
         } else {
             crossfade.snapTo(0f)
-            crossfade.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(
-                    durationMillis = FluidArtworkProcessor.CROSSFADE_DURATION_MS,
-                    easing = FastOutSlowInEasing,
-                ),
-            )
+            crossfade.animateTo(1f, tween(FluidArtworkProcessor.CROSSFADE_DURATION_MS, easing = FastOutSlowInEasing))
         }
-        if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_ARTWORK_FLUID)) ArtworkDiagnosticsBridge.recordFluidPipelineState(pipeline.name.lowercase(), crossfade.value, (palette.fluidAnchors.firstOrNull() ?: Color.Transparent).toArgb(), coverArtId)
+        if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_ARTWORK_FLUID)) ArtworkDiagnosticsBridge.recordFluidPipelineState(fluidPipelineName, crossfade.value, fluidSeedArgb, coverArtId)
     }
 
     val displayRefreshRateHz = remember(view, isExpanded, isLifecycleStarted) {

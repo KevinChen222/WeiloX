@@ -131,12 +131,28 @@ internal class AppUiAutomationStepExecutor(
                 }
                 UiNavigationPlannerOverlays.STEP_OPEN_SECTION_ALL ->
                     AppUiAutomationOverlaySteps.executeOpenSectionAll(registry, scrollExecutor, bindings, step.params)
-                UiNavigationPlannerOverlays.STEP_OPEN_LYRICS_CONTROLS ->
-                    AppUiAutomationOverlaySteps.executeOpenOverlayTrigger(registry, bindings, "player.lyrics.more", "lyrics_controls", "player.lyrics.controls_sheet")
-                UiNavigationPlannerOverlays.STEP_OPEN_SIGNAL_PATH ->
+                UiNavigationPlannerOverlays.STEP_OPEN_LYRICS_CONTROLS -> {
+                    val triggerId = if (registry.findTargetsById("player.subview.header.more").any { it.onClick != null }) {
+                        "player.subview.header.more"
+                    } else {
+                        "player.lyrics.more"
+                    }
+                    AppUiAutomationOverlaySteps.executeOpenOverlayTrigger(registry, bindings, triggerId, "lyrics_controls", "player.lyrics.controls_sheet")
+                }
+                UiNavigationPlannerOverlays.STEP_OPEN_SIGNAL_PATH -> {
+                    if (registry.findTargetsById("player.signal_path").none { it.onClick != null }) {
+                        bindings.nowPlayingUiController.wakeLyricsControls()
+                        withFrameNanos { }
+                    }
                     AppUiAutomationOverlaySteps.executeOpenDirectPlayerOverlay(registry, bindings, "player.signal_path", "player.signal_path.sheet")
-                UiNavigationPlannerOverlays.STEP_OPEN_TOOLBOX ->
+                }
+                UiNavigationPlannerOverlays.STEP_OPEN_TOOLBOX -> {
+                    if (registry.findTargetsById("player.toolbox").none { it.onClick != null }) {
+                        bindings.nowPlayingUiController.wakeLyricsControls()
+                        withFrameNanos { }
+                    }
                     AppUiAutomationOverlaySteps.executeOpenDirectPlayerOverlay(registry, bindings, "player.toolbox", "player.toolbox.sheet")
+                }
                 UiNavigationPlanner.STEP_SELECT_TAB -> executeSelectTab(bindings, step.params)
                 UiNavigationPlanner.STEP_OPEN_SUBPAGE -> executeOpenSubPage(bindings, step.params)
                 UiNavigationPlanner.STEP_OPEN_ITEM -> executeOpenItem(bindings, step)
@@ -206,6 +222,9 @@ internal class AppUiAutomationStepExecutor(
             "search" -> AmTabDestination.SEARCH
             else -> return fail(UiNavErrorCodes.INVALID_ARGUMENT, "Unknown tab '${params["tab"]}'")
         }
+        if (bindings.albumZoomController?.isBlockingBackNavigation == true) {
+            bindings.albumZoomController.dismissImmediately()
+        }
         bindings.navState.selectTab(tab) {
             bindings.libraryBrowseViewModel.updateSearchQuery("")
         }
@@ -217,6 +236,9 @@ internal class AppUiAutomationStepExecutor(
         params: Map<String, String>,
     ): UiStepExecutionOutcome {
         val subPageKey = params["subPage"]?.trim().orEmpty()
+        if (bindings.albumZoomController?.isBlockingBackNavigation == true) {
+            bindings.albumZoomController.dismissImmediately()
+        }
         val nav = bindings.browseNavigator
         val serverId = bindings.libraryBrowseViewModel.activeServerId
         when (subPageKey) {
@@ -283,7 +305,13 @@ internal class AppUiAutomationStepExecutor(
                 val albumId = params["albumId"]?.trim()?.takeIf { it.isNotEmpty() }
                     ?: resolveAlbumId(bindings, params)
                     ?: return fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Album not found for params=$params")
-                nav.openAlbumById(serverId, albumId)
+                val usedZoom = AppUiAutomationAlbumZoomOpener.tryOpenAlbumViaZoomCard(
+                    registry, scrollExecutor, bindings, params, albumId,
+                )
+                AppUiAutomationAlbumZoomOpener.recordLastAlbumZoomUsed(albumId, usedZoom)
+                if (!usedZoom) {
+                    nav.openAlbumById(serverId, albumId)
+                }
                 ok(bindings)
             }
             "library.artist.detail" -> {

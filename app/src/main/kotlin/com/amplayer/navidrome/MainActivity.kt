@@ -30,12 +30,14 @@ import com.amplayer.navidrome.core.automation.session.AutomationLifecycleGuard
 import com.amplayer.navidrome.core.designsystem.cover.LocalNowPlayingLiveCoverPainterHolder
 import com.amplayer.navidrome.core.designsystem.cover.NowPlayingLiveCoverPainterHolder
 import com.amplayer.navidrome.core.playback.PlaybackController
+import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkVideoPoolPolicy
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.shortcuts.AmAppShortcuts
 import com.amplayer.navidrome.ui.AppleMusicAppShell
 import com.amplayer.navidrome.ui.LibraryBrowseViewModel
 import com.amplayer.navidrome.ui.ServerSessionViewModel
 import com.amplayer.navidrome.ui.UiSettingsViewModel
+import com.amplayer.navidrome.ui.artwork.AnimatedArtworkRuntime
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import com.amplayer.navidrome.ui.lyrics.LyricsViewModel
 import com.amplayer.navidrome.ui.navigation.PredictiveBackPolicy
@@ -57,6 +59,9 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var automationLifecycleGuard: AutomationLifecycleGuard
+
+    @Inject
+    lateinit var animatedArtworkRuntime: AnimatedArtworkRuntime
 
     private val playlistEditorViewModel: PlaylistEditorViewModel by viewModels()
     private val serverSessionViewModel: ServerSessionViewModel by viewModels()
@@ -163,7 +168,8 @@ class MainActivity : ComponentActivity() {
         if (
             ev?.actionMasked == MotionEvent.ACTION_DOWN &&
             ::automationLifecycleGuard.isInitialized &&
-            !automationLifecycleGuard.isFastPathIdle()
+            !automationLifecycleGuard.isFastPathIdle() &&
+            !com.amplayer.navidrome.automation.ui.AppAutomationTouchInjector.isDispatchingSyntheticTouch
         ) {
             automationLifecycleGuard.onUserTouchDown()
         }
@@ -206,6 +212,11 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         updateAdaptiveRefreshRateHint(isActiveMotion = false)
         playbackController.disconnect()
+        if (::animatedArtworkRuntime.isInitialized) {
+            animatedArtworkRuntime.videoPool.releaseDecoder(
+                AnimatedArtworkVideoPoolPolicy.REASON_BACKGROUND_OR_SCREEN_OFF,
+            )
+        }
         super.onStop()
     }
 }

@@ -131,6 +131,16 @@ internal fun computeLibrarySubPageLargeTitleTopOffsetBelowStatusBar(
  * On root tabs without a floating trailing control, recording sleeps at scroll=0 until the top
  * progressive scrim activates, matching `ListenNowScreen` and `LibraryRootScreen`.
  */
+internal fun shouldSuppressLibrarySubPageTopBarBackdropForAlbumZoom(
+    isActive: Boolean,
+    phase: JellyZoomPhase,
+    hasActiveSourceScrolled: Boolean,
+    isOffscreenDissolving: Boolean,
+): Boolean = isActive && (
+    phase == JellyZoomPhase.SETTLED ||
+        (phase == JellyZoomPhase.CLOSING && !hasActiveSourceScrolled && !isOffscreenDissolving)
+    )
+
 internal fun shouldEnableLibrarySubPageTopBarBackdrop(
     isRootTab: Boolean,
     hasTrailingAction: Boolean,
@@ -207,9 +217,16 @@ internal fun LibrarySubPageScaffold(
     val albumZoomController = LocalAlbumZoomController.current
     val anchorRegistry = LocalAnchorCardRegistry.current
     val mochiCardRegistry = LocalMochiCardExpandRegistry.current
-    val isOccludedByAlbumZoom = albumZoomController != null &&
-        albumZoomController.isActive &&
-        albumZoomController.phase == JellyZoomPhase.SETTLED
+    val isOccludedByAlbumZoom by remember(albumZoomController) {
+        derivedStateOf {
+            albumZoomController != null && shouldSuppressLibrarySubPageTopBarBackdropForAlbumZoom(
+                isActive = albumZoomController.isActive,
+                phase = albumZoomController.phase,
+                hasActiveSourceScrolled = albumZoomController.hasActiveSourceScrolled(),
+                isOffscreenDissolving = albumZoomController.isOffscreenDissolving,
+            )
+        }
+    }
     val topBarBackdrop = rememberLiquidBackdrop()
     val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
     val cornerGlassSpec = remember(colors.isDark) {
@@ -291,11 +308,14 @@ internal fun LibrarySubPageScaffold(
                         backdrop = topBarBackdrop,
                         enabled = topBarBackdropEnabled,
                         freezeRecording = {
-                            isNavTransitioning &&
-                                anchorRegistry?.activeTopChromeKey != subPageTopChromeKey &&
-                                anchorRegistry?.isActiveFlightClosing != true &&
-                                mochiCardRegistry?.activeTopChromeKey != subPageTopChromeKey &&
-                                mochiCardRegistry?.isActiveFlightClosing != true
+                            albumZoomController?.shouldFreezeSourceTopChromeBackdrop(subPageTopChromeKey) == true ||
+                                (
+                                    isNavTransitioning &&
+                                        anchorRegistry?.activeTopChromeKey != subPageTopChromeKey &&
+                                        anchorRegistry?.isActiveFlightClosing != true &&
+                                        mochiCardRegistry?.activeTopChromeKey != subPageTopChromeKey &&
+                                        mochiCardRegistry?.isActiveFlightClosing != true
+                                    )
                         },
                         onDrawOverlay = if (needsTopChromePatch) {
                             { backdropOriginInRoot ->

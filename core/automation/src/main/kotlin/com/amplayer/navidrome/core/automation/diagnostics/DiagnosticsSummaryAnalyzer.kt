@@ -42,6 +42,7 @@ object DiagnosticsSummaryAnalyzer {
         metricsCallbacksDropped: Int,
         shotCount: Int,
         shotWaitWindows: List<ShotWaitWindow> = emptyList(),
+        runStartedAtRelativeMs: Long? = null,
     ): DiagnosticsSummary {
         var frameCount = 0
         var jankyFrameCount = 0
@@ -50,6 +51,14 @@ object DiagnosticsSummaryAnalyzer {
         var hostWaitDroppedSum = 0
         var hostWaitGapEvents = 0
         val hostWaitDurationMs = shotWaitWindows.sumOf { (it.tEndMs - it.tStartMs).coerceAtLeast(0L) }
+        val effectiveRunStartMs = runStartedAtRelativeMs ?: steps.minOfOrNull { it.tStartMs }
+        val stepsByIndex = steps.associateBy { it.step }
+
+        val activeAcc = DiagnosticsPhaseMetricsCalculator.PhaseAccumulator()
+        val preSessionAcc = DiagnosticsPhaseMetricsCalculator.PhaseAccumulator()
+        val preRollAcc = DiagnosticsPhaseMetricsCalculator.PhaseAccumulator()
+        val actionAcc = DiagnosticsPhaseMetricsCalculator.PhaseAccumulator()
+        val postRollAcc = DiagnosticsPhaseMetricsCalculator.PhaseAccumulator()
 
         val state = LinkedHashMap<String, Float>()
         val overlapWindows = mutableListOf<OverlapWindow>()
@@ -67,6 +76,11 @@ object DiagnosticsSummaryAnalyzer {
                     hostWaitGapEvents++
                     hostWaitDroppedSum += record.droppedFrames
                 }
+                activeAcc.onGap()
+                preSessionAcc.onGap()
+                preRollAcc.onGap()
+                actionAcc.onGap()
+                postRollAcc.onGap()
                 state.clear()
                 currentOverlap?.let {
                     overlapWindows += it.toImmutable()
@@ -88,9 +102,53 @@ object DiagnosticsSummaryAnalyzer {
             val duringHostWait = shotWaitWindows.any { w ->
                 record.tMs in w.tStartMs..(w.tEndMs + HOST_WAIT_MARGIN_AFTER_MS)
             }
-            if (record.janky && !duringHostWait) {
-                jankyFrameCount++
-                jankyTimestampsByStep.getOrPut(resolvedStep) { mutableListOf() }.add(record.tMs)
+            val phase = DiagnosticsPhaseMetricsCalculator.classifyPhase(
+                record = record,
+                resolvedStep = resolvedStep,
+                stepsByIndex = stepsByIndex,
+                effectiveRunStartMs = effectiveRunStartMs,
+            )
+            val budgetMs = DiagnosticsPhaseMetricsCalculator.resolveFrameBudgetMs(
+                state = state,
+                frameDurationMs = record.frameDurationMs ?: 0f,
+                janky = record.janky,
+            )
+
+            if (phase == DiagnosticsExecutionPhase.PRE_SESSION) {
+                preSessionAcc.recordFrame(
+                    tMs = record.tMs,
+                    frameDurationMs = record.frameDurationMs,
+                    janky = record.janky,
+                    budgetMs = budgetMs,
+                    duringHostWait = duringHostWait,
+                    shotWaitWindows = shotWaitWindows,
+                )
+            } else {
+                activeAcc.recordFrame(
+                    tMs = record.tMs,
+                    frameDurationMs = record.frameDurationMs,
+                    janky = record.janky,
+                    budgetMs = budgetMs,
+                    duringHostWait = duringHostWait,
+                    shotWaitWindows = shotWaitWindows,
+                )
+                val phaseAcc = when (phase) {
+                    DiagnosticsExecutionPhase.PRE_ROLL -> preRollAcc
+                    DiagnosticsExecutionPhase.POST_ROLL -> postRollAcc
+                    else -> actionAcc
+                }
+                phaseAcc.recordFrame(
+                    tMs = record.tMs,
+                    frameDurationMs = record.frameDurationMs,
+                    janky = record.janky,
+                    budgetMs = budgetMs,
+                    duringHostWait = duringHostWait,
+                    shotWaitWindows = shotWaitWindows,
+                )
+                if (record.janky && !duringHostWait) {
+                    jankyFrameCount++
+                    jankyTimestampsByStep.getOrPut(resolvedStep) { mutableListOf() }.add(record.tMs)
+                }
             }
 
             val overlayAlpha = resolveMaxMetric(state, OVERLAY_ALPHA_KEYS)
@@ -125,14 +183,18 @@ object DiagnosticsSummaryAnalyzer {
         }
         currentOverlap?.let { overlapWindows += it.toImmutable() }
 
+        val activeMetrics = activeAcc.build()
         val effectiveDropped = maxOf(droppedFrames, gapDroppedSum)
-        val uiDroppedFrames = (effectiveDropped - hostWaitDroppedSum).coerceAtLeast(0)
+        val telemetryDroppedFrames = (effectiveDropped - hostWaitDroppedSum).coerceAtLeast(0)
+        val uiDroppedFrames = activeMetrics.missedVsyncFrames + telemetryDroppedFrames
         val observations = buildObservations(
             durationMs = durationMs,
             steps = steps,
             frameCount = frameCount,
             droppedFrames = effectiveDropped,
+            telemetryDroppedFrames = telemetryDroppedFrames,
             uiDroppedFrames = uiDroppedFrames,
+            activeMetrics = activeMetrics,
             hostWaitDurationMs = hostWaitDurationMs,
             hostWaitDroppedFrames = hostWaitDroppedSum,
             hostWaitGapEvents = hostWaitGapEvents,
@@ -146,7 +208,7 @@ object DiagnosticsSummaryAnalyzer {
             captureMode = captureMode,
             overlapWindows = overlapWindows,
             jankyTimestampsByStep = jankyTimestampsByStep,
-            droppedFrames = uiDroppedFrames,
+            droppedFrames = telemetryDroppedFrames,
             metricsCallbacksDropped = metricsCallbacksDropped,
         )
         val suggestedNext = resolveSuggestedNextMode(captureMode, inferences)
@@ -167,6 +229,18 @@ object DiagnosticsSummaryAnalyzer {
             hostWaitDroppedFrames = hostWaitDroppedSum,
             hostWaitGapEvents = hostWaitGapEvents,
             uiDroppedFrames = uiDroppedFrames,
+            timedFrameCount = activeMetrics.timedFrameCount,
+            missedVsyncFrames = activeMetrics.missedVsyncFrames,
+            telemetryDroppedFrames = telemetryDroppedFrames,
+            p50FrameMs = activeMetrics.p50FrameMs,
+            p95FrameMs = activeMetrics.p95FrameMs,
+            p99FrameMs = activeMetrics.p99FrameMs,
+            maxFrameMs = activeMetrics.maxFrameMs,
+            maxFrameIntervalMs = activeMetrics.maxFrameIntervalMs,
+            preSessionMetrics = preSessionAcc.buildOrNull(),
+            preRollMetrics = preRollAcc.buildOrNull(),
+            actionMetrics = actionAcc.buildOrNull(),
+            postRollMetrics = postRollAcc.buildOrNull(),
             observations = observations,
             inferences = inferences,
             suggestedNextCaptureMode = suggestedNext,
@@ -178,7 +252,9 @@ object DiagnosticsSummaryAnalyzer {
         steps: List<DiagnosticsStepEntry>,
         frameCount: Int,
         droppedFrames: Int,
+        telemetryDroppedFrames: Int,
         uiDroppedFrames: Int,
+        activeMetrics: DiagnosticsPhaseFrameMetrics,
         hostWaitDurationMs: Long,
         hostWaitDroppedFrames: Int,
         hostWaitGapEvents: Int,
@@ -192,11 +268,23 @@ object DiagnosticsSummaryAnalyzer {
         add(DiagnosticsObservation(key = "step_count", value = steps.size.toString(), unit = "steps"))
         add(DiagnosticsObservation(key = "frame_count", value = frameCount.toString(), unit = "frames"))
         add(DiagnosticsObservation(key = "dropped_frames", value = droppedFrames.coerceAtLeast(0).toString(), unit = "frames"))
-        if (hostWaitDurationMs > 0L || hostWaitDroppedFrames > 0 || hostWaitGapEvents > 0) {
+        if (uiDroppedFrames > 0 || hostWaitDurationMs > 0L || hostWaitDroppedFrames > 0 || hostWaitGapEvents > 0) {
             add(DiagnosticsObservation(key = "ui_dropped_frames", value = uiDroppedFrames.toString(), unit = "frames"))
+        }
+        if (hostWaitDurationMs > 0L || hostWaitDroppedFrames > 0 || hostWaitGapEvents > 0) {
             add(DiagnosticsObservation(key = "host_wait_duration_ms", value = hostWaitDurationMs.toString(), unit = "ms"))
             add(DiagnosticsObservation(key = "host_wait_dropped_frames", value = hostWaitDroppedFrames.toString(), unit = "frames"))
             add(DiagnosticsObservation(key = "host_wait_gap_events", value = hostWaitGapEvents.toString(), unit = "events"))
+        }
+        if (activeMetrics.timedFrameCount > 0) {
+            add(DiagnosticsObservation(key = "timed_frame_count", value = activeMetrics.timedFrameCount.toString(), unit = "frames"))
+            add(DiagnosticsObservation(key = "missed_vsync_frames", value = activeMetrics.missedVsyncFrames.toString(), unit = "frames"))
+            add(DiagnosticsObservation(key = "telemetry_dropped_frames", value = telemetryDroppedFrames.toString(), unit = "frames"))
+            activeMetrics.p50FrameMs?.let { add(DiagnosticsObservation(key = "p50_frame_ms", value = formatFloat(it), unit = "ms")) }
+            activeMetrics.p95FrameMs?.let { add(DiagnosticsObservation(key = "p95_frame_ms", value = formatFloat(it), unit = "ms")) }
+            activeMetrics.p99FrameMs?.let { add(DiagnosticsObservation(key = "p99_frame_ms", value = formatFloat(it), unit = "ms")) }
+            activeMetrics.maxFrameMs?.let { add(DiagnosticsObservation(key = "max_frame_ms", value = formatFloat(it), unit = "ms")) }
+            add(DiagnosticsObservation(key = "max_frame_interval_ms", value = activeMetrics.maxFrameIntervalMs.toString(), unit = "ms"))
         }
         add(
             DiagnosticsObservation(

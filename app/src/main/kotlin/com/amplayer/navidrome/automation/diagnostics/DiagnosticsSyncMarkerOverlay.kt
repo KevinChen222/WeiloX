@@ -3,6 +3,7 @@ package com.amplayer.navidrome.automation.diagnostics
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -21,8 +22,9 @@ import com.amplayer.navidrome.automation.AdbAutomationEntryPoint
 import dagger.hilt.android.EntryPointAccessors
 
 /**
- * Optional 8x8 px high-contrast corner sync marker rendered strictly while a `video` diagnostics
- * session with `syncMarker = true` is running; renders zero nodes and zero frames when inactive.
+ * Optional 16x16 px high-contrast corner sync marker (`4 px` dark border + `8x8 px` `#00FF00` core,
+ * inset `4 px` from the top-right edge) rendered strictly while a `video` diagnostics session with
+ * `syncMarker = true` is running; renders zero nodes and zero frames when inactive.
  */
 @Composable
 internal fun DiagnosticsSyncMarkerOverlay() {
@@ -36,7 +38,9 @@ internal fun DiagnosticsSyncMarkerOverlay() {
     val active by coordinator.syncMarkerActive.collectAsStateWithLifecycle()
     if (!active) return
 
-    val markerSizeDp = with(LocalDensity.current) { SYNC_MARKER_PX.toDp() }
+    val density = LocalDensity.current
+    val markerSizeDp = with(density) { SYNC_MARKER_OUTER_PX.toDp() }
+    val cornerInsetDp = with(density) { SYNC_MARKER_CORNER_INSET_PX.toDp() }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -45,20 +49,23 @@ internal fun DiagnosticsSyncMarkerOverlay() {
     ) {
         Canvas(
             modifier = Modifier
+                .padding(top = cornerInsetDp, end = cornerInsetDp)
                 .size(markerSizeDp)
                 .clearAndSetSemantics {},
         ) {
             drawRect(color = Color.Black)
-            val inset = size.minDimension * 0.25f
+            val borderPx = ((size.minDimension - SYNC_MARKER_CORE_PX) / 2f).coerceAtLeast(size.minDimension * 0.25f)
             drawRect(
                 color = SYNC_MARKER_CORE_COLOR,
-                topLeft = Offset(inset, inset),
-                size = Size(size.width - inset * 2f, size.height - inset * 2f),
+                topLeft = Offset(borderPx, borderPx),
+                size = Size(size.width - borderPx * 2f, size.height - borderPx * 2f),
             )
         }
     }
 }
 
-private const val SYNC_MARKER_PX: Float = 8f
+private const val SYNC_MARKER_OUTER_PX: Float = 16f
+private const val SYNC_MARKER_CORE_PX: Float = 8f
+private const val SYNC_MARKER_CORNER_INSET_PX: Float = 4f
 private const val SYNC_MARKER_Z_INDEX: Float = 99f
 private val SYNC_MARKER_CORE_COLOR: Color = Color(0xFF00FF00)

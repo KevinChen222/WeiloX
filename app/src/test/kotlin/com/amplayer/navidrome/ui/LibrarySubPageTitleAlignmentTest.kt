@@ -221,4 +221,56 @@ class LibrarySubPageTitleAlignmentTest {
             ),
         )
     }
+
+    @Test
+    fun `shouldSuppressLibrarySubPageTopBarBackdropForAlbumZoom holds across SETTLED and un-scrolled CLOSING then restores on scroll dissolve or idle`() {
+        assertTrue(
+            shouldSuppressLibrarySubPageTopBarBackdropForAlbumZoom(
+                isActive = true,
+                phase = com.amplayer.navidrome.core.jelly.JellyZoomPhase.SETTLED,
+                hasActiveSourceScrolled = false,
+                isOffscreenDissolving = false,
+            ),
+        )
+        assertTrue(
+            shouldSuppressLibrarySubPageTopBarBackdropForAlbumZoom(
+                isActive = true,
+                phase = com.amplayer.navidrome.core.jelly.JellyZoomPhase.CLOSING,
+                hasActiveSourceScrolled = false,
+                isOffscreenDissolving = false,
+            ),
+        )
+        assertFalse(
+            shouldSuppressLibrarySubPageTopBarBackdropForAlbumZoom(
+                isActive = true,
+                phase = com.amplayer.navidrome.core.jelly.JellyZoomPhase.CLOSING,
+                hasActiveSourceScrolled = true,
+                isOffscreenDissolving = false,
+            ),
+        )
+        assertFalse(
+            shouldSuppressLibrarySubPageTopBarBackdropForAlbumZoom(
+                isActive = true,
+                phase = com.amplayer.navidrome.core.jelly.JellyZoomPhase.CLOSING,
+                hasActiveSourceScrolled = false,
+                isOffscreenDissolving = true,
+            ),
+        )
+        assertFalse(
+            shouldSuppressLibrarySubPageTopBarBackdropForAlbumZoom(
+                isActive = false,
+                phase = com.amplayer.navidrome.core.jelly.JellyZoomPhase.SETTLED,
+                hasActiveSourceScrolled = false,
+                isOffscreenDissolving = false,
+            ),
+        )
+        assertFalse(
+            shouldSuppressLibrarySubPageTopBarBackdropForAlbumZoom(
+                isActive = true,
+                phase = com.amplayer.navidrome.core.jelly.JellyZoomPhase.OPENING,
+                hasActiveSourceScrolled = false,
+                isOffscreenDissolving = false,
+            ),
+        )
+    }
 }

@@ -87,9 +87,37 @@ class PlayerAndLyricsAutomationIssue68Test {
             "player.lyrics.share.save_gallery",
             "player.lyrics.share.system_send",
             "player.lyrics.share.status",
+            "player.subview.header.current",
+            "player.subview.header.more",
         )
         for (id in expectedBridgeIds) {
             assertTrue("Expected '$id' in PLAYER_TARGET_IDS", id in AppUiAutomationHostBridge.PLAYER_TARGET_IDS)
         }
+    }
+
+    @Test
+    fun `state provider exposes themeMode animated artwork preferences and effectiveReduceMotion in hostExtras`() {
+        val provider = AppAutomationStateProvider(
+            activeServerIdProvider = { ServerId("local:local-1") },
+            sessionEpochProvider = { 5L },
+            playbackStateProvider = { PlaybackUiState() },
+            currentRouteProvider = { "home" },
+            themeModeProvider = { "oled_black" },
+            animatedArtworkPrefsProvider = {
+                com.amplayer.navidrome.data.AnimatedArtworkPrefsSnapshot(
+                    enabled = true,
+                    wifiOnly = false,
+                    externalSourceEnabled = true,
+                )
+            },
+            effectiveReduceMotionProvider = { true },
+        )
+
+        val extras = provider.currentHostState().extras
+        assertEquals("oled_black", extras[AppAutomationStateProvider.EXTRA_THEME_MODE])
+        assertEquals("true", extras[AppAutomationStateProvider.EXTRA_ANIMATED_ARTWORK_ENABLED])
+        assertEquals("false", extras[AppAutomationStateProvider.EXTRA_ANIMATED_ARTWORK_WIFI_ONLY])
+        assertEquals("true", extras[AppAutomationStateProvider.EXTRA_ANIMATED_ARTWORK_EXTERNAL_ENABLED])
+        assertEquals("true", extras[AppAutomationStateProvider.EXTRA_EFFECTIVE_REDUCE_MOTION])
     }
 }

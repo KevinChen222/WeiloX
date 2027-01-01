@@ -56,7 +56,7 @@
 - **典型 UI 目标注册约定**：
   - **专辑与歌单详情**：统一注册 `library.album.detail.{back,share,more,play,shuffle,artist,track,track_more}` 与 `library.playlist.detail.{play,shuffle}`；首页 Hero 卡片注册 `home.hero.card` 并与 `home.section.item` 走真实点击/Zoom 导航，严禁静默空转。
   - **歌词开关与分享歌词弹层**：歌词页悬浮/底栏开关挂载 `player.lyrics.toggle_{translation,romanization}`（支持 `read`/`click`/`toggle`/`enable`/`disable`，并在 `/v1/state` 同步暴露 `lyricsShow*`/`lyricsHas*`）；分享歌词弹层统一挂载 `player.lyrics.share.{sheet,close,selector,line,theme,toggle_translation,save_gallery,system_send,status}` 与 `dismiss`（`back`/`button`），明确区别于 `player.lyrics.controls_sheet`（歌词设置弹层）。
-  - **全屏播放页语义收起与快捷切源**：全屏播放页挂载 `player.collapse` 并支持 `act --arg player --extra action:s:dismiss` 触发真实收起过渡动效（可联动 `capture:s:video`）；快捷切源弹层为每个音源项暴露 `servers.quick_switcher.item`（支持 `entryId`/`serverId`/`title`）。
+  - **全屏播放页语义收起、快捷切源与预测性返回**：全屏播放页挂载 `player.collapse` 并支持 `act --arg player --extra action:s:dismiss` 触发真实收起过渡动效（可联动 `capture:s:video`）；快捷切源弹层为每个音源项暴露 `servers.quick_switcher.item`（支持 `entryId`/`serverId`/`title`）；任何接入 `BackHandler` / `PredictiveBackHandler` 的路由或全屏页均可通过 `act --arg ui.viewport --extra action:s:edge_back`（`edge` / `peakProgress` / `releaseMode=commit|cancel`）经 `ComponentActivity.onBackPressedDispatcher` 闭环验证（不依赖会被 Android 14–17 `InputDispatcher` 拦截的 `drag(startXFrac=0.01)`，且内置根页防退出守卫与 `dagger.Lazy` 懒加载）。
 
 ### 3.4 准确的条件 `reachable` 与实时 `/v1/state` 可观测性
 - 将实时的 `enabled`、`checked`、`selected`、`entryId` 与 `occurrence` 传入 `automationTarget`。
@@ -75,6 +75,10 @@
 1. **诊断数据源、单源直读与 `wait`/`assert` SPI**：接入受 `DiagnosticsGate` 门控的 `@IntoSet DiagnosticsSource`（当 `activeGateMask == 0` 时零开销）；新注册的源自动被 `DiagnosticsSnapshotReader` 暴露至 `GET /v1/diagnostics/snapshot/<sourceId>` 与 `diagnostics.snapshot` 工具，并可供 `UiWaitConditionEvaluator` 扩展声明式 `wait`/`assert` 条件（如 `playback_state`、`position_gte_ms`、`scrobble_delivered_gte`、`scrobble_pending_eq`、`drm_prewarm_hits_gte`）。同时将结构化脱敏事件与 `requestId` 写入 `logs.jsonl` / `plugin.logs`，严禁泄漏 Cookie、Token、`userVariables` 或 `sourcePayloadJson`。
 2. **插件契约与测试钩子（6 文件强制对齐）**：新增或修改 `:core:source` 插件钩子、Facet 或 `SourceCapabilities` 时，必须遵循 [PLUGIN_TESTING_REFERENCE.md](./PLUGIN_TESTING_REFERENCE.md) 中的 6 文件强制同步清单（同步更新 `docs/plugin-sdk/weilox-plugin.d.ts`、`PluginHookRegistry.kt`、`PluginTestHookCatalog.kt`、宿主运行时 SPI 分发器、`docs/plugin-sdk/demo-plugin-pkg` 及中英双语插件指南），并通过 `PluginTestingFrameworkCoverageGuardTest`、`:core:plugin-runtime:testPluginContract` 与 `plugin.*` 工具完成验证（详见 [PLUGIN_TESTING_GUIDE.md](./PLUGIN_TESTING_GUIDE.md)）。
 3. **业务工具与窄宿主 SPI**：若通过 `@IntoSet AutomationToolContributor` 暴露新的宿主审计工具（如 `source.activate`、`diagnostics.snapshot`、`scrobble.*`、`playback.control`），须在 `:core:automation` 定义 `@BindsOptionalOf` 窄 SPI（如 `SourceActivationSpi`、`ScrobbleAutomationSpi`、`PlaybackControlSpi`），在 `:app` 绑定实现，并声明精确的 `requiredScopes` 与 `ToolSideEffectLevel`。
+4. **R8 Full Mode 协程状态机、冷启动爆炸半径与 Release APK 冒烟防线**：
+   - **协程状态机防 `VerifyError` 红线**：`verifyJvm`（HotSpot JVM）与 `:app:assembleDebugAndroidTest`（未开 R8）**均不覆盖 R8 Full Mode + ART 字节码验证**。严禁在单个 `suspend fun` 的 `try/finally` 块内同时叠加多个循环、多路 early `return` 与大量跨挂起点局部变量（容易触发 Kotlin 协程状态机 + R8 寄存器分配生成未定义寄存器拷贝，导致 Release 包在 ART 上抛出 `java.lang.VerifyError`）；统一将跨挂起状态收敛进轻量状态对象（如 `DragLoopState`），并将循环体拆为独立小 `suspend fun`，使 `try/finally` 仅包裹单一挂起点且内部零 early `return`。
+   - **收窄 `Application.onCreate()` 爆炸半径**：非首屏必需的自动化/测试专用重型执行器优先通过 `dagger.Lazy<T>`（或按需解析）延迟实例化，避免在 `AmPlayerApp.onCreate()` 急加载阶段拖死主进程冷启动。
+   - **Release R8 产包交付前冒烟**：凡新增或大改复杂 `suspend fun` 或改动 `Application.onCreate()` 单例依赖链，交付真机 QA 前必须对 GitHub Actions 产出的 **Release R8 APK** 用 `dexdump -d` 复核目标类与 `ContinuationImpl` 零非法寄存器路径，并在真机/模拟器首步执行冷启动 + `content read .../v1/capabilities` 冒烟确认 `0 VerifyError` 后再展开完整套件。
 
 ---
 
@@ -103,4 +107,5 @@
 - [ ] **L1 必选**：每个局部弹层/对话框已屏蔽底层语义（`clearAndSetSemantics`）、调用 `RegisterAutomationOverlay(...)` 接入返回关闭，并为自身控件挂载 `automationTarget`。
 - [ ] **L1 必选**：条件 `reachable`、实时 `enabled`/`checked`/`selected` 与 `/v1/state`（模式/加载/空态/错误/降级/多实例/迁移状态）准确暴露；鉴权、凭据与破坏性控件均已标记 `protectedFromMutation = true`。
 - [ ] **L2 按需**：核心渲染/动效/播放管线或插件契约变动已接入 `DiagnosticsGate` 门控的 `@IntoSet DiagnosticsSource` / 脱敏日志与 `plugin.test.*` 覆盖，零敏感信息泄漏。
+- [ ] **R8 与冷启动安全**：新增/大改 `suspend fun` 不在 `try/finally` 内叠加多循环 + 多路 early `return` + 高局部状态；重型自动化执行器不无故拖累 `AmPlayerApp.onCreate()`；交付 Release R8 QA 包前已复核字节码/冷启动冒烟（`0 VerifyError` 且 `/v1/capabilities` 可达）。
 - [ ] **优先验证闭环**：在模拟器或已授权设备上验收 UI/状态/诊断或安装测试插件时，已优先通过 `content://com.amplayer.navidrome.debug` 与 `content://com.amplayer.navidrome.plugins`（流式推送 `.wlxplugin`）完成闭环验证。

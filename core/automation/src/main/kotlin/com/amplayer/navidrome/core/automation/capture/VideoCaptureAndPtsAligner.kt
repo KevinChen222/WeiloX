@@ -3,7 +3,6 @@ package com.amplayer.navidrome.core.automation.capture
 import android.media.MediaCodecList
 import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsCaptureStatuses
 import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsErrorCodes
-import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsStepEntry
 import com.amplayer.navidrome.core.automation.transport.DebugProviderResponses
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import java.io.BufferedOutputStream
@@ -12,10 +11,8 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.util.zip.CRC32
-import kotlin.math.abs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.encodeToString
 
 /**
  * Probes whether device `screenrecord` binary and video encoder support exist.
@@ -31,6 +28,19 @@ fun interface ScreenrecordAvailabilityProbe {
  */
 fun interface SyncMarkerAlignmentVerifier {
     fun verifyOffsetMs(mp4File: File, track: Mp4TrackExtraction): Long?
+
+    fun verifyAlignment(
+        mp4File: File,
+        track: Mp4TrackExtraction,
+        context: SyncMarkerVerificationContext,
+    ): SyncMarkerVerificationResult {
+        val offset = verifyOffsetMs(mp4File, track)
+        return if (offset != null) {
+            SyncMarkerVerificationResult.Verified(signedOffsetMs = offset)
+        } else {
+            SyncMarkerVerificationResult.Failed(SyncMarkerAlignmentAlgorithm.REASON_VERIFIER_UNAVAILABLE)
+        }
+    }
 }
 
 /**
@@ -165,7 +175,7 @@ class VideoCaptureCoordinator(
 
     suspend fun ingestRecordingStream(
         inputStream: InputStream,
-        stepsProvider: suspend () -> Pair<List<DiagnosticsStepEntry>, Long>,
+        alignmentProvider: suspend () -> VideoAlignmentWindow,
         onFinalized: suspend (VideoIngestResult) -> Unit = {},
     ): VideoIngestResult {
         val barrier = synchronized(lock) {
@@ -186,7 +196,7 @@ class VideoCaptureCoordinator(
         stagingDir.mkdirs()
         val tempFile = File(stagingDir, ".tmp_screen_${System.nanoTime()}.mp4")
         try {
-            val outcome = processRecordingStream(inputStream, tempFile, stepsProvider)
+            val outcome = processRecordingStream(inputStream, tempFile, alignmentProvider)
             // Commit bundle updates BEFORE releasing ingestionBarrier so /v1/artifacts never races.
             runSuspendCatching { onFinalized(outcome) }
             return outcome
@@ -211,7 +221,7 @@ class VideoCaptureCoordinator(
     private suspend fun processRecordingStream(
         inputStream: InputStream,
         tempFile: File,
-        stepsProvider: suspend () -> Pair<List<DiagnosticsStepEntry>, Long>,
+        alignmentProvider: suspend () -> VideoAlignmentWindow,
     ): VideoIngestResult {
         if (isRedactedDropped()) {
             synchronized(lock) { videoRedactedDropped = true }
@@ -244,20 +254,32 @@ class VideoCaptureCoordinator(
             return VideoIngestResult.Rejected(extraction.errorCode, extraction.message)
         }
         val track = (extraction as Mp4ExtractionOutcome.Valid).track
-        val (steps, sessionDurationMs) = stepsProvider()
-
-        val verifiedOffsetMs = if (syncMarkerEnabled) {
-            runSuspendCatching { dependencies.syncMarkerVerifier.verifyOffsetMs(tempFile, track) }.getOrNull()
+        val alignmentWindow = alignmentProvider()
+        val syncResult = if (syncMarkerEnabled) {
+            val activatedMs = alignmentWindow.syncMarkerActivatedRelativeMs
+                ?: alignmentWindow.runStartedAtRelativeMs
+                ?: alignmentWindow.steps.minOfOrNull { it.tStartMs }
+                ?: 0L
+            val deactivatedMs = alignmentWindow.syncMarkerDeactivatedRelativeMs
+                ?: alignmentWindow.doneSignaledAtRelativeMs
+            val context = SyncMarkerVerificationContext(
+                activatedRelativeMs = activatedMs,
+                deactivatedRelativeMs = deactivatedMs,
+            )
+            runSuspendCatching {
+                dependencies.syncMarkerVerifier.verifyAlignment(tempFile, track, context)
+            }.getOrElse {
+                SyncMarkerVerificationResult.Failed(SyncMarkerAlignmentAlgorithm.REASON_DECODE_FAILED)
+            }
         } else {
             null
         }
         val (summary, indexJsonl) = VideoPtsAligner.buildVideoIndex(
             requestId = requestId,
             track = track,
-            steps = steps,
-            sessionDurationMs = sessionDurationMs,
+            alignmentWindow = alignmentWindow,
             syncMarkerEnabled = syncMarkerEnabled,
-            verifiedSyncOffsetMs = verifiedOffsetMs,
+            syncVerificationResult = syncResult,
         )
 
         val finalFile = File(stagingDir, StreamingDiagnosticsZipPackager.FILE_SCREEN_MP4)
@@ -374,89 +396,5 @@ class VideoCaptureCoordinator(
         private const val FTYP_HEADER_CHECK_BYTES: Int = 8
         private const val MIN_VALID_MP4_BYTES: Long = 12L
         private val SAFE_REASON_REGEX: Regex = Regex("[^A-Za-z0-9._:-]")
-    }
-}
-
-/**
- * Pure PTS alignment builder mapping extracted MP4 frame timestamps onto navigation steps and
- * serializing `video-index.jsonl` with honest sync-uncertainty bounds.
- */
-internal object VideoPtsAligner {
-
-    private const val DEFAULT_COARSE_SLACK_MS: Long = 50L
-
-    fun buildVideoIndex(
-        requestId: String,
-        track: Mp4TrackExtraction,
-        steps: List<DiagnosticsStepEntry>,
-        sessionDurationMs: Long,
-        syncMarkerEnabled: Boolean,
-        verifiedSyncOffsetMs: Long?,
-    ): Pair<VideoIndexSummaryRecord, String> {
-        val samples = track.samples
-        val intervals = if (samples.size > 1) samples.subList(1, samples.size).map { it.frameIntervalMs } else emptyList()
-        val avgIntervalMs = if (intervals.isEmpty()) 0.0 else intervals.average()
-        val minIntervalMs = intervals.minOrNull() ?: 0L
-        val maxIntervalMs = intervals.maxOrNull() ?: 0L
-        val keyFrameCount = samples.count { it.isKeyFrame }
-
-        val frameQuantizationMs = avgIntervalMs.toLong().coerceAtLeast(16L)
-        val useSyncMarker = syncMarkerEnabled && verifiedSyncOffsetMs != null
-        val syncMethod = if (useSyncMarker) {
-            VideoCaptureCoordinator.SYNC_METHOD_SYNC_MARKER
-        } else {
-            VideoCaptureCoordinator.SYNC_METHOD_COARSE_WINDOW
-        }
-        val syncUncertain = !useSyncMarker
-        val offsetMs: Long
-        val syncErrorMs: Long
-        if (useSyncMarker) {
-            offsetMs = verifiedSyncOffsetMs!!.coerceAtLeast(0L)
-            syncErrorMs = avgIntervalMs.toLong().coerceAtLeast(1L)
-        } else {
-            val windowDeltaMs = abs(track.durationMs - sessionDurationMs)
-            offsetMs = (track.durationMs - sessionDurationMs).coerceAtLeast(0L) / 2L
-            syncErrorMs = (windowDeltaMs / 2L + frameQuantizationMs + DEFAULT_COARSE_SLACK_MS)
-                .coerceAtLeast(frameQuantizationMs)
-        }
-
-        val summary = VideoIndexSummaryRecord(
-            requestId = requestId, mimeType = track.mimeType, width = track.width, height = track.height,
-            frameCount = samples.size, keyFrameCount = keyFrameCount, durationMs = track.durationMs,
-            avgFrameIntervalMs = avgIntervalMs, minFrameIntervalMs = minIntervalMs, maxFrameIntervalMs = maxIntervalMs,
-            syncMethod = syncMethod, syncUncertain = syncUncertain, syncErrorMs = syncErrorMs,
-            syncMarkerEnabled = syncMarkerEnabled,
-        )
-
-        val sb = StringBuilder(256 + steps.size * 128 + samples.size * 64)
-        sb.append(VideoIndexJson.encodeToString(summary)).append('\n')
-
-        for (step in steps) {
-            val mappedStartMs = (step.tStartMs + offsetMs).coerceAtLeast(0L)
-            val mappedEndMs = (step.tEndMs + offsetMs).coerceAtLeast(mappedStartMs)
-            val startIdx = samples.indexOfFirst { it.ptsMs >= mappedStartMs }.let { if (it < 0) samples.lastIndex else it }
-            val endIdx = samples.indexOfLast { it.ptsMs <= mappedEndMs }.let { if (it < startIdx) startIdx else it }
-            sb.append(
-                VideoIndexJson.encodeToString(
-                    VideoStepIndexRecord(
-                        stepIndex = step.step, action = step.action, tStartMs = step.tStartMs, tEndMs = step.tEndMs,
-                        frameRange = VideoFrameRange(startIdx, endIdx, samples[startIdx].ptsMs, samples[endIdx].ptsMs),
-                        syncMethod = syncMethod, syncUncertain = syncUncertain, syncErrorMs = syncErrorMs,
-                    ),
-                ),
-            ).append('\n')
-        }
-
-        for (sample in samples) {
-            sb.append(
-                VideoIndexJson.encodeToString(
-                    VideoFrameIndexRecord(
-                        index = sample.index, ptsMs = sample.ptsMs,
-                        frameIntervalMs = sample.frameIntervalMs, isKeyFrame = sample.isKeyFrame,
-                    ),
-                ),
-            ).append('\n')
-        }
-        return summary to sb.toString()
     }
 }

@@ -406,4 +406,103 @@ class NowPlayingPortraitStageModelsTest {
             Regex("@Stable\\s+internal\\s+data\\s+class\\s+NowPlayingPortraitStageActions\\b").containsMatchIn(modelsSource),
         )
     }
+
+    @Test
+    fun `computeDetailPanelContentAlpha delays dynamic open fade-in and fades out early on close while preserving static ramp`() {
+        // Static artwork (dynamicBlend = 0f) keeps legacy [0.08, 0.90] linear ramp in both directions.
+        for (closing in listOf(false, true)) {
+            assertEquals(0f, computeDetailPanelContentAlpha(0f, 0f, closing), 1e-5f)
+            assertEquals(0f, computeDetailPanelContentAlpha(0.08f, 0f, closing), 1e-5f)
+            assertEquals(0.5f, computeDetailPanelContentAlpha(0.49f, 0f, closing), 1e-4f)
+            assertEquals(1f, computeDetailPanelContentAlpha(0.90f, 0f, closing), 1e-5f)
+            assertEquals(1f, computeDetailPanelContentAlpha(1f, 0f, closing), 1e-5f)
+        }
+
+        // Dynamic artwork OPEN (0 -> 1): delayed fade-in across [0.62, 0.94] (strictly 0f for p <= 0.62).
+        assertEquals(0f, computeDetailPanelContentAlpha(0f, 1f, isClosingToControls = false), 1e-5f)
+        assertEquals(0f, computeDetailPanelContentAlpha(0.34f, 1f, isClosingToControls = false), 1e-5f)
+        assertEquals(0f, computeDetailPanelContentAlpha(0.62f, 1f, isClosingToControls = false), 1e-5f)
+        assertEquals(0.5f, computeDetailPanelContentAlpha(0.78f, 1f, isClosingToControls = false), 1e-3f)
+        assertEquals(1f, computeDetailPanelContentAlpha(0.94f, 1f, isClosingToControls = false), 1e-5f)
+        assertEquals(1f, computeDetailPanelContentAlpha(1f, 1f, isClosingToControls = false), 1e-5f)
+
+        // Dynamic artwork CLOSE (1 -> 0): early fade-out across [0.96, 0.70].
+        assertEquals(1f, computeDetailPanelContentAlpha(1f, 1f, isClosingToControls = true), 1e-5f)
+        assertEquals(1f, computeDetailPanelContentAlpha(0.96f, 1f, isClosingToControls = true), 1e-5f)
+        assertEquals(0.5f, computeDetailPanelContentAlpha(0.83f, 1f, isClosingToControls = true), 1e-3f)
+        assertEquals(0f, computeDetailPanelContentAlpha(0.70f, 1f, isClosingToControls = true), 1e-5f)
+        assertEquals(0f, computeDetailPanelContentAlpha(0f, 1f, isClosingToControls = true), 1e-5f)
+
+        // Intermediate blend smoothly interpolates between static and dynamic curves.
+        val staticAt70 = computeDetailPanelContentAlpha(0.70f, 0f, isClosingToControls = true)
+        val midBlendAt70 = computeDetailPanelContentAlpha(0.70f, 0.5f, isClosingToControls = true)
+        assertTrue(midBlendAt70 > 0f && midBlendAt70 < staticAt70)
+
+        // Non-finite inputs are safely clamped to [0, 1].
+        assertEquals(0f, computeDetailPanelContentAlpha(Float.NaN, 1f, isClosingToControls = false), 1e-5f)
+        assertEquals((0.20f - 0.08f) / 0.82f, computeDetailPanelContentAlpha(0.20f, Float.NaN, isClosingToControls = false), 1e-4f)
+    }
+
+    @Test
+    fun `D4_6 portrait morph helpers defer lyrics blur until threshold while activating slot immediately on sub-view morph`() {
+        val blurredLyrics = LyricsUiState(inactiveLineBlurEnabled = true)
+        val unblurredLyrics = LyricsUiState(inactiveLineBlurEnabled = false)
+
+        // Sub-view blur deferral threshold (0.88f): deferred below 0.88f or non-finite, cleared at/above 0.88f.
+        assertEquals(0.88f, LYRICS_SUBVIEW_BLUR_DEFER_THRESHOLD, 1e-6f)
+        assertTrue(isPortraitSubViewBlurDeferred(0f))
+        assertTrue(isPortraitSubViewBlurDeferred(0.50f))
+        assertTrue(isPortraitSubViewBlurDeferred(0.879f))
+        assertTrue(isPortraitSubViewBlurDeferred(Float.NaN))
+        assertTrue(isPortraitSubViewBlurDeferred(Float.NEGATIVE_INFINITY))
+        assertTrue(isPortraitSubViewBlurDeferred(Float.POSITIVE_INFINITY))
+        assertFalse(isPortraitSubViewBlurDeferred(0.88f))
+        assertFalse(isPortraitSubViewBlurDeferred(0.95f))
+        assertFalse(isPortraitSubViewBlurDeferred(1f))
+
+        // Unsettled expand morph or active sub-view blur deferral suppresses inactive-line blur; settled restores it cleanly.
+        assertFalse(resolvePortraitMorphLyricsState(blurredLyrics, isMorphSettled = false).inactiveLineBlurEnabled)
+        assertTrue(resolvePortraitMorphLyricsState(blurredLyrics, isMorphSettled = true).inactiveLineBlurEnabled)
+        assertFalse(
+            resolvePortraitMorphLyricsState(
+                blurredLyrics,
+                isMorphSettled = true,
+                isSubViewMorphing = isPortraitSubViewBlurDeferred(0.75f),
+            ).inactiveLineBlurEnabled,
+        )
+        assertTrue(
+            resolvePortraitMorphLyricsState(
+                blurredLyrics,
+                isMorphSettled = true,
+                isSubViewMorphing = isPortraitSubViewBlurDeferred(0.88f),
+            ).inactiveLineBlurEnabled,
+        )
+        assertEquals(unblurredLyrics, resolvePortraitMorphLyricsState(unblurredLyrics, isMorphSettled = false))
+        assertEquals(
+            unblurredLyrics,
+            resolvePortraitMorphLyricsState(unblurredLyrics, isMorphSettled = true, isSubViewMorphing = true),
+        )
+
+        // BUG-06: Lyrics slot stays active even while sub-view morphing is in progress once expanded + morph settled on LYRICS.
+        assertFalse(resolvePortraitLyricsSlotActive(isExpanded = true, isMorphSettled = false, subView = NowPlayingSubView.LYRICS))
+        assertFalse(resolvePortraitLyricsSlotActive(isExpanded = false, isMorphSettled = true, subView = NowPlayingSubView.LYRICS))
+        assertFalse(resolvePortraitLyricsSlotActive(isExpanded = true, isMorphSettled = true, subView = NowPlayingSubView.QUEUE))
+        assertFalse(resolvePortraitLyricsSlotActive(isExpanded = true, isMorphSettled = true, subView = NowPlayingSubView.CONTROLS))
+        assertTrue(
+            resolvePortraitLyricsSlotActive(
+                isExpanded = true,
+                isMorphSettled = true,
+                subView = NowPlayingSubView.LYRICS,
+                isSubViewMorphing = true,
+            ),
+        )
+        assertTrue(
+            resolvePortraitLyricsSlotActive(
+                isExpanded = true,
+                isMorphSettled = true,
+                subView = NowPlayingSubView.LYRICS,
+                isSubViewMorphing = false,
+            ),
+        )
+    }
 }

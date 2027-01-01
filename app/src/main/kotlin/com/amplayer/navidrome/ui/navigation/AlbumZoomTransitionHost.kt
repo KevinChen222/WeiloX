@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
@@ -26,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -40,11 +42,14 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.CompositingStrategy as GraphicsCompositingStrategy
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.CompositingStrategy
@@ -57,7 +62,6 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -65,7 +69,9 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -78,8 +84,7 @@ import coil3.memory.MemoryCache
 import coil3.toBitmap
 import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuPreviewScrimAlpha
 import com.amplayer.navidrome.ui.artwork.AlbumZoomDynamicTallCardBackdrop
-import com.amplayer.navidrome.ui.artwork.resolveAlbumZoomSharedArtworkCornerPx
-import com.amplayer.navidrome.ui.artwork.resolveAlbumZoomSharedArtworkRect
+import com.amplayer.navidrome.ui.artwork.rememberAnimatedArtworkRuntime
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmImmersiveColorBackdrop
@@ -94,6 +99,8 @@ import com.amplayer.navidrome.core.designsystem.cover.resolveMemoryCacheHitForCa
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler
+import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
 import com.amplayer.navidrome.core.jelly.JellyPhysics
 import com.amplayer.navidrome.core.jelly.JellyZoomFrame
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
@@ -103,10 +110,12 @@ import com.amplayer.navidrome.ui.HeroAlbumCardBottomBlurBackdrop
 import com.amplayer.navidrome.ui.HeroAlbumCardEditorialOverlay
 import com.amplayer.navidrome.ui.common.podcast
 import com.amplayer.navidrome.ui.rememberAmbientArtwork
+import com.amplayer.navidrome.ui.rememberHighRefreshBurstController
 import com.amplayer.navidrome.ui.resolveAlbumBackdropFallback
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import ui.feice.mochi.anim.mochiReduceMotion
 
 /**
  * Hardware analytic rounded-rectangle clip (`Outline.Rounded`) for the zooming album card.
@@ -179,10 +188,154 @@ internal data class AlbumZoomHeroPreview(
 )
 
 internal val LocalAlbumZoomHeroPreview = compositionLocalOf<AlbumZoomHeroPreview?> { null }
+internal val LocalAlbumZoomSuppressDynamicStageBacking = compositionLocalOf<(() -> Boolean)?> { null }
+
+@Immutable
+private data class DynamicMorphCoverSpec(
+    val sharedCoverPainter: Painter?,
+    val isPodcastTarget: Boolean,
+    val title: String,
+    val placeholderColor: Color,
+    val placeholderTint: Color,
+    val sourceBorderColor: Color,
+    val heroBorderColor: Color,
+    val hasEditorialOverlay: Boolean,
+    val baseSizeDp: Dp,
+    val dynamicFrame: ImageBitmap,
+    val dynamicMargins: VideoEdgeMargins,
+    val backingColor: Color,
+    val fullHeight: Dp,
+    val viewportAspect: Float,
+)
+
+/**
+ * Single-contour morph box shared by opaque 1:1 static C2 (`alpha ≡ 1.0f`) and dynamic C0
+ * (paused frame / Frame-0 poster + melt) clipped inside the exact same `morphCoverRect` +
+ * `morphCornerPx` envelope for zero nested edges, `combinedCoverOpacity ≡ 1.0f`, zero `Offscreen`
+ * FBO, and zero per-frame `RenderEffect` blur overhead at 120Hz.
+ */
+@Composable
+private fun DynamicMorphCoverLayer(
+    spec: DynamicMorphCoverSpec,
+    isActiveProvider: () -> Boolean,
+    containerAlphaProvider: () -> Float,
+    frameProvider: () -> JellyZoomFrame,
+    morphRectProvider: () -> Rect,
+    morphCornerPxProvider: () -> Float,
+    handoffProvider: () -> AlbumZoomDynamicHandoffAlphas,
+    effectiveVisualProgressProvider: () -> Float,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.fillMaxSize().graphicsLayer {
+            if (!isActiveProvider()) { clip = false; alpha = 0f; return@graphicsLayer }
+            val a = containerAlphaProvider()
+            if (a <= 0.001f) { clip = false; alpha = 0f; return@graphicsLayer }
+            shape = AnalyticZoomCardShape(morphRectProvider(), morphCornerPxProvider())
+            clip = true; alpha = a
+        }.drawWithContent {
+            drawContent()
+            if (!isActiveProvider()) return@drawWithContent
+            val outerAlpha = containerAlphaProvider()
+            if (outerAlpha <= 0.001f) return@drawWithContent
+            val staticVisibility = (1f - handoffProvider().dynamicFrameAlpha).coerceIn(0f, 1f)
+            if (staticVisibility <= 0.001f) return@drawWithContent
+            val effectiveP = effectiveVisualProgressProvider()
+            val borderT = JellyPhysics.smoothstep(effectiveP.coerceIn(0f, 1f))
+            val shadowStrength = computeAlbumHeroShadowStrength(effectiveP)
+            val resolvedBorder = lerpColor(spec.sourceBorderColor, spec.heroBorderColor, borderT)
+            val borderAlpha = if (spec.isPodcastTarget) resolvedBorder.alpha * outerAlpha * staticVisibility
+            else resolvedBorder.alpha * outerAlpha * staticVisibility * if (spec.hasEditorialOverlay) shadowStrength else (0.35f + 0.65f * shadowStrength)
+            if (borderAlpha <= 0.001f) return@drawWithContent
+            val rect = morphRectProvider()
+            val r = morphCornerPxProvider().coerceIn(0f, minOf(rect.width, rect.height) * 0.5f)
+            drawRoundRect(
+                color = resolvedBorder.copy(alpha = borderAlpha), topLeft = rect.topLeft, size = rect.size,
+                cornerRadius = CornerRadius(r, r), style = Stroke(width = (if (spec.isPodcastTarget) 1.dp else 0.5.dp).toPx()),
+            )
+        },
+    ) {
+        Box(
+            modifier = Modifier.size(spec.baseSizeDp).graphicsLayer {
+                if (!isActiveProvider()) { alpha = 0f; return@graphicsLayer }
+                val a = morphRectProvider()
+                val baseW = size.width.coerceAtLeast(1f); val baseH = size.height.coerceAtLeast(1f)
+                val uScale = maxOf(a.width / baseW, a.height / baseH).coerceIn(0.05f, 4f)
+                transformOrigin = TransformOrigin(0.5f, 0.5f)
+                translationX = a.center.x - baseW * 0.5f; translationY = a.center.y - baseH * 0.5f
+                scaleX = uScale; scaleY = uScale; alpha = 1f
+            }.then(if (spec.sharedCoverPainter == null) Modifier.background(spec.placeholderColor) else Modifier),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (spec.sharedCoverPainter == null) {
+                Image(
+                    painter = rememberVectorPainter(if (spec.isPodcastTarget) WeiloMochiIcons.podcast(selected = false) else AmIcons.MusicNote),
+                    contentDescription = null, colorFilter = ColorFilter.tint(spec.placeholderTint),
+                    modifier = Modifier.size(spec.baseSizeDp * 0.42f),
+                )
+            } else {
+                Image(
+                    painter = spec.sharedCoverPainter, contentDescription = spec.title,
+                    contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        AlbumZoomDynamicTallCardBackdrop(
+            frameBitmap = spec.dynamicFrame, edgeMargins = spec.dynamicMargins, backingColor = spec.backingColor,
+            fullHeight = spec.fullHeight, viewportAspect = spec.viewportAspect, frameProvider = frameProvider, includeBacking = true,
+            frameAlphaProvider = { if (isActiveProvider()) handoffProvider().dynamicFrameAlpha else 0f },
+            meltOverlayAlphaProvider = { if (isActiveProvider()) handoffProvider().meltOverlayAlpha else 0f },
+        )
+    }
+}
+
+internal const val ALBUM_ZOOM_CLOSING_DETAIL_RECORD_SCALE: Float = 0.5f
+
+internal fun resolveAlbumZoomClosingDetailRecordSize(
+    viewportSize: IntSize, recordScale: Float = ALBUM_ZOOM_CLOSING_DETAIL_RECORD_SCALE,
+): IntSize {
+    if (viewportSize.width <= 0 || viewportSize.height <= 0) return IntSize.Zero
+    val safeScale = if (recordScale.isFinite()) recordScale.coerceIn(0.25f, 1f) else 1f
+    return IntSize((viewportSize.width * safeScale).roundToInt().coerceAtLeast(1), (viewportSize.height * safeScale).roundToInt().coerceAtLeast(1))
+}
+
+internal fun shouldActivateAlbumZoomHighRefreshBurst(
+    isZoomTransitioning: Boolean, hasPredictiveBackPreCapturedFrame: Boolean,
+): Boolean = isZoomTransitioning || hasPredictiveBackPreCapturedFrame
+
+/**
+ * Resolves the top-chrome alpha forwarded to `AlbumDetailScreen` inside Layer B: holds `1f`
+ * throughout `CLOSING` because `closingDetailLayer` (`Layer C`) already fades the entire captured
+ * foreground smoothly via `detailAlpha`, eliminating `968x124` offscreen allocs & `540x1170` dirtying.
+ */
+internal fun resolveAlbumZoomDetailTopChromeAlpha(
+    isSessionActive: Boolean,
+    isHandingOffToNavPush: Boolean,
+    isClosing: Boolean,
+    frameTopChromeAlpha: Float,
+): Float = if (!isSessionActive) 0f else if (isHandingOffToNavPush || isClosing) 1f else frameTopChromeAlpha
+
+internal fun shouldResetClosingDetailLayerCapture(
+    isClosing: Boolean,
+    isPredictiveBackPreWarm: Boolean,
+): Boolean = !isClosing && !isPredictiveBackPreWarm
+
+internal fun shouldRecordClosingDetailLayer(
+    widthPx: Int,
+    heightPx: Int,
+    hasRecorded: Boolean,
+    recordedSize: IntSize,
+    currentSize: IntSize,
+    recordedWithSuppressedBacking: Boolean,
+    suppressNow: Boolean,
+): Boolean = widthPx > 0 && heightPx > 0 &&
+    (!hasRecorded || recordedSize != currentSize || recordedWithSuppressedBacking != suppressNow)
 
 private class ClosingDetailRecordState {
     var hasRecorded: Boolean by mutableStateOf(false)
-    var recordedSize: IntSize = IntSize.Zero
+    var preWarmFlushed: Boolean by mutableStateOf(false)
+    var recordedSize: IntSize = IntSize.Zero; var recordedScaleX: Float = 1f; var recordedScaleY: Float = 1f
+    var recordedWithSuppressedBacking: Boolean = false
 }
 
 internal fun shouldFetchZoomDetailUpgrade(
@@ -255,13 +408,15 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
     val dockScrollSignal = LocalAmDockBackdropScrollSignal.current
     val albumZoomSignalKey = remember { Any() }
     val isZoomTransitioning = controller.isTransitioning || controller.retiringFlights.isNotEmpty()
-    // Pause behind-dock GPU luminance readbacks (`probeLayer.toImageBitmap()`) while album zoom
-    // transitions are active so no mid-flight GPU pipeline stall drops frames.
+    val isHighRefreshBurstActive = shouldActivateAlbumZoomHighRefreshBurst(isZoomTransitioning, controller.hasPredictiveBackPreCapturedFrame)
+    val highRefreshBurstController = rememberHighRefreshBurstController()
     DisposableEffect(dockScrollSignal, albumZoomSignalKey, isZoomTransitioning) {
         dockScrollSignal?.setSourceScrolling(albumZoomSignalKey, isZoomTransitioning)
-        onDispose {
-            dockScrollSignal?.clearSource(albumZoomSignalKey)
-        }
+        onDispose { dockScrollSignal?.clearSource(albumZoomSignalKey) }
+    }
+    DisposableEffect(highRefreshBurstController, isHighRefreshBurstActive) {
+        highRefreshBurstController.setBurstActive(isHighRefreshBurstActive)
+        onDispose { highRefreshBurstController.setBurstActive(false) }
     }
 
     // Layer D (zIndex = 1.8f, 0 pointerInput, ALWAYS MOUNTED): Replays the pre-recorded & frozen
@@ -283,34 +438,21 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                 }
             }
             .graphicsLayer {
+                compositingStrategy = GraphicsCompositingStrategy.ModulateAlpha
                 val topChromeKey = controller.activeAnchor?.topChromeKey
-                if (
-                    topChromeKey == null ||
-                    !controller.shouldProxySourceTopChrome(topChromeKey)
-                ) {
-                    alpha = 0f
-                    return@graphicsLayer
-                }
+                if (topChromeKey == null || !controller.shouldProxySourceTopChrome(topChromeKey)) { alpha = 0f; return@graphicsLayer }
                 alpha = controller.currentSourceTopChromeAlpha()
             }
             .drawBehind {
                 val topChromeKey = controller.activeAnchor?.topChromeKey ?: return@drawBehind
-                if (!controller.shouldProxySourceTopChrome(topChromeKey)) {
-                    return@drawBehind
-                }
-                if (controller.currentSourceTopChromeAlpha() <= 0.001f) {
-                    return@drawBehind
-                }
-                if (controller.isTransitioning) {
+                if (!controller.shouldProxySourceTopChrome(topChromeKey) || controller.currentSourceTopChromeAlpha() <= 0.001f) return@drawBehind
+                if (controller.isTransitioning && !controller.shouldFreezeSourceTopChromeBackdrop(topChromeKey)) {
                     @Suppress("UNUSED_VARIABLE")
                     val observedOffset = controller.offsetPx
                 }
-                val chromeState = controller.resolveSourceTopChrome(topChromeKey)
-                    ?: return@drawBehind
+                val chromeState = controller.resolveSourceTopChrome(topChromeKey) ?: return@drawBehind
                 if (!chromeState.hasRecorded) return@drawBehind
-                val dx = chromeState.originInRoot.x - layerDOriginInRoot.x
-                val dy = chromeState.originInRoot.y - layerDOriginInRoot.y
-                translate(left = dx, top = dy) {
+                translate(left = chromeState.originInRoot.x - layerDOriginInRoot.x, top = chromeState.originInRoot.y - layerDOriginInRoot.y) {
                     drawLayer(chromeState.layer)
                 }
             },
@@ -348,24 +490,11 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
     // statusBars + 74dp top offset, or PodcastDetailScreen's centered 220dp cover at
     // statusBars + TopOffset + ControlRowHeight + 10dp, until onHeroArtworkBoundsChanged reports.
     val isActivePodcast = controller.activeTarget is AlbumZoomTarget.PodcastTarget
-    val defaultHeroSizePx = if (isActivePodcast) {
-        with(density) { 220.dp.toPx() }
-    } else {
-        (fullW * 0.677f).coerceIn(with(density) { 240.dp.toPx() }, with(density) { 304.dp.toPx() })
-    }
-    val defaultHeroTopPx = if (isActivePodcast) {
-        statusBarTopPx + with(density) {
-            (AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight + 10.dp).toPx()
-        }
-    } else {
-        statusBarTopPx + with(density) { 74.dp.toPx() }
-    }
-    val defaultHeroRect = Rect(
-        left = (fullW - defaultHeroSizePx) * 0.5f,
-        top = defaultHeroTopPx,
-        right = (fullW + defaultHeroSizePx) * 0.5f,
-        bottom = defaultHeroTopPx + defaultHeroSizePx,
-    )
+    val defaultHeroSizePx = if (isActivePodcast) with(density) { 220.dp.toPx() }
+    else (fullW * 0.677f).coerceIn(with(density) { 240.dp.toPx() }, with(density) { 304.dp.toPx() })
+    val defaultHeroTopPx = if (isActivePodcast) statusBarTopPx + with(density) { (AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight + 10.dp).toPx() }
+    else statusBarTopPx + with(density) { 74.dp.toPx() }
+    val defaultHeroRect = Rect((fullW - defaultHeroSizePx) * 0.5f, defaultHeroTopPx, (fullW + defaultHeroSizePx) * 0.5f, defaultHeroTopPx + defaultHeroSizePx)
 
     val bottomChromeExclusionPx = with(density) { (LocalAmBottomChromePadding.current - 12.dp).coerceAtLeast(0.dp).toPx() }
     SideEffect {
@@ -399,23 +528,11 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
             val retiringShadowPainter = remember { AmGaussianShadowPainter() }
             val retiringIsPodcast = flight.target is AlbumZoomTarget.PodcastTarget
             val retiringHeroRect = flight.heroArtworkBoundsInRoot ?: defaultHeroRect
-            val retiringBaseSizeDp = with(density) {
-                retiringHeroRect.width.coerceAtLeast(1f).toDp()
-            }
+            val retiringBaseSizeDp = with(density) { retiringHeroRect.width.coerceAtLeast(1f).toDp() }
             val retiringCoverPainter = flight.coverPainter
             val retiringCardBackingColor = flight.cardBackingColor
-            val retiringSourceBorderColor = if (flight.anchor.editorialOverlay != null) {
-                Color.Transparent
-            } else {
-                colors.artworkBorder
-            }
-            val retiringHeroBorderColor = if (retiringIsPodcast) {
-                colors.artworkBorder
-            } else if (flight.isLightBackdrop) {
-                Color.Black.copy(alpha = 0.05f)
-            } else {
-                Color.White.copy(alpha = 0.10f)
-            }
+            val retiringSourceBorderColor = if (flight.anchor.editorialOverlay != null) Color.Transparent else colors.artworkBorder
+            val retiringHeroBorderColor = if (retiringIsPodcast) colors.artworkBorder else if (flight.isLightBackdrop) Color.Black.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.10f)
 
             Box(
                 modifier = Modifier
@@ -433,161 +550,79 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                     },
             ) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            val frame = currentRetiringFrame()
-                            val backingAlpha = if (frame.clipContainer) {
-                                frame.cardBackgroundAlpha * flight.dissolveAlpha
-                            } else {
-                                0f
-                            }
-                            if (backingAlpha <= 0.001f) {
-                                clip = false
-                                alpha = 0f
-                            } else {
-                                shape = AnalyticZoomCardShape(
-                                    rect = frame.containerRect,
-                                    cornerRadiusPx = frame.containerCornerRadiusPx,
-                                )
-                                clip = true
-                                alpha = backingAlpha
-                            }
-                        }
-                        .then(
-                            if (retiringCardBackingColor.alpha > 0.001f) {
-                                Modifier.background(retiringCardBackingColor)
-                            } else {
-                                Modifier
-                            },
-                        ),
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        compositingStrategy = GraphicsCompositingStrategy.ModulateAlpha
+                        val frame = currentRetiringFrame()
+                        val backingAlpha = if (frame.clipContainer) frame.cardBackgroundAlpha * flight.dissolveAlpha else 0f
+                        if (backingAlpha <= 0.001f) { clip = false; alpha = 0f }
+                        else { shape = AnalyticZoomCardShape(frame.containerRect, frame.containerCornerRadiusPx); clip = true; alpha = backingAlpha }
+                    }.then(if (retiringCardBackingColor.alpha > 0.001f) Modifier.background(retiringCardBackingColor) else Modifier),
                 )
 
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            val frame = currentRetiringFrame()
-                            if (frame.clipContainer) {
-                                shape = AnalyticZoomCardShape(
-                                    rect = frame.containerRect,
-                                    cornerRadiusPx = frame.containerCornerRadiusPx,
-                                )
-                                clip = true
-                            } else {
-                                clip = false
-                            }
-                        },
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        val frame = currentRetiringFrame()
+                        if (frame.clipContainer) {
+                            shape = AnalyticZoomCardShape(frame.containerRect, frame.containerCornerRadiusPx); clip = true
+                        } else clip = false
+                    },
                 ) {
                     if (!retiringIsPodcast) {
                         Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .drawBehind {
-                                    val frame = currentRetiringFrame()
-                                    val effectiveAlpha = if (frame.isSharedArtworkVisible) {
-                                        frame.sharedArtworkAlpha * flight.dissolveAlpha
-                                    } else {
-                                        0f
-                                    }
-                                    if (effectiveAlpha <= 0.002f) return@drawBehind
-                                    val shadowStrength = computeAlbumHeroShadowStrength(
-                                        controller.resolveRetiringEffectiveVisualProgress(flight),
-                                    )
-                                    if (shadowStrength <= 0.002f) return@drawBehind
-                                    retiringShadowPainter.draw(
-                                        drawScope = this,
-                                        rect = frame.artworkRect,
-                                        cornerRadiusPx = frame.artworkCornerDp.dp.toPx(),
-                                        blurRadiusPx = 22.dp.toPx() * shadowStrength,
-                                        offsetYPx = 10.dp.toPx() * shadowStrength,
-                                        alpha = (if (flight.isLightBackdrop) 0.34f else 0.42f) *
-                                            shadowStrength * effectiveAlpha,
-                                    )
-                                },
+                            modifier = Modifier.fillMaxSize().drawBehind {
+                                val frame = currentRetiringFrame()
+                                val effectiveAlpha = if (frame.isSharedArtworkVisible) frame.sharedArtworkAlpha * flight.dissolveAlpha else 0f
+                                if (effectiveAlpha <= 0.002f) return@drawBehind
+                                val shadowStrength = computeAlbumHeroShadowStrength(controller.resolveRetiringEffectiveVisualProgress(flight))
+                                if (shadowStrength <= 0.002f) return@drawBehind
+                                retiringShadowPainter.draw(
+                                    drawScope = this, rect = frame.artworkRect, cornerRadiusPx = frame.artworkCornerDp.dp.toPx(),
+                                    blurRadiusPx = 22.dp.toPx() * shadowStrength, offsetYPx = 10.dp.toPx() * shadowStrength,
+                                    alpha = (if (flight.isLightBackdrop) 0.34f else 0.42f) * shadowStrength * effectiveAlpha,
+                                )
+                            },
                         )
                     }
 
                     Box(
-                        modifier = Modifier
-                            .size(retiringBaseSizeDp)
+                        modifier = Modifier.size(retiringBaseSizeDp)
                             .graphicsLayer {
                                 val frame = currentRetiringFrame()
-                                val effectiveAlpha = if (frame.isSharedArtworkVisible) {
-                                    frame.sharedArtworkAlpha * flight.dissolveAlpha
-                                } else {
-                                    0f
-                                }
-                                if (effectiveAlpha <= 0.001f) {
-                                    alpha = 0f
-                                } else {
+                                val effectiveAlpha = if (frame.isSharedArtworkVisible) frame.sharedArtworkAlpha * flight.dissolveAlpha else 0f
+                                if (effectiveAlpha <= 0.001f) alpha = 0f
+                                else {
                                     val a = frame.artworkRect
-                                    val baseW = size.width.coerceAtLeast(1f)
-                                    val baseH = size.height.coerceAtLeast(1f)
+                                    val baseW = size.width.coerceAtLeast(1f); val baseH = size.height.coerceAtLeast(1f)
                                     val uScale = (maxOf(a.width, a.height) / baseW).coerceIn(0.05f, 3f)
-                                    val clipW = (a.width / uScale).coerceIn(1f, baseW)
-                                    val clipH = (a.height / uScale).coerceIn(1f, baseH)
-                                    val clipLeft = (baseW - clipW) * 0.5f
-                                    val clipTop = (baseH - clipH) * 0.5f
-                                    val preScaleCornerPx = (frame.artworkCornerDp.dp.toPx() / uScale)
-                                        .coerceIn(0f, minOf(clipW, clipH) * 0.5f)
+                                    val clipW = (a.width / uScale).coerceIn(1f, baseW); val clipH = (a.height / uScale).coerceIn(1f, baseH)
+                                    val clipLeft = (baseW - clipW) * 0.5f; val clipTop = (baseH - clipH) * 0.5f
+                                    val preScaleCornerPx = (frame.artworkCornerDp.dp.toPx() / uScale).coerceIn(0f, minOf(clipW, clipH) * 0.5f)
                                     transformOrigin = TransformOrigin(0.5f, 0.5f)
-                                    translationX = a.center.x - baseW * 0.5f
-                                    translationY = a.center.y - baseH * 0.5f
-                                    scaleX = uScale
-                                    scaleY = uScale
-                                    shape = AnalyticZoomCardShape(
-                                        left = clipLeft,
-                                        top = clipTop,
-                                        right = clipLeft + clipW,
-                                        bottom = clipTop + clipH,
-                                        cornerRadiusPx = preScaleCornerPx,
-                                    )
-                                    clip = true
-                                    alpha = effectiveAlpha
+                                    translationX = a.center.x - baseW * 0.5f; translationY = a.center.y - baseH * 0.5f
+                                    scaleX = uScale; scaleY = uScale
+                                    shape = AnalyticZoomCardShape(clipLeft, clipTop, clipLeft + clipW, clipTop + clipH, preScaleCornerPx)
+                                    clip = true; alpha = effectiveAlpha
                                 }
                             }
-                            .then(
-                                if (retiringCoverPainter == null) {
-                                    Modifier.background(colors.artworkPlaceholder)
-                                } else {
-                                    Modifier
-                                },
-                            )
+                            .then(if (retiringCoverPainter == null) Modifier.background(colors.artworkPlaceholder) else Modifier)
                             .drawWithContent {
                                 drawContent()
                                 val frame = currentRetiringFrame()
-                                val effectiveAlpha = if (frame.isSharedArtworkVisible) {
-                                    frame.sharedArtworkAlpha * flight.dissolveAlpha
-                                } else {
-                                    0f
-                                }
+                                val effectiveAlpha = if (frame.isSharedArtworkVisible) frame.sharedArtworkAlpha * flight.dissolveAlpha else 0f
                                 if (effectiveAlpha <= 0.001f) return@drawWithContent
                                 val a = frame.artworkRect
-                                val baseW = size.width.coerceAtLeast(1f)
-                                val baseH = size.height.coerceAtLeast(1f)
+                                val baseW = size.width.coerceAtLeast(1f); val baseH = size.height.coerceAtLeast(1f)
                                 val uScale = (maxOf(a.width, a.height) / baseW).coerceIn(0.05f, 3f)
-                                val clipW = (a.width / uScale).coerceIn(1f, baseW)
-                                val clipH = (a.height / uScale).coerceIn(1f, baseH)
-                                val clipLeft = (baseW - clipW) * 0.5f
-                                val clipTop = (baseH - clipH) * 0.5f
-                                val preScaleCornerPx = (frame.artworkCornerDp.dp.toPx() / uScale)
-                                    .coerceIn(0f, minOf(clipW, clipH) * 0.5f)
-                                val borderT = JellyPhysics.smoothstep(
-                                    controller.resolveRetiringEffectiveVisualProgress(flight).coerceIn(0f, 1f),
-                                )
-                                val resolvedBorder = lerpColor(
-                                    retiringSourceBorderColor,
-                                    retiringHeroBorderColor,
-                                    borderT,
-                                )
+                                val clipW = (a.width / uScale).coerceIn(1f, baseW); val clipH = (a.height / uScale).coerceIn(1f, baseH)
+                                val clipLeft = (baseW - clipW) * 0.5f; val clipTop = (baseH - clipH) * 0.5f
+                                val preScaleCornerPx = (frame.artworkCornerDp.dp.toPx() / uScale).coerceIn(0f, minOf(clipW, clipH) * 0.5f)
+                                val borderT = JellyPhysics.smoothstep(controller.resolveRetiringEffectiveVisualProgress(flight).coerceIn(0f, 1f))
+                                val resolvedBorder = lerpColor(retiringSourceBorderColor, retiringHeroBorderColor, borderT)
                                 val borderAlpha = resolvedBorder.alpha * effectiveAlpha
                                 if (borderAlpha <= 0.001f) return@drawWithContent
                                 drawRoundRect(
-                                    color = resolvedBorder.copy(alpha = borderAlpha),
-                                    topLeft = Offset(clipLeft, clipTop),
-                                    size = Size(clipW, clipH),
-                                    cornerRadius = CornerRadius(preScaleCornerPx, preScaleCornerPx),
+                                    color = resolvedBorder.copy(alpha = borderAlpha), topLeft = Offset(clipLeft, clipTop),
+                                    size = Size(clipW, clipH), cornerRadius = CornerRadius(preScaleCornerPx, preScaleCornerPx),
                                     style = Stroke(width = (if (retiringIsPodcast) 1.dp else 0.5.dp).toPx() / uScale),
                                 )
                             },
@@ -595,78 +630,39 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                     ) {
                         if (retiringCoverPainter == null) {
                             Image(
-                                painter = rememberVectorPainter(
-                                    if (retiringIsPodcast) {
-                                        WeiloMochiIcons.podcast(selected = false)
-                                    } else {
-                                        AmIcons.MusicNote
-                                    },
-                                ),
-                                contentDescription = null,
-                                colorFilter = ColorFilter.tint(colors.labelTertiary),
+                                painter = rememberVectorPainter(if (retiringIsPodcast) WeiloMochiIcons.podcast(selected = false) else AmIcons.MusicNote),
+                                contentDescription = null, colorFilter = ColorFilter.tint(colors.labelTertiary),
                                 modifier = Modifier.size(retiringBaseSizeDp * 0.42f),
                             )
                         } else {
-                            Image(
-                                painter = retiringCoverPainter,
-                                contentDescription = flight.target.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                            Image(painter = retiringCoverPainter, contentDescription = flight.target.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                         }
                     }
 
                     val editorialOverlay = flight.anchor.editorialOverlay
                     if (editorialOverlay != null) {
-                        val overlayWidthDp = with(density) {
-                            flight.anchor.boundsInRoot.width.coerceAtLeast(1f).toDp()
-                        }
-                        val overlayHeightDp = with(density) {
-                            flight.anchor.boundsInRoot.height.coerceAtLeast(1f).toDp()
-                        }
+                        val overlayWidthDp = with(density) { flight.anchor.boundsInRoot.width.coerceAtLeast(1f).toDp() }
+                        val overlayHeightDp = with(density) { flight.anchor.boundsInRoot.height.coerceAtLeast(1f).toDp() }
                         Box(
-                            modifier = Modifier
-                                .size(width = overlayWidthDp, height = overlayHeightDp)
-                                .graphicsLayer {
-                                    val frame = currentRetiringFrame()
-                                    val overlayAlpha = if (frame.isSharedArtworkVisible) {
-                                        frame.sourceOverlayAlpha * flight.dissolveAlpha
-                                    } else {
-                                        0f
-                                    }
-                                    if (overlayAlpha <= 0.001f) {
-                                        alpha = 0f
-                                    } else {
-                                        val a = frame.artworkRect
-                                        val boxW = size.width.coerceAtLeast(1f)
-                                        val boxH = size.height.coerceAtLeast(1f)
-                                        val uScale = (a.width / boxW).coerceIn(0.05f, 3f)
-                                        val clipH = (a.height / uScale).coerceIn(1f, boxH)
-                                        val clipTop = (boxH - clipH).coerceAtLeast(0f)
-                                        val preScaleCornerPx = (frame.artworkCornerDp.dp.toPx() / uScale)
-                                            .coerceIn(0f, minOf(boxW, clipH) * 0.5f)
-                                        transformOrigin = TransformOrigin(0.5f, 1f)
-                                        translationX = a.center.x - boxW * 0.5f
-                                        translationY = a.bottom - boxH
-                                        scaleX = uScale
-                                        scaleY = uScale
-                                        shape = AnalyticZoomCardShape(
-                                            left = 0f,
-                                            top = clipTop,
-                                            right = boxW,
-                                            bottom = boxH,
-                                            cornerRadiusPx = preScaleCornerPx,
-                                        )
-                                        clip = true
-                                        alpha = overlayAlpha
-                                    }
-                                },
+                            modifier = Modifier.size(width = overlayWidthDp, height = overlayHeightDp).graphicsLayer {
+                                val frame = currentRetiringFrame()
+                                val overlayAlpha = if (frame.isSharedArtworkVisible) frame.sourceOverlayAlpha * flight.dissolveAlpha else 0f
+                                if (overlayAlpha <= 0.001f) alpha = 0f
+                                else {
+                                    val a = frame.artworkRect
+                                    val boxW = size.width.coerceAtLeast(1f); val boxH = size.height.coerceAtLeast(1f)
+                                    val uScale = (a.width / boxW).coerceIn(0.05f, 3f)
+                                    val clipH = (a.height / uScale).coerceIn(1f, boxH); val clipTop = (boxH - clipH).coerceAtLeast(0f)
+                                    val preScaleCornerPx = (frame.artworkCornerDp.dp.toPx() / uScale).coerceIn(0f, minOf(boxW, clipH) * 0.5f)
+                                    transformOrigin = TransformOrigin(0.5f, 1f)
+                                    translationX = a.center.x - boxW * 0.5f; translationY = a.bottom - boxH
+                                    scaleX = uScale; scaleY = uScale
+                                    shape = AnalyticZoomCardShape(0f, clipTop, boxW, boxH, preScaleCornerPx)
+                                    clip = true; alpha = overlayAlpha
+                                }
+                            },
                         ) {
-                            HeroAlbumCardEditorialOverlay(
-                                overlay = editorialOverlay,
-                                hasBlurBackdrop = false,
-                                modifier = Modifier.align(Alignment.BottomCenter),
-                            )
+                            HeroAlbumCardEditorialOverlay(overlay = editorialOverlay, hasBlurBackdrop = false, modifier = Modifier.align(Alignment.BottomCenter))
                         }
                     }
                 }
@@ -706,73 +702,47 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         }
         val effectiveCardBackingColor = zoomAlbumBackdrop?.backgroundColor ?: colors.bgCanvas
         val effectiveCardIsLightBackdrop = zoomAlbumBackdrop?.isLightBackdrop ?: !colors.isDark
-
-        val originalCover = remember(target.targetKey, target.coverArtId) {
-            target.toCoverRequest(CoverArtTier.ORIGINAL)
-        }
-        val detailCover = remember(target.targetKey, target.coverArtId) {
-            target.toCoverRequest(CoverArtTier.DETAIL_640)
-        }
-        val matchedCacheHit = remember(context, target.targetKey, target.coverArtId) {
-            resolveTargetMemoryCacheHit(context = context, target = target)
-        }
-        val syncCachedCoverPainter: Painter? = remember(context, matchedCacheHit, anchor.sourceKey, detailCover) {
-            val fromCache = matchedCacheHit?.image?.let { img ->
-                runCatching { img.asPainter(context) }.getOrNull()
+        val reduceMotion = mochiReduceMotion()
+        val animatedArtworkRuntime = if (target is AlbumZoomTarget.AlbumTarget) rememberAnimatedArtworkRuntime() else null
+        val preloadedWarmHit = remember(animatedArtworkRuntime, target.targetKey, reduceMotion) {
+            if (reduceMotion) null else (target as? AlbumZoomTarget.AlbumTarget)?.let {
+                animatedArtworkRuntime?.lookupCachedSync(it.album, includePoster = true, loadPosterFromRamOnly = true)
             }
-            fromCache ?: controller.resolveSourceCoverPainter(anchor.sourceKey)
-                ?: detailCover?.cachedHeroPreview(context)?.asPainter(context)
+        }
+        val preloadedDynamicBackingColor = remember(preloadedWarmHit?.edgeSample) {
+            preloadedWarmHit?.edgeSample?.let(AnimatedArtworkEdgeSampler::buildAlbumDetailMeltSpec)?.stableBackdropColor
+        }
+
+        val originalCover = remember(target.targetKey, target.coverArtId) { target.toCoverRequest(CoverArtTier.ORIGINAL) }
+        val detailCover = remember(target.targetKey, target.coverArtId) { target.toCoverRequest(CoverArtTier.DETAIL_640) }
+        val matchedCacheHit = remember(context, target.targetKey, target.coverArtId) { resolveTargetMemoryCacheHit(context = context, target = target) }
+        val syncCachedCoverPainter: Painter? = remember(context, matchedCacheHit, anchor.sourceKey, detailCover) {
+            val fromCache = matchedCacheHit?.image?.let { img -> runCatching { img.asPainter(context) }.getOrNull() }
+            fromCache ?: controller.resolveSourceCoverPainter(anchor.sourceKey) ?: detailCover?.cachedHeroPreview(context)?.asPainter(context)
         }
         val placeholderRequest = remember(context, target.targetKey, target.coverArtId, syncCachedCoverPainter) {
-            if (syncCachedCoverPainter == null) {
-                target.toCoverRequest(CoverArtTier.GRID_400)
-                    ?.toCoilImageRequest(context = context, crossfadeMillis = 0)
-            } else {
-                null
-            }
+            if (syncCachedCoverPainter == null) target.toCoverRequest(CoverArtTier.GRID_400)?.toCoilImageRequest(context = context, crossfadeMillis = 0) else null
         }
         val detailRequest = remember(context, originalCover?.stableCacheKey, detailCover?.stableCacheKey, matchedCacheHit?.key?.key) {
-            if (
-                shouldFetchZoomDetailUpgrade(
-                    matchedCacheKeyName = matchedCacheHit?.key?.key,
-                    originalCacheKey = originalCover?.stableCacheKey,
-                    detailCacheKey = detailCover?.stableCacheKey,
-                )
-            ) {
+            if (shouldFetchZoomDetailUpgrade(matchedCacheHit?.key?.key, originalCover?.stableCacheKey, detailCover?.stableCacheKey)) {
                 detailCover?.toCoilImageRequest(context = context, crossfadeMillis = 0)
-            } else {
-                null
-            }
+            } else null
         }
         val loadedPreviewPainter = if (placeholderRequest != null) {
-            val state by rememberAsyncImagePainter(placeholderRequest, contentScale = ContentScale.Crop)
-                .state.collectAsState()
+            val state by rememberAsyncImagePainter(placeholderRequest, contentScale = ContentScale.Crop).state.collectAsState()
             (state as? AsyncImagePainter.State.Success)?.painter
-        } else {
-            syncCachedCoverPainter
-        }
+        } else syncCachedCoverPainter
         val loadedDetailPainter = if (detailRequest != null) {
-            val state by rememberAsyncImagePainter(detailRequest, contentScale = ContentScale.Crop)
-                .state.collectAsState()
+            val state by rememberAsyncImagePainter(detailRequest, contentScale = ContentScale.Crop).state.collectAsState()
             (state as? AsyncImagePainter.State.Success)?.painter
-        } else {
-            null
-        }
+        } else null
         // Both layers use the same decoded artwork until the hero's higher tier is available.
         val sharedCoverPainter = loadedDetailPainter ?: loadedPreviewPainter
         val heroPreview = (originalCover ?: detailCover)?.let { cover ->
-            AlbumZoomHeroPreview(
-                coverKey = cover.stableCacheKey,
-                painter = sharedCoverPainter,
-                artworkIdentityKey = cover.artworkIdentityKey,
-            )
+            AlbumZoomHeroPreview(coverKey = cover.stableCacheKey, painter = sharedCoverPainter, artworkIdentityKey = cover.artworkIdentityKey)
         }
         SideEffect {
-            if (
-                controller.isSessionActive(sessionId) &&
-                sharedCoverPainter != null &&
-                controller.activeCoverPainter !== sharedCoverPainter
-            ) {
+            if (controller.isSessionActive(sessionId) && sharedCoverPainter != null && controller.activeCoverPainter !== sharedCoverPainter) {
                 controller.activeCoverPainter = sharedCoverPainter
             }
             if (controller.isSessionActive(sessionId)) {
@@ -781,124 +751,164 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
             }
         }
         val sharedShadowPainter = remember { AmGaussianShadowPainter() }
-
-        val closingDetailLayer = rememberGraphicsLayer().apply {
-            compositingStrategy = CompositingStrategy.Offscreen
-        }
+        val closingDetailLayer = rememberGraphicsLayer().apply { compositingStrategy = CompositingStrategy.Offscreen }
         val closingDetailRecorded = remember { ClosingDetailRecordState() }
+        val measuredHeroRect = controller.heroArtworkBoundsInRoot?.takeIf { !it.isEmpty } ?: defaultHeroRect
+        val baseSizeDp = with(density) { measuredHeroRect.width.coerceAtLeast(1f).toDp() }
+        val resolvedOpeningScrimAlpha = anchor.openingScrimAlpha ?: resolveAmContextMenuPreviewScrimAlpha(colors.isDark)
 
-        val measuredHeroRect = controller.heroArtworkBoundsInRoot?.takeIf { !it.isEmpty }
-            ?: defaultHeroRect
-
-        val resolvedOpeningScrimAlpha = anchor.openingScrimAlpha
-            ?: resolveAmContextMenuPreviewScrimAlpha(colors.isDark)
-
-        fun currentFrame(): JellyZoomFrame =
-            controller.resolveCurrentFrame(openingScrimAlpha = resolvedOpeningScrimAlpha)
-                ?: JellyZoomTransitionMath.computeFrame(
-                    rawProgress = controller.progress,
-                    offsetPx = controller.offsetPx,
-                    phase = controller.phase,
-                    sourceArtworkRect = Rect.Zero,
-                    fullViewportRect = fullRect,
-                    targetHeroArtworkRect = measuredHeroRect,
-                    sourceCornerDp = anchor.cornerRadiusDp,
-                    screenCornerRadiusPx = screenCornerRadiusPx,
-                    densityPxPerDp = density.density,
-                )
-
+        val isOpening = controller.phase == JellyZoomPhase.OPENING
+        val isDraggingOrCanceling = controller.phase == JellyZoomPhase.DRAGGING || controller.phase == JellyZoomPhase.CANCELING
         val isClosing = controller.phase == JellyZoomPhase.CLOSING
+        val isDragDismissClosing = isClosing && controller.closingOriginRect != null
+        val isReversingFromTightClose = isOpening && controller.reversingFromTightClose
+        val isClosingFromMidOpen = isClosing && controller.closingFromMidOpen
         val isHandingOffToNavPush = controller.isHandingOffToNavPush
         val isClosingDetailFadeActive = controller.isClosingDetailFadeActive
-        val shouldMountDetailContent = !isClosing || isClosingDetailFadeActive
+        val effectiveDynamicBlend = when {
+            isClosing && controller.closingFromScrolledHero -> 0f
+            controller.activeDynamicArtworkProgress > 0.002f -> controller.activeDynamicArtworkProgress
+            isOpening && preloadedWarmHit?.posterBitmap != null -> 1f
+            else -> 0f
+        }
+        val effectiveDynamicFrame = controller.activeDynamicFrameBitmap ?: if (isOpening) preloadedWarmHit?.posterBitmap else null
+        val effectiveDynamicMargins = if (controller.activeDynamicArtworkProgress > 0.002f) controller.activeDynamicEdgeMargins
+        else (preloadedWarmHit?.edgeMargins ?: controller.activeDynamicEdgeMargins)
+        val effectiveDynamicBacking = controller.activeDynamicBackdropColor ?: if (isOpening) preloadedDynamicBackingColor else null
+        val hasDynamicOpeningCard = isOpening && effectiveDynamicFrame != null && effectiveDynamicBlend > 0.002f
+        val hasDynamicDragCard = isDraggingOrCanceling && effectiveDynamicFrame != null && effectiveDynamicBlend > 0.002f
+        val hasDynamicClosingCard = isClosing && !controller.closingFromScrolledHero && effectiveDynamicFrame != null && effectiveDynamicBlend > 0.002f
+        val isPredictiveBackPreWarm = !isClosing && !isOpening && !isDraggingOrCanceling && controller.hasPredictiveBackPreCapturedFrame &&
+            !controller.closingFromScrolledHero && effectiveDynamicFrame != null && effectiveDynamicBlend > 0.002f
+        val isDynamicFullBleed = hasDynamicOpeningCard || hasDynamicDragCard || hasDynamicClosingCard
+        val shouldMountDetailContent = shouldKeepAlbumDetailMountedDuringClose(isClosing, isClosingDetailFadeActive, hasDynamicClosingCard, controller.isOffscreenDissolving)
+
+        fun currentFrame(): JellyZoomFrame =
+            controller.resolveCurrentFrame(openingScrimAlpha = resolvedOpeningScrimAlpha, isDynamicFullBleedOverride = isDynamicFullBleed)
+                ?: JellyZoomTransitionMath.computeFrame(
+                    rawProgress = controller.progress, offsetPx = controller.offsetPx, phase = controller.phase,
+                    sourceArtworkRect = Rect.Zero, fullViewportRect = fullRect, targetHeroArtworkRect = measuredHeroRect,
+                    sourceCornerDp = anchor.cornerRadiusDp, screenCornerRadiusPx = screenCornerRadiusPx,
+                    densityPxPerDp = density.density, isDynamicFullBleed = isDynamicFullBleed,
+                )
+        val dynamicVideoAspect = remember(effectiveDynamicFrame) {
+            effectiveDynamicFrame?.takeIf { it.height > 0 }?.let { it.width.toFloat() / it.height.toFloat() }
+        }
+        val dynamicStageFraction = remember(dynamicVideoAspect, fullW, fullH) {
+            AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(dynamicVideoAspect, fullW / fullH, isNowPlaying = false)
+        }
+        val sourceBorderColor = if (anchor.editorialOverlay != null) Color.Transparent else colors.artworkBorder
+        val heroBorderColor = if (isPodcastTarget) colors.artworkBorder else if (effectiveCardIsLightBackdrop) Color.Black.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.10f)
+        val heroShadowBaseAlpha = if (effectiveCardIsLightBackdrop) 0.34f else 0.42f
+        fun currentDynamicOpenProgress(): Float = if (isClosing) controller.progress else controller.effectiveVisualProgress
+        fun currentDynamicHandoff(): AlbumZoomDynamicHandoffAlphas = evaluateAlbumZoomDynamicHandoff(
+            currentDynamicOpenProgress(), effectiveDynamicBlend, isOpening, isDraggingOrCanceling, isClosing,
+            isDragDismissClosing = isDragDismissClosing, reversingFromTightClose = isReversingFromTightClose, closingFromMidOpen = isClosingFromMidOpen,
+        )
+        fun currentDynamicBackingAlpha(): Float = computeAlbumZoomDynamicBackingAlpha(
+            currentDynamicOpenProgress(), effectiveDynamicBlend, isOpening, isDraggingOrCanceling, isClosing,
+            isDragDismissClosing = isDragDismissClosing, reversingFromTightClose = isReversingFromTightClose, closingFromMidOpen = isClosingFromMidOpen,
+        )
+        fun currentMorphCoverRect(frame: JellyZoomFrame): Rect = resolveAlbumZoomDynamicMorphCoverRect(
+            frame, currentDynamicOpenProgress(), effectiveDynamicBlend, controller.phase, fullH, dynamicStageFraction,
+            anchor.boundsInRoot, isDragDismissClosing, isReversingFromTightClose, isClosingFromMidOpen,
+        )
+        fun currentMorphCornerPx(frame: JellyZoomFrame, densityPx: Float): Float = resolveAlbumZoomDynamicMorphCornerPx(
+            frame, currentDynamicOpenProgress(), densityPx, effectiveDynamicBlend, controller.phase,
+            isDragDismissClosing, isReversingFromTightClose, isClosingFromMidOpen,
+        )
+        val recordingSuppressedPreWarm = remember { booleanArrayOf(false) }
+        val suppressDynamicStageBackingProvider: () -> Boolean = remember(
+            controller, sessionId, hasDynamicClosingCard, hasDynamicDragCard, hasDynamicOpeningCard, isReversingFromTightClose, isHandingOffToNavPush,
+        ) {
+            {
+                if (recordingSuppressedPreWarm[0]) true
+                else if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) false
+                else shouldSuppressAlbumDetailDynamicStageBacking(
+                    hasDynamicClosingCard = hasDynamicClosingCard, hasDynamicOpeningCard = hasDynamicOpeningCard,
+                    openProgress = controller.effectiveVisualProgress, reversingFromTightClose = isReversingFromTightClose,
+                    hasDynamicDragCard = hasDynamicDragCard,
+                )
+            }
+        }
         SideEffect {
-            if (!isClosing) {
-                closingDetailRecorded.hasRecorded = false
-                closingDetailRecorded.recordedSize = IntSize.Zero
+            if (shouldResetClosingDetailLayerCapture(isClosing, isPredictiveBackPreWarm)) {
+                closingDetailRecorded.hasRecorded = false; closingDetailRecorded.preWarmFlushed = false
+                closingDetailRecorded.recordedSize = IntSize.Zero; closingDetailRecorded.recordedWithSuppressedBacking = false
+            }
+        }
+        LaunchedEffect(isPredictiveBackPreWarm, closingDetailRecorded.hasRecorded) {
+            if (isPredictiveBackPreWarm && closingDetailRecorded.hasRecorded && !closingDetailRecorded.preWarmFlushed) {
+                withFrameNanos {}; withFrameNanos {}; closingDetailRecorded.preWarmFlushed = true
             }
         }
 
         // Layer A (zIndex = 0.5f, 0 pointerInput): Backdrop dim scrim + clipped full-bleed album
-        // gradient backing beneath the detail screen and shared cover.
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .zIndex(0.5f)
-                .clipToBounds(),
-        ) {
+        // backing (plus single-contour C2 + C0 morph on hot-cached OPENING p < 0.64).
+        Box(modifier = Modifier.fillMaxSize().zIndex(0.5f).clipToBounds()) {
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
+                modifier = Modifier.fillMaxSize()
                     .graphicsLayer {
-                        if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) {
-                            alpha = 0f
-                        } else {
-                            alpha = currentFrame().backdropScrimAlpha * controller.dissolveAlpha
-                        }
+                        compositingStrategy = GraphicsCompositingStrategy.ModulateAlpha
+                        alpha = if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) 0f
+                        else currentFrame().backdropScrimAlpha * controller.dissolveAlpha
                     }
                     .background(Color.Black),
             )
-
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) {
-                            clip = false
-                            alpha = 0f
-                            return@graphicsLayer
-                        }
-                        val clipRect = currentFrame().viewportClipRect
-                        if (clipRect != null) {
-                            shape = AnalyticViewportClipShape(clipRect)
-                            clip = true
-                        } else {
-                            clip = false
-                        }
-                        alpha = 1f
-                    },
+                modifier = Modifier.fillMaxSize().graphicsLayer {
+                    if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) { clip = false; alpha = 0f; return@graphicsLayer }
+                    val clipRect = currentFrame().viewportClipRect
+                    if (clipRect != null) { shape = AnalyticViewportClipShape(clipRect); clip = true } else clip = false
+                    alpha = 1f
+                },
             ) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) {
-                                clip = false
-                                alpha = 0f
-                                return@graphicsLayer
-                            }
-                            val frame = currentFrame()
-                            val hideLayerABackingForDynamicClose = isClosing &&
-                                controller.activeDynamicArtworkProgress > 0.002f &&
-                                controller.activeDynamicFrameBitmap != null
-                            val backingAlpha = if (frame.clipContainer && !hideLayerABackingForDynamicClose) {
-                                frame.cardBackgroundAlpha * controller.dissolveAlpha
-                            } else 0f
-                            if (backingAlpha <= 0.001f) {
-                                clip = false
-                                alpha = 0f
-                            } else {
-                                shape = AnalyticZoomCardShape(
-                                    rect = frame.containerRect,
-                                    cornerRadiusPx = frame.containerCornerRadiusPx,
-                                )
-                                clip = true
-                                alpha = backingAlpha
-                            }
-                        },
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) { clip = false; alpha = 0f; return@graphicsLayer }
+                        val frame = currentFrame()
+                        val containerAlpha = when {
+                            !frame.clipContainer || hasDynamicClosingCard -> 0f
+                            hasDynamicOpeningCard -> controller.dissolveAlpha
+                            else -> frame.cardBackgroundAlpha * controller.dissolveAlpha
+                        }
+                        if (containerAlpha <= 0.001f) { clip = false; alpha = 0f }
+                        else { shape = AnalyticZoomCardShape(frame.containerRect, frame.containerCornerRadiusPx); clip = true; alpha = containerAlpha }
+                    },
                 ) {
-                    val dynamicBacking = controller.activeDynamicBackdropColor
-                    val dynamicBlend = controller.activeDynamicArtworkProgress
-                    val dynamicFrame = controller.activeDynamicFrameBitmap
-                    if (dynamicBlend > 0.002f && (dynamicBacking != null || dynamicFrame != null)) {
-                        val blendedBacking = dynamicBacking?.let { lerpColor(effectiveCardBackingColor, it, dynamicBlend) } ?: effectiveCardBackingColor
-                        Box(Modifier.fillMaxSize().background(blendedBacking))
-                        if (!isClosing && dynamicFrame != null) {
+                    if (effectiveDynamicBlend > 0.002f && (effectiveDynamicBacking != null || effectiveDynamicFrame != null)) {
+                        val blendedBacking = effectiveDynamicBacking?.let { lerpColor(effectiveCardBackingColor, it, effectiveDynamicBlend) } ?: effectiveCardBackingColor
+                        Box(
+                            Modifier.fillMaxSize()
+                                .graphicsLayer {
+                                    compositingStrategy = GraphicsCompositingStrategy.ModulateAlpha
+                                    alpha = (if (hasDynamicOpeningCard) currentFrame().cardBackgroundAlpha else 1f) * currentDynamicBackingAlpha()
+                                }
+                                .background(blendedBacking),
+                        )
+                        if (hasDynamicOpeningCard && effectiveDynamicFrame != null) {
+                            DynamicMorphCoverLayer(
+                                spec = DynamicMorphCoverSpec(
+                                    sharedCoverPainter, isPodcastTarget, target.title, colors.artworkPlaceholder, colors.labelTertiary,
+                                    sourceBorderColor, heroBorderColor, anchor.editorialOverlay != null, baseSizeDp,
+                                    effectiveDynamicFrame, effectiveDynamicMargins, blendedBacking, this@AlbumZoomTransitionHost.maxHeight,
+                                    fullW / fullH,
+                                ),
+                                isActiveProvider = suppressDynamicStageBackingProvider,
+                                containerAlphaProvider = { currentFrame().let { if (it.isSharedArtworkVisible) it.sharedArtworkAlpha else 0f } },
+                                frameProvider = ::currentFrame,
+                                morphRectProvider = { currentMorphCoverRect(currentFrame()) },
+                                morphCornerPxProvider = { currentMorphCornerPx(currentFrame(), density.density) },
+                                handoffProvider = ::currentDynamicHandoff,
+                                effectiveVisualProgressProvider = { controller.effectiveVisualProgress },
+                            )
+                        } else if (!isClosing && effectiveDynamicFrame != null) {
                             AlbumZoomDynamicTallCardBackdrop(
-                                frameBitmap = dynamicFrame, edgeMargins = controller.activeDynamicEdgeMargins,
+                                frameBitmap = effectiveDynamicFrame, edgeMargins = effectiveDynamicMargins,
                                 backingColor = blendedBacking, fullHeight = this@AlbumZoomTransitionHost.maxHeight, viewportAspect = fullW / fullH,
-                                frameProvider = ::currentFrame, includeBacking = false,
-                                alphaProvider = { if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) 0f else controller.dynamicTallCardAlpha() },
+                                frameProvider = ::currentFrame, includeBacking = true,
+                                frameAlphaProvider = { if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) 0f else currentDynamicHandoff().dynamicFrameAlpha },
+                                meltOverlayAlphaProvider = { if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) 0f else currentDynamicHandoff().meltOverlayAlpha },
                             )
                         }
                     } else if (zoomAmbient != null && zoomAlbumBackdrop != null) {
@@ -919,17 +929,21 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         // close settle never triggers HitPathTracker dispatchCancel on active Layer 0 scrolls).
         if (isClosing && shouldMountDetailContent) {
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(-0.5f)
-                    .pointerInput(sessionId) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                event.changes.forEach { it.consume() }
-                            }
-                        }
-                    },
+                modifier = Modifier.fillMaxSize().zIndex(-0.5f).pointerInput(sessionId) {
+                    awaitPointerEventScope {
+                        while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                    }
+                },
+            )
+        }
+
+        if (isPredictiveBackPreWarm && !closingDetailRecorded.preWarmFlushed) {
+            Box(
+                modifier = Modifier.fillMaxSize().zIndex(-0.25f).drawBehind {
+                    if (closingDetailRecorded.hasRecorded) {
+                        scale(1f / closingDetailRecorded.recordedScaleX, 1f / closingDetailRecorded.recordedScaleY, pivot = Offset.Zero) { drawLayer(closingDetailLayer) }
+                    }
+                },
             )
         }
 
@@ -938,179 +952,116 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         // parks behind IosParallaxNavHost so 100% of touches pass straight to Layer 0, recording
         // its live display list into `closingDetailLayer` for Layer C until detailContentAlpha == 0f.
         if (shouldMountDetailContent) {
+            val isParkedClosingDetail = isClosing && !isClosingDetailFadeActive
             val detailHandoffBlocker = if (isHandingOffToNavPush) {
                 Modifier.pointerInput(sessionId) {
                     awaitPointerEventScope {
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            event.changes.forEach { it.consume() }
-                        }
+                        while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
                     }
                 }
-            } else {
-                Modifier
-            }
+            } else Modifier
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(if (isClosing) -1f else 1f)
-                    // Placed OUTSIDE all `.graphicsLayer`s so Layer B (`zIndex = -1f`) runs
-                    // synchronously inside `BoxWithConstraints`'s root draw pass BEFORE Layer C
-                    // (`zIndex = 1.5f`) replays `closingDetailLayer` on Frame 0 of `CLOSING`.
+                modifier = Modifier.fillMaxSize().zIndex(if (isClosing) -1f else 1f)
+                    .then(if (isParkedClosingDetail) Modifier.clearAndSetSemantics {} else Modifier)
+                    .clipToBounds()
+                    .graphicsLayer {
+                        if (!controller.isSessionActive(sessionId) || isClosing || isHandingOffToNavPush) { clip = false; return@graphicsLayer }
+                        val clipRect = currentFrame().viewportClipRect
+                        if (clipRect != null) { shape = AnalyticViewportClipShape(clipRect); clip = true } else clip = false
+                    }
+                    .graphicsLayer {
+                        if (!controller.isSessionActive(sessionId) || isClosing || isHandingOffToNavPush) { clip = false; return@graphicsLayer }
+                        val frame = currentFrame()
+                        if (frame.clipContainer) { shape = AnalyticZoomCardShape(frame.containerRect, frame.containerCornerRadiusPx); clip = true } else clip = false
+                    }
+                    .graphicsLayer {
+                        if (!controller.isSessionActive(sessionId)) { alpha = 0f; return@graphicsLayer }
+                        if (isClosing) { translationX = 0f; translationY = 0f; scaleX = 1f; scaleY = 1f; alpha = if (isClosingDetailFadeActive) 1f else 0f; return@graphicsLayer }
+                        if (isHandingOffToNavPush) {
+                            translationX = -(size.width * 0.24f) * controller.readNavPushProgress()
+                            translationY = 0f; scaleX = 1f; scaleY = 1f; alpha = 1f; return@graphicsLayer
+                        }
+                        val frame = currentFrame()
+                        if (!frame.clipContainer) {
+                            translationX = 0f; translationY = 0f; scaleX = 1f; scaleY = 1f; alpha = 1f
+                        } else {
+                            val effectiveScale = frame.contentScale * frame.contentZoom
+                            transformOrigin = TransformOrigin(0.5f, 0f)
+                            translationX = frame.containerRect.center.x - size.width * 0.5f; translationY = frame.containerRect.top
+                            scaleX = effectiveScale; scaleY = effectiveScale; alpha = frame.detailContentAlpha
+                        }
+                    }
+                    // Placed INSIDE Layer B's `.graphicsLayer`s (0 intermediate OwnedLayers before
+                    // `AlbumDetailScreen`'s `backingVisibilityModifier`) so predictive-back lead-in
+                    // records a 100% transparent foreground into `closingDetailLayer` while Pass 2
+                    // draws the live crisp 1080p stage, letting Commit Frame 0 skip re-recording.
                     .drawWithCache {
-                        val widthPx = size.width.roundToInt()
-                        val heightPx = size.height.roundToInt()
-                        val currentSize = IntSize(widthPx, heightPx)
+                        val widthPx = size.width.roundToInt(); val heightPx = size.height.roundToInt(); val currentSize = IntSize(widthPx, heightPx)
                         onDrawWithContent {
                             if (!controller.isSessionActive(sessionId)) return@onDrawWithContent
                             if (isClosing) {
-                                val alreadyRecorded = Snapshot.withoutReadObservation {
-                                    closingDetailRecorded.hasRecorded
-                                }
+                                if (!isClosingDetailFadeActive) return@onDrawWithContent
+                                val alreadyRecorded = Snapshot.withoutReadObservation { closingDetailRecorded.hasRecorded }
+                                val suppressNow = Snapshot.withoutReadObservation { suppressDynamicStageBackingProvider() }
                                 if (
-                                    widthPx > 0 &&
-                                    heightPx > 0 &&
-                                    (!alreadyRecorded || closingDetailRecorded.recordedSize != currentSize) &&
-                                    Snapshot.withoutReadObservation {
-                                        currentFrame().detailContentAlpha > 0.001f
-                                    }
+                                    shouldRecordClosingDetailLayer(widthPx, heightPx, alreadyRecorded, closingDetailRecorded.recordedSize, currentSize, closingDetailRecorded.recordedWithSuppressedBacking, suppressNow) &&
+                                    Snapshot.withoutReadObservation { currentFrame().detailContentAlpha > 0.001f }
                                 ) {
-                                    closingDetailLayer.record(size = currentSize) {
-                                        this@onDrawWithContent.drawContent()
-                                    }
-                                    closingDetailRecorded.recordedSize = currentSize
-                                    closingDetailRecorded.hasRecorded = true
+                                    val recSize = resolveAlbumZoomClosingDetailRecordSize(currentSize)
+                                    val sx = recSize.width.toFloat() / widthPx.toFloat(); val sy = recSize.height.toFloat() / heightPx.toFloat()
+                                    closingDetailLayer.record(size = recSize) { scale(sx, sy, pivot = Offset.Zero) { this@onDrawWithContent.drawContent() } }
+                                    closingDetailRecorded.recordedSize = currentSize; closingDetailRecorded.recordedScaleX = sx; closingDetailRecorded.recordedScaleY = sy
+                                    closingDetailRecorded.recordedWithSuppressedBacking = suppressNow; closingDetailRecorded.hasRecorded = true
                                 }
+                            } else if (isPredictiveBackPreWarm) {
+                                val alreadyRecorded = Snapshot.withoutReadObservation { closingDetailRecorded.hasRecorded }
+                                if (shouldRecordClosingDetailLayer(widthPx, heightPx, alreadyRecorded, closingDetailRecorded.recordedSize, currentSize, closingDetailRecorded.recordedWithSuppressedBacking, suppressNow = true)) {
+                                    val recSize = resolveAlbumZoomClosingDetailRecordSize(currentSize)
+                                    val sx = recSize.width.toFloat() / widthPx.toFloat(); val sy = recSize.height.toFloat() / heightPx.toFloat()
+                                    recordingSuppressedPreWarm[0] = true
+                                    try { closingDetailLayer.record(size = recSize) { scale(sx, sy, pivot = Offset.Zero) { this@onDrawWithContent.drawContent() } } }
+                                    finally { recordingSuppressedPreWarm[0] = false }
+                                    closingDetailRecorded.recordedSize = currentSize; closingDetailRecorded.recordedScaleX = sx; closingDetailRecorded.recordedScaleY = sy
+                                    closingDetailRecorded.recordedWithSuppressedBacking = true; closingDetailRecorded.hasRecorded = true
+                                }
+                                drawContent()
                             } else {
                                 if (Snapshot.withoutReadObservation { closingDetailRecorded.hasRecorded }) {
-                                    closingDetailRecorded.hasRecorded = false
-                                    closingDetailRecorded.recordedSize = IntSize.Zero
+                                    closingDetailRecorded.hasRecorded = false; closingDetailRecorded.preWarmFlushed = false; closingDetailRecorded.recordedSize = IntSize.Zero
+                                    closingDetailRecorded.recordedScaleX = 1f; closingDetailRecorded.recordedScaleY = 1f; closingDetailRecorded.recordedWithSuppressedBacking = false
                                 }
                                 drawContent()
                             }
                         }
                     }
-                    .clipToBounds()
-                    .graphicsLayer {
-                        if (!controller.isSessionActive(sessionId) || isClosing || isHandingOffToNavPush) {
-                            clip = false
-                            return@graphicsLayer
-                        }
-                        val clipRect = currentFrame().viewportClipRect
-                        if (clipRect != null) {
-                            shape = AnalyticViewportClipShape(clipRect)
-                            clip = true
-                        } else {
-                            clip = false
-                        }
-                    }
-                    .graphicsLayer {
-                        if (!controller.isSessionActive(sessionId) || isClosing || isHandingOffToNavPush) {
-                            clip = false
-                            return@graphicsLayer
-                        }
-                        val frame = currentFrame()
-                        if (frame.clipContainer) {
-                            shape = AnalyticZoomCardShape(
-                                rect = frame.containerRect,
-                                cornerRadiusPx = frame.containerCornerRadiusPx,
-                            )
-                            clip = true
-                        } else {
-                            clip = false
-                        }
-                    }
-                    .graphicsLayer {
-                        if (!controller.isSessionActive(sessionId)) {
-                            alpha = 0f
-                            return@graphicsLayer
-                        }
-                        if (isClosing) {
-                            translationX = 0f
-                            translationY = 0f
-                            scaleX = 1f
-                            scaleY = 1f
-                            alpha = 1f
-                            return@graphicsLayer
-                        }
-                        if (isHandingOffToNavPush) {
-                            val p = controller.readNavPushProgress()
-                            translationX = -(size.width * 0.24f) * p
-                            translationY = 0f
-                            scaleX = 1f
-                            scaleY = 1f
-                            alpha = 1f
-                            return@graphicsLayer
-                        }
-                        val frame = currentFrame()
-                        if (!frame.clipContainer) {
-                            translationX = 0f
-                            translationY = 0f
-                            scaleX = 1f
-                            scaleY = 1f
-                            alpha = 1f
-                        } else {
-                            val effectiveScale = frame.contentScale * frame.contentZoom
-                            transformOrigin = TransformOrigin(0.5f, 0f)
-                            translationX = frame.containerRect.center.x - size.width * 0.5f
-                            translationY = frame.containerRect.top
-                            scaleX = effectiveScale
-                            scaleY = effectiveScale
-                            alpha = frame.detailContentAlpha
-                        }
-                    }
                     .then(detailHandoffBlocker),
             ) {
-                CompositionLocalProvider(LocalAlbumZoomHeroPreview provides heroPreview) {
+                CompositionLocalProvider(
+                    LocalAlbumZoomHeroPreview provides heroPreview,
+                    LocalAlbumZoomSuppressDynamicStageBacking provides suppressDynamicStageBackingProvider,
+                ) {
                     content(
                         target,
                         controller.isTransitioning,
-                        {
-                            if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) {
-                                false
-                            } else {
-                                !currentFrame().isHeroArtworkVisible
-                            }
-                        },
-                        {
-                            shouldHideAlbumHeroShadow(
-                                isSessionActive = controller.isSessionActive(sessionId),
-                                isHandingOffToNavPush = isHandingOffToNavPush,
-                                isSharedArtworkVisible = currentFrame().isSharedArtworkVisible,
-                            )
-                        },
-                        {
-                            if (!controller.isSessionActive(sessionId)) {
-                                0f
-                            } else if (isHandingOffToNavPush) {
-                                1f
-                            } else {
-                                currentFrame().topChromeAlpha
-                            }
-                        },
+                        { if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) false else !currentFrame().isHeroArtworkVisible },
+                        { shouldHideAlbumHeroShadow(controller.isSessionActive(sessionId), isHandingOffToNavPush, currentFrame().isSharedArtworkVisible) },
+                        { resolveAlbumZoomDetailTopChromeAlpha(controller.isSessionActive(sessionId), isHandingOffToNavPush, isClosing, currentFrame().topChromeAlpha) },
                         { localRect ->
-                            // localRect is measured in AlbumDetailScreen's untransformed local space
-                            // (identical to this fillMaxSize host). Freeze during CLOSING/handoff so
-                            // unmounting or background recording never shifts the closing target.
                             if (
-                                controller.phase != JellyZoomPhase.CLOSING &&
-                                !controller.isHandingOffToNavPush &&
-                                !localRect.isEmpty &&
-                                controller.heroArtworkBoundsInRoot != localRect
+                                controller.phase != JellyZoomPhase.CLOSING && !controller.isHandingOffToNavPush &&
+                                !localRect.isEmpty && controller.heroArtworkBoundsInRoot != localRect
                             ) {
                                 controller.heroArtworkBoundsInRoot = localRect
                             }
                         },
                     )
                 }
-
                 if (isHandingOffToNavPush) {
                     Box(
-                        modifier = Modifier
-                            .fillMaxSize()
+                        modifier = Modifier.fillMaxSize()
                             .graphicsLayer {
-                                val p = controller.readNavPushProgress()
-                                alpha = (p * 0.16f).coerceIn(0f, 0.16f)
+                                compositingStrategy = GraphicsCompositingStrategy.ModulateAlpha
+                                alpha = (controller.readNavPushProgress() * 0.16f).coerceIn(0f, 0.16f)
                             }
                             .background(Color.Black),
                     )
@@ -1118,308 +1069,219 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
             }
         }
 
-        // Layer C (zIndex = 1.5f, 0 pointerInput): Visual-only top overlay drawing the recorded
-        // fading detail layer during early CLOSING + the shared morphing album cover + optional
-        // portrait editorial overlay. Contains zero PointerInputModifierNodes for instant pass-through.
-        val baseSizeDp = with(density) { measuredHeroRect.width.coerceAtLeast(1f).toDp() }
-        val sourceBorderColor = if (anchor.editorialOverlay != null) {
-            Color.Transparent
-        } else {
-            colors.artworkBorder
-        }
-        val heroBorderColor = if (isPodcastTarget) {
-            colors.artworkBorder
-        } else if (effectiveCardIsLightBackdrop) {
-            Color.Black.copy(alpha = 0.05f)
-        } else {
-            Color.White.copy(alpha = 0.10f)
-        }
-        val heroShadowBaseAlpha = if (effectiveCardIsLightBackdrop) {
-            0.34f
-        } else {
-            0.42f
-        }
-
+        // Layer C (zIndex = 1.5f, 0 pointerInput): Visual-only top overlay with explicit sibling zIndex:
+        // z=0 closingBacking -> z=0.5 static C1 -> z=1 shadow & static C2 ->
+        // z=2 unified dynamic morphCoverRect (C2 + C0) -> z=3 transparent dynamic C1 -> z=4 C3 editorial overlay.
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .zIndex(1.5f)
-                .clipToBounds()
-                .graphicsLayer {
-                    if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) {
-                        clip = false
-                        alpha = 0f
-                        return@graphicsLayer
-                    }
-                    val clipRect = currentFrame().viewportClipRect
-                    if (clipRect != null) {
-                        shape = AnalyticViewportClipShape(clipRect)
-                        clip = true
-                    } else {
-                        clip = false
-                    }
-                    alpha = 1f
-                },
+            modifier = Modifier.fillMaxSize().zIndex(1.5f).clipToBounds().graphicsLayer {
+                if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) { clip = false; alpha = 0f; return@graphicsLayer }
+                val clipRect = currentFrame().viewportClipRect
+                if (clipRect != null) { shape = AnalyticViewportClipShape(clipRect); clip = true } else clip = false
+                alpha = 1f
+            },
         ) {
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) {
-                            clip = false
-                            alpha = 0f
-                            return@graphicsLayer
-                        }
-                        val frame = currentFrame()
-                        if (frame.clipContainer) {
-                            shape = AnalyticZoomCardShape(
-                                rect = frame.containerRect,
-                                cornerRadiusPx = frame.containerCornerRadiusPx,
-                            )
-                            clip = true
-                        } else {
-                            clip = false
-                        }
-                        alpha = 1f
-                    },
+                modifier = Modifier.fillMaxSize().graphicsLayer {
+                    if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) { clip = false; alpha = 0f; return@graphicsLayer }
+                    val frame = currentFrame()
+                    if (frame.clipContainer) { shape = AnalyticZoomCardShape(frame.containerRect, frame.containerCornerRadiusPx); clip = true } else clip = false
+                    alpha = 1f
+                },
             ) {
-                // Sub-layer C0: Tall rounded dynamic card (trimmed frozen frame + melt) shrinking
-                // smoothly into the grid 1:1 tile during CLOSING / Back Exit.
-                val closingDynamicFrame = controller.activeDynamicFrameBitmap
-                if (isClosing && closingDynamicFrame != null && controller.activeDynamicArtworkProgress > 0.002f) {
-                    val closingBacking = lerpColor(
-                        effectiveCardBackingColor,
-                        controller.activeDynamicBackdropColor ?: effectiveCardBackingColor,
-                        controller.activeDynamicArtworkProgress,
+                val closingBacking = if (hasDynamicClosingCard || isPredictiveBackPreWarm) {
+                    lerpColor(effectiveCardBackingColor, effectiveDynamicBacking ?: effectiveCardBackingColor, effectiveDynamicBlend)
+                } else effectiveCardBackingColor
+
+                // z = 0: Dynamic closing backing wrapping the full-bleed card until near landing (0.28 -> 0.08).
+                if (hasDynamicClosingCard || isPredictiveBackPreWarm) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().zIndex(0f)
+                            .graphicsLayer {
+                                compositingStrategy = GraphicsCompositingStrategy.ModulateAlpha
+                                alpha = if (!hasDynamicClosingCard || !controller.isSessionActive(sessionId) || isHandingOffToNavPush) 0f
+                                else currentFrame().cardBackgroundAlpha * controller.dissolveAlpha * currentDynamicBackingAlpha()
+                            }
+                            .background(closingBacking),
                     )
-                    AlbumZoomDynamicTallCardBackdrop(
-                        frameBitmap = closingDynamicFrame,
-                        edgeMargins = controller.activeDynamicEdgeMargins,
-                        backingColor = closingBacking, fullHeight = this@AlbumZoomTransitionHost.maxHeight, viewportAspect = fullW / fullH,
-                        frameProvider = ::currentFrame, includeBacking = true,
-                        alphaProvider = {
-                            if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) 0f
-                            else controller.dynamicTallCardAlpha() * controller.dissolveAlpha
+                }
+
+                // z = 1 (shadow): Analytical Gaussian drop shadow (static flight; gated out for full-bleed dynamic cards).
+                if (!isPodcastTarget && !hasDynamicOpeningCard) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().zIndex(1f).drawBehind {
+                            if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) return@drawBehind
+                            val frame = currentFrame()
+                            val shadowGate = (1f - effectiveDynamicBlend).coerceIn(0f, 1f)
+                            val effectiveAlpha = if (frame.isSharedArtworkVisible) {
+                                frame.sharedArtworkAlpha * controller.dissolveAlpha * currentDynamicHandoff().sharedCoverAlpha * shadowGate
+                            } else 0f
+                            if (effectiveAlpha <= 0.002f) return@drawBehind
+                            val shadowStrength = computeAlbumHeroShadowStrength(controller.effectiveVisualProgress)
+                            if (shadowStrength <= 0.002f) return@drawBehind
+                            val artRect = currentMorphCoverRect(frame)
+                            val artCornerPx = currentMorphCornerPx(frame, this.density)
+                            sharedShadowPainter.draw(
+                                drawScope = this, rect = artRect, cornerRadiusPx = artCornerPx,
+                                blurRadiusPx = 22.dp.toPx() * shadowStrength, offsetYPx = 10.dp.toPx() * shadowStrength,
+                                alpha = heroShadowBaseAlpha * shadowStrength * effectiveAlpha,
+                            )
                         },
                     )
                 }
 
-                // Sub-layer C1: Replays closingDetailLayer recorded in this same frame by Layer B
-                // at zIndex = -1f, preserving smooth detail fade with 0 pointer interception.
-                if (isClosing && isClosingDetailFadeActive) {
+                // z = 1: Static C2 cover (unchanged static path, BUG-01 guarded).
+                if (!hasDynamicOpeningCard && !hasDynamicClosingCard) {
                     Box(
-                        modifier = Modifier
-                            .fillMaxSize()
+                        modifier = Modifier.size(baseSizeDp).zIndex(1f)
                             .graphicsLayer {
-                                if (!controller.isSessionActive(sessionId)) {
-                                    alpha = 0f
-                                    return@graphicsLayer
-                                }
-                                val frame = currentFrame()
-                                val detailAlpha = frame.detailContentAlpha * controller.dissolveAlpha
-                                if (detailAlpha <= 0.001f) {
-                                    alpha = 0f
-                                } else {
-                                    val effectiveScale = frame.contentScale * frame.contentZoom
-                                    transformOrigin = TransformOrigin(0.5f, 0f)
-                                    translationX = frame.containerRect.center.x - size.width * 0.5f
-                                    translationY = frame.containerRect.top
-                                    scaleX = effectiveScale
-                                    scaleY = effectiveScale
-                                    alpha = detailAlpha
-                                }
-                            }
-                            .drawBehind {
-                                val active = controller.isSessionActive(sessionId)
-                                val recorded = closingDetailRecorded.hasRecorded
-                                if (active && recorded) {
-                                    drawLayer(closingDetailLayer)
-                                }
-                            },
-                    )
-                }
-
-                // Sub-layer C2a: Analytical Gaussian drop shadow synchronized with the flying
-                // cover's live rect & zoom progress so shadow blooms smoothly during OPENING and
-                // hands off pixel-identically to AlbumDetailScreen's settled hero shadow.
-                if (!isPodcastTarget) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .drawBehind {
-                                if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) {
-                                    return@drawBehind
-                                }
+                                if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) { alpha = 0f; return@graphicsLayer }
                                 val frame = currentFrame()
                                 val effectiveAlpha = if (frame.isSharedArtworkVisible) {
-                                    frame.sharedArtworkAlpha * controller.dissolveAlpha * controller.dynamicSharedCoverAlpha()
+                                    frame.sharedArtworkAlpha * controller.dissolveAlpha * currentDynamicHandoff().sharedCoverAlpha
                                 } else 0f
-                                if (effectiveAlpha <= 0.002f) return@drawBehind
-                                val shadowStrength = computeAlbumHeroShadowStrength(controller.effectiveVisualProgress)
-                                if (shadowStrength <= 0.002f) return@drawBehind
-                                val artRect = resolveAlbumZoomSharedArtworkRect(frame, anchor.boundsInRoot, controller.activeDynamicArtworkProgress, controller.phase)
-                                val artCornerPx = resolveAlbumZoomSharedArtworkCornerPx(frame, this.density, controller.activeDynamicArtworkProgress, controller.phase)
-                                sharedShadowPainter.draw(
-                                    drawScope = this, rect = artRect, cornerRadiusPx = artCornerPx,
-                                    blurRadiusPx = 22.dp.toPx() * shadowStrength, offsetYPx = 10.dp.toPx() * shadowStrength,
-                                    alpha = heroShadowBaseAlpha * shadowStrength * effectiveAlpha,
+                                if (effectiveAlpha <= 0.001f) alpha = 0f
+                                else {
+                                    val a = currentMorphCoverRect(frame)
+                                    val baseW = size.width.coerceAtLeast(1f); val baseH = size.height.coerceAtLeast(1f)
+                                    val uScale = (maxOf(a.width, a.height) / baseW).coerceIn(0.05f, 4f)
+                                    val clipW = (a.width / uScale).coerceIn(1f, baseW); val clipH = (a.height / uScale).coerceIn(1f, baseH)
+                                    val clipLeft = (baseW - clipW) * 0.5f; val clipTop = (baseH - clipH) * 0.5f
+                                    val cornerPx = currentMorphCornerPx(frame, this.density)
+                                    val preScaleCornerPx = (cornerPx / uScale).coerceIn(0f, minOf(clipW, clipH) * 0.5f)
+                                    transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                    translationX = a.center.x - baseW * 0.5f; translationY = a.center.y - baseH * 0.5f
+                                    scaleX = uScale; scaleY = uScale
+                                    shape = AnalyticZoomCardShape(clipLeft, clipTop, clipLeft + clipW, clipTop + clipH, preScaleCornerPx)
+                                    clip = true; alpha = effectiveAlpha
+                                }
+                            }
+                            .then(if (sharedCoverPainter == null) Modifier.background(colors.artworkPlaceholder) else Modifier)
+                            .drawWithContent {
+                                drawContent()
+                                if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) return@drawWithContent
+                                val frame = currentFrame()
+                                val effectiveAlpha = if (frame.isSharedArtworkVisible) {
+                                    frame.sharedArtworkAlpha * controller.dissolveAlpha * currentDynamicHandoff().sharedCoverAlpha
+                                } else 0f
+                                if (effectiveAlpha <= 0.001f) return@drawWithContent
+                                val effectiveP = controller.effectiveVisualProgress
+                                val borderT = JellyPhysics.smoothstep(effectiveP.coerceIn(0f, 1f))
+                                val shadowStrength = computeAlbumHeroShadowStrength(effectiveP)
+                                val resolvedBorder = lerpColor(sourceBorderColor, heroBorderColor, borderT)
+                                val borderAlpha = if (isPodcastTarget) resolvedBorder.alpha * effectiveAlpha
+                                else resolvedBorder.alpha * effectiveAlpha * if (anchor.editorialOverlay != null) shadowStrength else (0.35f + 0.65f * shadowStrength)
+                                if (borderAlpha <= 0.001f) return@drawWithContent
+                                val a = currentMorphCoverRect(frame)
+                                val baseW = size.width.coerceAtLeast(1f); val baseH = size.height.coerceAtLeast(1f)
+                                val uScale = (maxOf(a.width, a.height) / baseW).coerceIn(0.05f, 4f)
+                                val clipW = (a.width / uScale).coerceIn(1f, baseW); val clipH = (a.height / uScale).coerceIn(1f, baseH)
+                                val clipLeft = (baseW - clipW) * 0.5f; val clipTop = (baseH - clipH) * 0.5f
+                                val cornerPx = currentMorphCornerPx(frame, this.density)
+                                val preScaleCornerPx = (cornerPx / uScale).coerceIn(0f, minOf(clipW, clipH) * 0.5f)
+                                drawRoundRect(
+                                    color = resolvedBorder.copy(alpha = borderAlpha), topLeft = Offset(clipLeft, clipTop),
+                                    size = Size(clipW, clipH), cornerRadius = CornerRadius(preScaleCornerPx, preScaleCornerPx),
+                                    style = Stroke(width = (if (isPodcastTarget) 1.dp else 0.5.dp).toPx() / uScale),
                                 )
                             },
-                    )
-                }
-
-                // Sub-layer C2: Shared morphing Album Cover bridging sourceRect <-> heroRect.
-                Box(
-                    modifier = Modifier
-                        .size(baseSizeDp)
-                        .graphicsLayer {
-                            if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) {
-                                alpha = 0f
-                                return@graphicsLayer
-                            }
-                            val frame = currentFrame()
-                            val effectiveAlpha = if (frame.isSharedArtworkVisible) {
-                                frame.sharedArtworkAlpha * controller.dissolveAlpha * controller.dynamicSharedCoverAlpha()
-                            } else 0f
-                            if (effectiveAlpha <= 0.001f) {
-                                alpha = 0f
-                            } else {
-                                val a = resolveAlbumZoomSharedArtworkRect(frame, anchor.boundsInRoot, controller.activeDynamicArtworkProgress, controller.phase)
-                                val baseW = size.width.coerceAtLeast(1f)
-                                val baseH = size.height.coerceAtLeast(1f)
-                                val uScale = (maxOf(a.width, a.height) / baseW).coerceIn(0.05f, 3f)
-                                val clipW = (a.width / uScale).coerceIn(1f, baseW)
-                                val clipH = (a.height / uScale).coerceIn(1f, baseH)
-                                val clipLeft = (baseW - clipW) * 0.5f
-                                val clipTop = (baseH - clipH) * 0.5f
-                                val cornerPx = resolveAlbumZoomSharedArtworkCornerPx(frame, this.density, controller.activeDynamicArtworkProgress, controller.phase)
-                                val preScaleCornerPx = (cornerPx / uScale).coerceIn(0f, minOf(clipW, clipH) * 0.5f)
-                                transformOrigin = TransformOrigin(0.5f, 0.5f)
-                                translationX = a.center.x - baseW * 0.5f
-                                translationY = a.center.y - baseH * 0.5f
-                                scaleX = uScale; scaleY = uScale
-                                shape = AnalyticZoomCardShape(clipLeft, clipTop, clipLeft + clipW, clipTop + clipH, preScaleCornerPx)
-                                clip = true; alpha = effectiveAlpha
-                            }
-                        }
-                        .then(if (sharedCoverPainter == null) Modifier.background(colors.artworkPlaceholder) else Modifier)
-                        .drawWithContent {
-                            drawContent()
-                            if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) return@drawWithContent
-                            val frame = currentFrame()
-                            val effectiveAlpha = if (frame.isSharedArtworkVisible) {
-                                frame.sharedArtworkAlpha * controller.dissolveAlpha * controller.dynamicSharedCoverAlpha()
-                            } else 0f
-                            if (effectiveAlpha <= 0.001f) return@drawWithContent
-                            val effectiveP = controller.effectiveVisualProgress
-                            val borderT = JellyPhysics.smoothstep(effectiveP.coerceIn(0f, 1f))
-                            val shadowStrength = computeAlbumHeroShadowStrength(effectiveP)
-                            val resolvedBorder = lerpColor(sourceBorderColor, heroBorderColor, borderT)
-                            val borderAlpha = if (isPodcastTarget) {
-                                resolvedBorder.alpha * effectiveAlpha
-                            } else {
-                                resolvedBorder.alpha * effectiveAlpha *
-                                    if (anchor.editorialOverlay != null) shadowStrength else (0.35f + 0.65f * shadowStrength)
-                            }
-                            if (borderAlpha <= 0.001f) return@drawWithContent
-                            val a = resolveAlbumZoomSharedArtworkRect(frame, anchor.boundsInRoot, controller.activeDynamicArtworkProgress, controller.phase)
-                            val baseW = size.width.coerceAtLeast(1f)
-                            val baseH = size.height.coerceAtLeast(1f)
-                            val uScale = (maxOf(a.width, a.height) / baseW).coerceIn(0.05f, 3f)
-                            val clipW = (a.width / uScale).coerceIn(1f, baseW)
-                            val clipH = (a.height / uScale).coerceIn(1f, baseH)
-                            val clipLeft = (baseW - clipW) * 0.5f
-                            val clipTop = (baseH - clipH) * 0.5f
-                            val cornerPx = resolveAlbumZoomSharedArtworkCornerPx(frame, this.density, controller.activeDynamicArtworkProgress, controller.phase)
-                            val preScaleCornerPx = (cornerPx / uScale).coerceIn(0f, minOf(clipW, clipH) * 0.5f)
-                            drawRoundRect(
-                                color = resolvedBorder.copy(alpha = borderAlpha), topLeft = Offset(clipLeft, clipTop),
-                                size = Size(clipW, clipH), cornerRadius = CornerRadius(preScaleCornerPx, preScaleCornerPx),
-                                style = Stroke(width = (if (isPodcastTarget) 1.dp else 0.5.dp).toPx() / uScale),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (sharedCoverPainter == null) {
+                            Image(
+                                painter = rememberVectorPainter(if (isPodcastTarget) WeiloMochiIcons.podcast(selected = false) else AmIcons.MusicNote),
+                                contentDescription = null, colorFilter = ColorFilter.tint(colors.labelTertiary),
+                                modifier = Modifier.size(baseSizeDp * 0.42f),
                             )
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (sharedCoverPainter == null) {
-                        Image(
-                            painter = rememberVectorPainter(if (isPodcastTarget) WeiloMochiIcons.podcast(selected = false) else AmIcons.MusicNote),
-                            contentDescription = null, colorFilter = ColorFilter.tint(colors.labelTertiary),
-                            modifier = Modifier.size(baseSizeDp * 0.42f),
-                        )
-                    } else {
-                        Image(painter = sharedCoverPainter, contentDescription = target.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        } else {
+                            Image(painter = sharedCoverPainter, contentDescription = target.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        }
                     }
                 }
 
-                // Sub-layer C3: Shared pixel-parity editorial + bottom Gaussian blur overlay
-                // (e.g. Home HeroAlbumCard) fading smoothly out on OPENING (0..0.44) and back in on
-                // CLOSING (0.44..0) so HeroAlbumCard opens and lands with zero blur flash or pop.
+                // z = 2: Single-contour dynamic morph cover clipping BOTH opaque C2 (alpha ≡ 1.0f) and C0 inside morphCoverRect.
+                // Pre-mounted silently (alpha = 0f) during predictive-back lead-in so Commit Frame 0 has 0 cold compose/measure cost.
+                if ((hasDynamicClosingCard || isPredictiveBackPreWarm) && effectiveDynamicFrame != null) {
+                    DynamicMorphCoverLayer(
+                        spec = DynamicMorphCoverSpec(
+                            sharedCoverPainter, isPodcastTarget, target.title, colors.artworkPlaceholder, colors.labelTertiary,
+                            sourceBorderColor, heroBorderColor, anchor.editorialOverlay != null, baseSizeDp,
+                            effectiveDynamicFrame, effectiveDynamicMargins, closingBacking, this@AlbumZoomTransitionHost.maxHeight, fullW / fullH,
+                        ),
+                        isActiveProvider = { hasDynamicClosingCard && controller.isSessionActive(sessionId) && !isHandingOffToNavPush },
+                        containerAlphaProvider = {
+                            if (!hasDynamicClosingCard) 0f else currentFrame().let { if (it.isSharedArtworkVisible) it.sharedArtworkAlpha * controller.dissolveAlpha else 0f }
+                        },
+                        frameProvider = ::currentFrame, morphRectProvider = { currentMorphCoverRect(currentFrame()) },
+                        morphCornerPxProvider = { currentMorphCornerPx(currentFrame(), density.density) },
+                        handoffProvider = ::currentDynamicHandoff, effectiveVisualProgressProvider = { controller.effectiveVisualProgress },
+                        modifier = Modifier.zIndex(2f),
+                    )
+                }
+
+                // z = 0.5 (static, behind C2) or 3 (dynamic transparent foreground, above morphCoverRect): Sub-layer C1 (closingDetailLayer).
+                if ((isClosing && isClosingDetailFadeActive) || isPredictiveBackPreWarm) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().zIndex(resolveAlbumZoomClosingDetailZIndex(hasDynamicClosingCard || isPredictiveBackPreWarm))
+                            .graphicsLayer {
+                                compositingStrategy = GraphicsCompositingStrategy.ModulateAlpha
+                                if (!isClosing || !isClosingDetailFadeActive || !controller.isSessionActive(sessionId)) { alpha = 0f; return@graphicsLayer }
+                                val frame = currentFrame()
+                                val detailAlpha = controller.dynamicClosingDetailAlpha(frame.detailContentAlpha) * controller.dissolveAlpha
+                                if (detailAlpha <= 0.001f) alpha = 0f
+                                else {
+                                    val effectiveScale = frame.contentScale * frame.contentZoom
+                                    transformOrigin = TransformOrigin(0.5f, 0f)
+                                    translationX = frame.containerRect.center.x - size.width * 0.5f; translationY = frame.containerRect.top
+                                    scaleX = effectiveScale; scaleY = effectiveScale; alpha = detailAlpha
+                                }
+                            }
+                            .drawBehind {
+                                if (isClosing && isClosingDetailFadeActive && controller.isSessionActive(sessionId) && closingDetailRecorded.hasRecorded) {
+                                    scale(1f / closingDetailRecorded.recordedScaleX, 1f / closingDetailRecorded.recordedScaleY, pivot = Offset.Zero) {
+                                        drawLayer(closingDetailLayer)
+                                    }
+                                }
+                            },
+                    )
+                }
+
+                // z = 4: Sub-layer C3 (Home magazine editorial overlay) fading out on OPENING and back in on CLOSING.
                 val editorialOverlay = anchor.editorialOverlay
                 if (editorialOverlay != null) {
                     val overlayWidthDp = with(density) { anchor.boundsInRoot.width.coerceAtLeast(1f).toDp() }
                     val overlayHeightDp = with(density) { anchor.boundsInRoot.height.coerceAtLeast(1f).toDp() }
                     val overlayBlurPool = rememberQuantizedBlurEffectPool(maxEntries = 4, stepPx = 2f)
                     val overlayBottomBlurEffect = remember(overlayBlurPool, density) {
-                        overlayBlurPool.getOrNullForRadiusPx(
-                            with(density) {
-                                (HERO_EDITORIAL_BLUR_RADIUS_DP * HERO_EDITORIAL_BLUR_DOWNSCALE).toPx()
-                            },
-                        )
+                        overlayBlurPool.getOrNullForRadiusPx(with(density) { (HERO_EDITORIAL_BLUR_RADIUS_DP * HERO_EDITORIAL_BLUR_DOWNSCALE).toPx() })
                     }
                     val overlayBlurPainter = sharedCoverPainter
                     Box(
-                        modifier = Modifier
-                            .size(width = overlayWidthDp, height = overlayHeightDp)
-                            .graphicsLayer {
-                                if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) {
-                                    alpha = 0f
-                                    return@graphicsLayer
-                                }
-                                val frame = currentFrame()
-                                val overlayAlpha = if (frame.isSharedArtworkVisible) {
-                                    frame.sourceOverlayAlpha * controller.dissolveAlpha * controller.dynamicSharedCoverAlpha()
-                                } else {
-                                    0f
-                                }
-                                if (overlayAlpha <= 0.001f) {
-                                    alpha = 0f
-                                } else {
-                                    val a = resolveAlbumZoomSharedArtworkRect(frame, anchor.boundsInRoot, controller.activeDynamicArtworkProgress, controller.phase)
-                                    val boxW = size.width.coerceAtLeast(1f)
-                                    val boxH = size.height.coerceAtLeast(1f)
-                                    val uScale = (a.width / boxW).coerceIn(0.05f, 3f)
-                                    val clipH = (a.height / uScale).coerceIn(1f, boxH)
-                                    val clipTop = (boxH - clipH).coerceAtLeast(0f)
-                                    val cornerPx = resolveAlbumZoomSharedArtworkCornerPx(frame, this.density, controller.activeDynamicArtworkProgress, controller.phase)
-                                    val preScaleCornerPx = (cornerPx / uScale)
-                                        .coerceIn(0f, minOf(boxW, clipH) * 0.5f)
-                                    transformOrigin = TransformOrigin(0.5f, 1f)
-                                    translationX = a.center.x - boxW * 0.5f
-                                    translationY = a.bottom - boxH
-                                    scaleX = uScale
-                                    scaleY = uScale
-                                    shape = AnalyticZoomCardShape(
-                                        left = 0f,
-                                        top = clipTop,
-                                        right = boxW,
-                                        bottom = boxH,
-                                        cornerRadiusPx = preScaleCornerPx,
-                                    )
-                                    clip = true
-                                    alpha = overlayAlpha
-                                }
-                            },
+                        modifier = Modifier.size(width = overlayWidthDp, height = overlayHeightDp).zIndex(4f).graphicsLayer {
+                            if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) { alpha = 0f; return@graphicsLayer }
+                            val frame = currentFrame()
+                            val overlayAlpha = if (frame.isSharedArtworkVisible) {
+                                frame.sourceOverlayAlpha * controller.dissolveAlpha * currentDynamicHandoff().sharedCoverAlpha
+                            } else 0f
+                            if (overlayAlpha <= 0.001f) alpha = 0f
+                            else {
+                                val a = currentMorphCoverRect(frame)
+                                val boxW = size.width.coerceAtLeast(1f); val boxH = size.height.coerceAtLeast(1f)
+                                val uScale = (a.width / boxW).coerceIn(0.05f, 4f)
+                                val clipH = (a.height / uScale).coerceIn(1f, boxH); val clipTop = (boxH - clipH).coerceAtLeast(0f)
+                                val cornerPx = currentMorphCornerPx(frame, this.density)
+                                transformOrigin = TransformOrigin(0.5f, 1f)
+                                translationX = a.center.x - boxW * 0.5f; translationY = a.bottom - boxH
+                                scaleX = uScale; scaleY = uScale
+                                shape = AnalyticZoomCardShape(0f, clipTop, boxW, boxH, (cornerPx / uScale).coerceIn(0f, minOf(boxW, clipH) * 0.5f))
+                                clip = true; alpha = overlayAlpha
+                            }
+                        },
                     ) {
                         if (overlayBottomBlurEffect != null && overlayBlurPainter != null) {
-                            HeroAlbumCardBottomBlurBackdrop(
-                                painter = overlayBlurPainter,
-                                blurEffect = overlayBottomBlurEffect,
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                            HeroAlbumCardBottomBlurBackdrop(painter = overlayBlurPainter, blurEffect = overlayBottomBlurEffect, modifier = Modifier.fillMaxSize())
                         }
                         HeroAlbumCardEditorialOverlay(
-                            overlay = editorialOverlay,
-                            hasBlurBackdrop = overlayBottomBlurEffect != null && overlayBlurPainter != null,
+                            overlay = editorialOverlay, hasBlurBackdrop = overlayBottomBlurEffect != null && overlayBlurPainter != null,
                             modifier = Modifier.align(Alignment.BottomCenter),
                         )
                     }
@@ -1462,44 +1324,24 @@ fun Modifier.albumPagePullToDismiss(
         val currentViewportHeightPx by rememberUpdatedState(viewportHeightPx)
 
         this
-            .onGloballyPositioned { coords ->
-                if (coords.isAttached) {
-                    coordsHolder.coords = coords
-                }
-            }
+            .onGloballyPositioned { coords -> if (coords.isAttached) coordsHolder.coords = coords }
             .pointerInput(controller) {
-                val touchSlop = viewConfiguration.touchSlop
-                val densityPx = density
-                val velocityTracker = VelocityTracker()
+                val touchSlop = viewConfiguration.touchSlop; val densityPx = density
+                val dragVelocity = AlbumZoomDragVelocityTracker()
                 awaitEachGesture {
-                    val down = awaitFirstDown(
-                        requireUnconsumed = false,
-                        pass = PointerEventPass.Initial,
-                    )
-                    if (
-                        !controller.isActive ||
-                        controller.phase == JellyZoomPhase.CLOSING ||
-                        controller.phase == JellyZoomPhase.DRAGGING ||
-                        controller.isHandingOffToNavPush ||
-                        currentIsBlocked()
-                    ) {
-                        return@awaitEachGesture
-                    }
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    if (!controller.isActive || controller.phase == JellyZoomPhase.CLOSING ||
+                        controller.phase == JellyZoomPhase.DRAGGING || controller.isHandingOffToNavPush || currentIsBlocked()
+                    ) return@awaitEachGesture
                     // Latch top-settled state strictly at touch-down: a touch starting while
                     // scrolled down or mid-bounce must never switch into dismiss upon hitting top.
                     val isAtTopAtDown = currentIsAtListTop()
-                    if (!isAtTopAtDown) {
-                        return@awaitEachGesture
-                    }
+                    if (!isAtTopAtDown) return@awaitEachGesture
 
                     val pointerId = down.id
-                    val startRootPos = coordsHolder.coords?.takeIf { it.isAttached }?.localToRoot(down.position)
-                        ?: down.position
-                    var totalDelta = Offset.Zero
-                    var dragLockOriginDelta = Offset.Zero
-                    var lockedToZoomDrag = false
-                    velocityTracker.resetTracking()
-                    velocityTracker.addPosition(down.uptimeMillis, startRootPos)
+                    val startRootPos = coordsHolder.coords?.takeIf { it.isAttached }?.localToRoot(down.position) ?: down.position
+                    var totalDelta = Offset.Zero; var dragLockOriginDelta = Offset.Zero; var lockedToZoomDrag = false
+                    dragVelocity.reset(down.uptimeMillis, startRootPos)
 
                     var ended = false
                     try {
@@ -1507,40 +1349,27 @@ fun Modifier.albumPagePullToDismiss(
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             val change = event.changes.firstOrNull { it.id == pointerId } ?: break
                             val coords = coordsHolder.coords?.takeIf { it.isAttached }
-                            val currentRootPos = coords?.localToRoot(change.position)
-                                ?: (startRootPos + totalDelta + change.positionChange())
+                            val currentRootPos = coords?.localToRoot(change.position) ?: (startRootPos + totalDelta + change.positionChange())
 
                             if (!change.pressed) {
                                 if (lockedToZoomDrag) {
-                                    change.consume()
-                                    ended = true
-                                    val vel = velocityTracker.calculateVelocity()
-                                    controller.endCoverDrag(
-                                        totalDragDeltaPx = totalDelta,
-                                        velocityPxPerSec = Offset(vel.x, vel.y),
-                                        densityPxPerDp = densityPx,
-                                    )
+                                    change.consume(); ended = true
+                                    controller.endCoverDrag(totalDelta - dragLockOriginDelta, dragVelocity.calculateReleaseVelocity(change.uptimeMillis), densityPx)
                                 }
                                 break
                             }
 
-                            if (!lockedToZoomDrag) {
-                                if (
-                                    change.isConsumed ||
-                                    currentIsBlocked() ||
-                                    controller.phase == JellyZoomPhase.DRAGGING ||
-                                    event.changes.count { it.pressed } > 1
-                                ) {
-                                    break
-                                }
-                            }
+                            if (!lockedToZoomDrag && (change.isConsumed || currentIsBlocked() ||
+                                    controller.phase == JellyZoomPhase.DRAGGING || event.changes.count { it.pressed } > 1)
+                            ) break
 
                             val nextDelta = currentRootPos - startRootPos
+                            if (lockedToZoomDrag) change.consume()
+                            dragVelocity.recordPressed(change.uptimeMillis, currentRootPos)
                             if (nextDelta == totalDelta) continue
 
                             if (!lockedToZoomDrag) {
                                 totalDelta = nextDelta
-                                velocityTracker.addPosition(change.uptimeMillis, currentRootPos)
                                 when (
                                     evaluateAlbumPagePullDismissLock(
                                         isAtTopAtDown = isAtTopAtDown,
@@ -1564,9 +1393,7 @@ fun Modifier.albumPagePullToDismiss(
                                     }
                                 }
                             } else {
-                                change.consume()
                                 totalDelta = nextDelta
-                                velocityTracker.addPosition(change.uptimeMillis, currentRootPos)
                                 controller.updateCoverDrag(
                                     totalDragDeltaPx = totalDelta - dragLockOriginDelta,
                                     viewportWidthPx = currentViewportWidthPx(),
@@ -1611,35 +1438,22 @@ fun Modifier.albumCoverSwipeDismiss(
         val currentViewportHeightPx by rememberUpdatedState(viewportHeightPx)
 
         this
-            .onGloballyPositioned { coords ->
-                if (coords.isAttached) {
-                    coordsHolder.coords = coords
-                }
-            }
+            .onGloballyPositioned { coords -> if (coords.isAttached) coordsHolder.coords = coords }
             .pointerInput(controller) {
-                val touchSlop = viewConfiguration.touchSlop
-                val densityPx = density
-                val velocityTracker = VelocityTracker()
+                val touchSlop = viewConfiguration.touchSlop; val densityPx = density
+                val dragVelocity = AlbumZoomDragVelocityTracker()
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    if (
-                        !controller.isActive ||
-                        controller.phase == JellyZoomPhase.CLOSING ||
-                        controller.phase == JellyZoomPhase.DRAGGING ||
-                        controller.isHandingOffToNavPush
-                    ) {
-                        return@awaitEachGesture
-                    }
+                    if (!controller.isActive || controller.phase == JellyZoomPhase.CLOSING ||
+                        controller.phase == JellyZoomPhase.DRAGGING || controller.isHandingOffToNavPush
+                    ) return@awaitEachGesture
                     val isAtTopAtDown = currentIsAtListTop()
                     val pointerId = down.id
-                    val startRootPos = coordsHolder.coords?.takeIf { it.isAttached }?.localToRoot(down.position)
-                        ?: down.position
+                    val startRootPos = coordsHolder.coords?.takeIf { it.isAttached }?.localToRoot(down.position) ?: down.position
                     var totalDelta = Offset.Zero
                     var dragLockOriginDelta = Offset.Zero
-                    var lockedToZoomDrag = false
-                    var yieldedToScroll = false
-                    velocityTracker.resetTracking()
-                    velocityTracker.addPosition(down.uptimeMillis, startRootPos)
+                    var lockedToZoomDrag = false; var yieldedToScroll = false
+                    dragVelocity.reset(down.uptimeMillis, startRootPos)
 
                     var ended = false
                     try {
@@ -1647,19 +1461,12 @@ fun Modifier.albumCoverSwipeDismiss(
                             val event = awaitPointerEvent(PointerEventPass.Main)
                             val change = event.changes.firstOrNull { it.id == pointerId } ?: break
                             val coords = coordsHolder.coords?.takeIf { it.isAttached }
-                            val currentRootPos = coords?.localToRoot(change.position)
-                                ?: (startRootPos + totalDelta + change.positionChange())
+                            val currentRootPos = coords?.localToRoot(change.position) ?: (startRootPos + totalDelta + change.positionChange())
 
                             if (!change.pressed) {
                                 if (lockedToZoomDrag) {
-                                    change.consume()
-                                    ended = true
-                                    val vel = velocityTracker.calculateVelocity()
-                                    controller.endCoverDrag(
-                                        totalDragDeltaPx = totalDelta,
-                                        velocityPxPerSec = Offset(vel.x, vel.y),
-                                        densityPxPerDp = densityPx,
-                                    )
+                                    change.consume(); ended = true
+                                    controller.endCoverDrag(totalDelta - dragLockOriginDelta, dragVelocity.calculateReleaseVelocity(change.uptimeMillis), densityPx)
                                 }
                                 break
                             }
@@ -1670,11 +1477,12 @@ fun Modifier.albumCoverSwipeDismiss(
                             }
 
                             val nextDelta = currentRootPos - startRootPos
+                            if (lockedToZoomDrag) change.consume()
+                            if (!yieldedToScroll) dragVelocity.recordPressed(change.uptimeMillis, currentRootPos)
                             if (nextDelta == totalDelta) continue
 
                             if (!lockedToZoomDrag && !yieldedToScroll) {
                                 totalDelta = nextDelta
-                                velocityTracker.addPosition(change.uptimeMillis, currentRootPos)
                                 val dist = hypot(totalDelta.x, totalDelta.y)
                                 if (dist >= touchSlop) {
                                     val isPureUpwardScroll = totalDelta.y < 0f && abs(totalDelta.y) > abs(totalDelta.x) * 1.15f
@@ -1690,9 +1498,7 @@ fun Modifier.albumCoverSwipeDismiss(
                                     }
                                 }
                             } else if (lockedToZoomDrag) {
-                                change.consume()
                                 totalDelta = nextDelta
-                                velocityTracker.addPosition(change.uptimeMillis, currentRootPos)
                                 controller.updateCoverDrag(
                                     totalDragDeltaPx = totalDelta - dragLockOriginDelta,
                                     viewportWidthPx = currentViewportWidthPx(),

@@ -349,12 +349,13 @@ class AppUiPreferencesRepository internal constructor(
         context = context,
     )
 
+    @Volatile var latestThemeModeName: String = AppUiPrefsSnapshot.DEFAULT_THEME_MODE_NAME
+        private set
+
     val preferences: Flow<AppUiPrefsSnapshot> = dataStore.data
-        .catch { cause ->
-            if (cause is IOException) emit(emptyPreferences()) else throw cause
-        }
+        .catch { cause -> if (cause is IOException) emit(emptyPreferences()) else throw cause }
         .map { prefs ->
-            val themeName = prefs[KEY_THEME_MODE] ?: AppUiPrefsSnapshot.DEFAULT_THEME_MODE_NAME
+            val themeName = (prefs[KEY_THEME_MODE] ?: AppUiPrefsSnapshot.DEFAULT_THEME_MODE_NAME).also { latestThemeModeName = it }
             val appLanguage = prefs[KEY_APP_LANGUAGE]?.let(AppLanguagePreference::fromWireKey)
                 ?: context?.let(::readPersistedAppLanguageOrNull)
                 ?: context?.let(AppLocaleController::readCurrentLanguagePreference)
@@ -480,9 +481,8 @@ class AppUiPreferencesRepository internal constructor(
         }
 
     suspend fun setThemeModeName(name: String) {
-        dataStore.edit { prefs ->
-            prefs[KEY_THEME_MODE] = name
-        }
+        latestThemeModeName = name
+        dataStore.edit { it[KEY_THEME_MODE] = name }
     }
 
     suspend fun setAppLanguage(language: AppLanguagePreference) {

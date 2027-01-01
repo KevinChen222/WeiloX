@@ -163,6 +163,8 @@ class StreamingDiagnosticsZipPackagerTest {
         assertEquals("bundle-full-1", manifest.requestId)
         assertEquals(1, manifest.shotCount)
         assertTrue(manifest.hasVideo)
+        assertEquals(StreamingDiagnosticsZipPackager.FILE_SCREEN_MP4, manifest.videoFile)
+        assertEquals(StreamingDiagnosticsZipPackager.FILE_VIDEO_INDEX_JSONL, manifest.videoIndexFile)
     }
 
     @Test

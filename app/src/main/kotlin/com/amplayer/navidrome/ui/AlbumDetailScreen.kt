@@ -19,6 +19,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,8 +28,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -87,7 +91,11 @@ import com.amplayer.navidrome.ui.album.AlbumTrackSwipeRowItem
 import com.amplayer.navidrome.ui.album.resolveAlbumTrackNumberSlotWidthForDiscGroups
 import com.amplayer.navidrome.ui.artwork.AlbumDetailAnimatedArtworkBackdropLayer
 import com.amplayer.navidrome.ui.artwork.LocalAlbumHeroAnimatedHandoffProgress
+import com.amplayer.navidrome.ui.artwork.SyncAlbumDetailIdleDynamicAtTop
+import com.amplayer.navidrome.ui.artwork.computeAlbumDetailBackdropPatchEpoch
+import com.amplayer.navidrome.ui.artwork.drawSuppressedDynamicBackdropTopBand
 import com.amplayer.navidrome.ui.artwork.rememberAlbumDetailAnimatedArtworkState
+import com.amplayer.navidrome.ui.artwork.shouldAllowAlbumDetailIdleDynamicFreeze
 import com.amplayer.navidrome.ui.artwork.rememberAlbumDetailCornerGlassSpecProvider
 import com.amplayer.navidrome.ui.artwork.rememberAlbumDetailScrollOffsetProvider
 import com.amplayer.navidrome.ui.artwork.resolveAlbumBackdropWithAnimatedHandoff
@@ -101,10 +109,12 @@ import com.amplayer.navidrome.ui.navigation.ALBUM_PALETTE_GATE_TIMEOUT_MS
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomHeroPreview
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomSuppressDynamicStageBacking
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumPagePullToDismiss
 import com.amplayer.navidrome.ui.navigation.computeAlbumHeroShadowStrength
 import com.amplayer.navidrome.ui.navigation.isAlbumListSettledAtTop
+import com.amplayer.navidrome.ui.navigation.resolveAlbumDetailBackdropFreezeState
 import com.amplayer.navidrome.ui.navigation.shouldHoldColdAlbumBackdropGate
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
@@ -197,15 +207,8 @@ fun AlbumDetailScreen(
     val toastController = LocalWeiloToastController.current
     val listState = rememberLazyListState()
     var albumRootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    BindDockScrollMinimization(
-        listState = listState,
-        onScrollMinimizedChanged = onScrollMinimizedChanged,
-        allowUpwardExpand = false,
-    )
-    val collapseState = rememberLargeTitleCollapseState(
-        listState = listState,
-        collapseStartDp = 240.dp, collapseEndDp = 315.dp, pinThresholdDp = 285.dp,
-    )
+    BindDockScrollMinimization(listState = listState, onScrollMinimizedChanged = onScrollMinimizedChanged, allowUpwardExpand = false)
+    val collapseState = rememberLargeTitleCollapseState(listState, collapseStartDp = 240.dp, collapseEndDp = 315.dp, pinThresholdDp = 285.dp)
     RegisterAutomationScrollContainer("library.album.detail", aliasId = "album.detail", listState = listState, collapseState = collapseState, collapseStartDp = 240f, pinThresholdDp = 285f, collapseEndDp = 315f)
     // Single shared LiquidBackdrop on Layer A, kept live across nav transitions so glass controls
     // stay continuously transparent with zero white/opaque fallback flash, while recording ONLY the
@@ -213,11 +216,7 @@ fun AlbumDetailScreen(
     val activeGlassBackdrop = rememberLiquidBackdrop()
     val statusBarInsets = WindowInsets.statusBars
     val topBarMaxRecordHeightProvider = remember(statusBarInsets, density) {
-        {
-            statusBarInsets.getTop(density) + with(density) {
-                AmTopChromeMetrics.backdropMaxRecordContentHeight().roundToPx()
-            }
-        }
+        { statusBarInsets.getTop(density) + with(density) { AmTopChromeMetrics.backdropMaxRecordContentHeight().roundToPx() } }
     }
 
     val album = albumDetail?.album ?: albumSummary
@@ -228,23 +227,14 @@ fun AlbumDetailScreen(
     val latestIsLoadingMoreSongs by rememberUpdatedState(isLoadingMoreSongs)
     val latestLoadMoreSongsError by rememberUpdatedState(loadMoreSongsError)
     LaunchedEffect(listState, hasMoreSongs, isLoadingMoreSongs, loadMoreSongsError, songs.size) {
-        if (!hasMoreSongs || isLoadingMoreSongs || loadMoreSongsError != null || onLoadMoreSongs == null) {
-            return@LaunchedEffect
-        }
+        if (!hasMoreSongs || isLoadingMoreSongs || loadMoreSongsError != null || onLoadMoreSongs == null) return@LaunchedEffect
         snapshotFlow {
             val layout = listState.layoutInfo
-            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
-            lastVisible to layout.totalItemsCount
+            (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) to layout.totalItemsCount
         }.distinctUntilChanged().collect { (lastVisible, total) ->
-            if (
-                total > 0 &&
-                lastVisible >= total - ALBUM_LOAD_MORE_PREFETCH_THRESHOLD &&
-                latestHasMoreSongs &&
-                !latestIsLoadingMoreSongs &&
-                latestLoadMoreSongsError == null
-            ) {
-                latestOnLoadMoreSongs?.invoke()
-            }
+            if (total > 0 && lastVisible >= total - ALBUM_LOAD_MORE_PREFETCH_THRESHOLD &&
+                latestHasMoreSongs && !latestIsLoadingMoreSongs && latestLoadMoreSongsError == null
+            ) latestOnLoadMoreSongs?.invoke()
         }
     }
     var showArtworkViewer by remember(album?.serverId, album?.id) { mutableStateOf(false) }
@@ -322,11 +312,7 @@ fun AlbumDetailScreen(
             hasExtractedBackdrop = hasExtractedBackdrop,
         )
     }
-    DisposableEffect(polarityRegistry, polarityToken) {
-        onDispose {
-            polarityRegistry?.clear(polarityToken)
-        }
-    }
+    DisposableEffect(polarityRegistry, polarityToken) { onDispose { polarityRegistry?.clear(polarityToken) } }
 
     // Hold settled dock sampling while waiting for a cold cover palette or its 340ms solid-color
     // crossfade so the sampler never captures a temporary fallback canvas and double-flips.
@@ -367,9 +353,7 @@ fun AlbumDetailScreen(
     )
     DisposableEffect(dockBackdropSignal, paletteGateKey, holdPaletteGate) {
         dockBackdropSignal?.setSourceScrolling(paletteGateKey, holdPaletteGate)
-        onDispose {
-            dockBackdropSignal?.clearSource(paletteGateKey)
-        }
+        onDispose { dockBackdropSignal?.clearSource(paletteGateKey) }
     }
 
     val glassPalette = remember(albumBackdrop) { albumBackdrop.toLiquidGlassPalette() }
@@ -468,27 +452,74 @@ fun AlbumDetailScreen(
             val viewportWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
             val viewportHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
 
-            // Layer A+B: Live LiquidBackdrop source wrapping BOTH the pure-solid album canvas and
-            // the scrolling Hero + Action Bar + Track List so the floating corner controls refract
-            // scrolling artwork and tracks transparently. Record once and freeze during zoom/nav
-            // flight (unless a cold palette crossfade is active) so controls never snap on settle
-            // or drag-dismiss while maintaining zero per-frame recording cost during 120Hz flight.
+            // Layer A+B: Top-band LiquidBackdrop source frozen during zoom/nav flight, suppressed backing,
+            // or idle dynamic playback at scroll top; patches opaque top band while Layer A is suppressed.
+            val suppressDynamicStageBackingProvider = LocalAlbumZoomSuppressDynamicStageBacking.current
             val shouldFreezeBackdrop = (isZoomTransitioning || isNavTransitioning) && !isBackdropCrossfading
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .albumPagePullToDismiss(
-                        controller = zoomController,
-                        isAtListTop = isListSettledAtTop,
-                        isBlocked = isPagePullDismissBlocked,
-                        viewportWidthPx = { viewportWidthPx },
-                        viewportHeightPx = { viewportHeightPx },
+            val dynamicBackdropWasSuppressed = remember(albumGateScopeKey) { booleanArrayOf(false) }
+            val artworkScrollOffsetProvider = rememberAlbumDetailScrollOffsetProvider(listState, albumEntityKey, viewportHeightPx * 0.65f)
+            val isDynamicBackingSuppressed by remember(suppressDynamicStageBackingProvider) {
+                derivedStateOf { suppressDynamicStageBackingProvider?.invoke() == true }
+            }
+            val patchDynamicFrame = if (isDynamicBackingSuppressed) {
+                zoomController?.activeDynamicFrameBitmap ?: animatedArtworkState.firstFramePoster
+            } else null
+            val suppressedPatchEpoch = computeAlbumDetailBackdropPatchEpoch(
+                isDynamicBackingSuppressed = isDynamicBackingSuppressed,
+                activeDynamicFrameIdentity = if (patchDynamicFrame != null) System.identityHashCode(patchDynamicFrame) else 0,
+                backdropColorArgb = albumBackdrop.backgroundColor.toArgb(),
+            )
+            val topPatchScrimHeightPx = statusBarInsets.getTop(density) + with(density) { 52.dp.toPx() }
+            SyncAlbumDetailIdleDynamicAtTop(
+                zoomController = zoomController,
+                isCandidateIdleDynamicAtTopProvider = {
+                    shouldAllowAlbumDetailIdleDynamicFreeze(
+                        hasZoomController = zoomController != null, zoomPhase = zoomController?.phase,
+                        settledHandoffLatched = zoomController?.settledHandoffLatched == true,
+                        isHandingOffToNavPush = zoomController?.isHandingOffToNavPush == true,
+                        isScrollInProgress = listState.isScrollInProgress, isListSettledAtTop = isListSettledAtTop(),
+                        isBackdropCrossfading = isBackdropCrossfading, isNavTransitioning = isNavTransitioning,
+                        showArtworkViewer = showArtworkViewer, isLoading = isLoading, isLoadingMoreSongs = isLoadingMoreSongs,
+                        isDecoderActivelyDecoding = animatedArtworkState.isDecoderActivelyDecoding || zoomController?.hasPredictiveBackPreCapturedFrame == true,
+                        handoffProgress = animatedArtworkState.handoffProgressProvider(),
                     )
+                },
+                isDarkTheme = isDarkTheme, isOledMode = colors.isOled, backdropColor = albumBackdrop.backgroundColor,
+                contentKey = if (errorMessage.isNullOrBlank()) songs.size else -songs.size - 1,
+            )
+            val backingVisibilityModifier = if (suppressDynamicStageBackingProvider != null) {
+                Modifier.fillMaxSize().drawWithContent { if (!suppressDynamicStageBackingProvider()) drawContent() }
+            } else Modifier.fillMaxSize()
+            Box(
+                modifier = Modifier.fillMaxSize()
+                    .albumPagePullToDismiss(zoomController, isListSettledAtTop, isPagePullDismissBlocked, { viewportWidthPx }, { viewportHeightPx })
                     .liquidGlassSource(
-                        backdrop = activeGlassBackdrop,
-                        enabled = true,
-                        freezeRecording = { shouldFreezeBackdrop },
+                        backdrop = activeGlassBackdrop, enabled = true,
+                        freezeRecording = {
+                            val suppressed = suppressDynamicStageBackingProvider?.invoke() == true
+                            val isIdleDynamicAtTop = !listState.isScrollInProgress && isListSettledAtTop() && !isBackdropCrossfading &&
+                                (animatedArtworkState.isDecoderActivelyDecoding || zoomController?.hasPredictiveBackPreCapturedFrame == true) && animatedArtworkState.handoffProgressProvider() >= 0.99f
+                            resolveAlbumDetailBackdropFreezeState(
+                                shouldFreezeBackdrop, suppressed, suppressed && zoomController?.phase == JellyZoomPhase.OPENING,
+                                dynamicBackdropWasSuppressed, isIdleDynamicAtTop,
+                            )
+                        },
+                        onDrawOverlay = { _ ->
+                            if (suppressDynamicStageBackingProvider?.invoke() == true) {
+                                val frame = zoomController?.activeDynamicFrameBitmap ?: animatedArtworkState.firstFramePoster
+                                val artAlpha = maxOf(animatedArtworkState.snapshot.dynamicArtworkAlpha, zoomController?.activeDynamicArtworkProgress ?: 0f)
+                                drawSuppressedDynamicBackdropTopBand(
+                                    backdropColor = animatedTopScrimBaseColor, dynamicFrameBitmap = frame,
+                                    edgeMargins = animatedArtworkState.edgeMargins, viewportWidthPx = viewportWidthPx,
+                                    viewportHeightPx = viewportHeightPx, videoAspectRatio = animatedArtworkState.videoAspectRatio,
+                                    scrollOffsetPx = artworkScrollOffsetProvider(), dynamicArtworkAlpha = artAlpha,
+                                    edgeSample = animatedArtworkState.edgeSample, topScrimHeightPx = topPatchScrimHeightPx,
+                                    topScrimBlendAlpha = animatedArtworkState.snapshot.backgroundBlendProgress,
+                                )
+                            }
+                        },
                         maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
+                        invalidationEpoch = suppressedPatchEpoch,
                     ),
             ) {
                 AmImmersiveColorBackdrop(
@@ -497,17 +528,13 @@ fun AlbumDetailScreen(
                         isBackdropCrossfading = false
                         if (zoomController?.phase != JellyZoomPhase.CLOSING) dockBackdropSignal?.requestSettledSample()
                     },
-                    isDarkTheme = isDarkTheme, isOledMode = colors.isOled, modifier = Modifier.fillMaxSize(),
+                    isDarkTheme = isDarkTheme, isOledMode = colors.isOled, modifier = backingVisibilityModifier,
                 ) {}
-                val artworkScrollOffsetProvider = rememberAlbumDetailScrollOffsetProvider(
-                    listState = listState, albumKey = albumEntityKey, fallbackHeroHeightPx = viewportHeightPx * 0.65f,
-                )
+                val staticCoverFallback = remember(ambient.bitmap?.bitmap) { ambient.bitmap?.bitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }?.let { runCatching { it.asImageBitmap() }.getOrNull() } }
                 AlbumDetailAnimatedArtworkBackdropLayer(
-                    runtime = animatedArtworkRuntime, pageState = animatedArtworkState,
-                    viewportWidth = this@BoxWithConstraints.maxWidth, viewportHeight = this@BoxWithConstraints.maxHeight,
-                    scrollOffsetPxProvider = artworkScrollOffsetProvider,
-                    zoomController = zoomController,
-                    modifier = Modifier.fillMaxSize(),
+                    runtime = animatedArtworkRuntime, pageState = animatedArtworkState, viewportWidth = this@BoxWithConstraints.maxWidth,
+                    viewportHeight = this@BoxWithConstraints.maxHeight, scrollOffsetPxProvider = artworkScrollOffsetProvider,
+                    zoomController = zoomController, modifier = backingVisibilityModifier, staticCoverFallback = staticCoverFallback,
                 )
 
                 // Layer B: Scrolling Hero + Action Bar + Track List
@@ -525,33 +552,17 @@ fun AlbumDetailScreen(
                     if (album != null) {
                         item(key = "album_hero", contentType = "album_hero") {
                             AlbumHeroSection(
-                                album = album,
-                                songs = songs,
-                                heroCoverSize = heroCoverSize,
-                                heroPainter = heroPainter,
-                                heroShadowPainter = heroShadowPainter,
-                                ambientPalette = ambient.palette,
-                                inkPalette = inkPalette,
-                                albumQualityBadge = albumQualityBadge,
-                                normalizedDescription = normalizedDescription,
-                                downloadedSongIds = downloadedSongIds,
-                                isZoomTransitioning = isZoomTransitioning,
-                                zoomController = zoomController,
-                                isListSettledAtTop = isListSettledAtTop,
-                                viewportWidthPx = { viewportWidthPx },
-                                viewportHeightPx = { viewportHeightPx },
-                                albumRootCoordsProvider = { albumRootCoords },
-                                hideHeroArtworkProvider = hideHeroArtworkProvider,
-                                hideHeroShadowProvider = hideHeroShadowProvider,
-                                heroShadowStrengthProvider = heroShadowStrengthProvider,
-                                onHeroArtworkLocalBoundsChanged = onHeroArtworkLocalBoundsChanged,
-                                onOpenArtworkViewer = { showArtworkViewer = true },
-                                onGoToArtists = onGoToArtists,
-                                onPlayAlbum = onPlayAlbum,
-                                onDownloadAlbum = onDownloadAlbum,
-                                contextMenu = contextMenu,
-                                appMenuBackdrop = appMenuBackdrop,
-                                toastController = toastController,
+                                album = album, songs = songs, heroCoverSize = heroCoverSize, heroPainter = heroPainter,
+                                heroShadowPainter = heroShadowPainter, ambientPalette = ambient.palette, inkPalette = inkPalette,
+                                albumQualityBadge = albumQualityBadge, normalizedDescription = normalizedDescription,
+                                downloadedSongIds = downloadedSongIds, isZoomTransitioning = isZoomTransitioning,
+                                zoomController = zoomController, isListSettledAtTop = isListSettledAtTop,
+                                viewportWidthPx = { viewportWidthPx }, viewportHeightPx = { viewportHeightPx },
+                                albumRootCoordsProvider = { albumRootCoords }, hideHeroArtworkProvider = hideHeroArtworkProvider,
+                                hideHeroShadowProvider = hideHeroShadowProvider, heroShadowStrengthProvider = heroShadowStrengthProvider,
+                                onHeroArtworkLocalBoundsChanged = onHeroArtworkLocalBoundsChanged, onOpenArtworkViewer = { showArtworkViewer = true },
+                                onGoToArtists = onGoToArtists, onPlayAlbum = onPlayAlbum, onDownloadAlbum = onDownloadAlbum,
+                                contextMenu = contextMenu, appMenuBackdrop = appMenuBackdrop, toastController = toastController,
                             )
                         }
                     }
@@ -697,33 +708,17 @@ fun AlbumDetailScreen(
 
             // Layer C: Progressive gradient blur + floating Liquid Glass top controls (44dp `<` circle + 104x44dp `[Share | ...]` pill)
             AlbumDetailTopBar(
-                album = album,
-                songs = songs,
-                downloadedSongIds = downloadedSongIds,
-                isLightBackdrop = isLightBackdrop,
-                ambientPalette = ambient.palette,
-                cornerGlassSpecProvider = cornerGlassSpecProvider,
-                animatedTopBarIconInk = animatedTopBarIconInk,
-                topScrimBaseColor = animatedTopScrimBaseColor,
-                topScrimAlphaProvider = topScrimAlphaProvider,
-                enableTopProgressiveBlur = browseBackdropAllowed(),
+                album = album, songs = songs, downloadedSongIds = downloadedSongIds, isLightBackdrop = isLightBackdrop,
+                ambientPalette = ambient.palette, cornerGlassSpecProvider = cornerGlassSpecProvider,
+                animatedTopBarIconInk = animatedTopBarIconInk, topScrimBaseColor = animatedTopScrimBaseColor,
+                topScrimAlphaProvider = topScrimAlphaProvider, enableTopProgressiveBlur = browseBackdropAllowed(),
                 canSampleTopProgressiveBlur = { !isZoomTransitioning && !isNavTransitioning },
-                pinnedTitleAlphaState = pinnedTitleAlphaState,
-                topChromeAlphaProvider = topChromeAlphaProvider,
-                activeGlassBackdrop = activeGlassBackdrop,
-                appMenuBackdrop = appMenuBackdrop,
-                glassTier = glassTier,
-                contextMenu = contextMenu,
-                toastController = toastController,
-                playlistActions = playlistActions,
-                onBack = onBack,
-                onPlayNext = onPlayNext,
-                onPlayLater = onPlayLater,
-                onPlayAlbumNext = onPlayAlbumNext,
-                onPlayAlbumLater = onPlayAlbumLater,
-                onDownloadAlbum = onDownloadAlbum,
-                onToggleFavoriteAlbum = onToggleFavoriteAlbum,
-                onGoToArtists = onGoToArtists,
+                pinnedTitleAlphaState = pinnedTitleAlphaState, topChromeAlphaProvider = topChromeAlphaProvider,
+                activeGlassBackdrop = activeGlassBackdrop, appMenuBackdrop = appMenuBackdrop, glassTier = glassTier,
+                contextMenu = contextMenu, toastController = toastController, playlistActions = playlistActions,
+                onBack = onBack, onPlayNext = onPlayNext, onPlayLater = onPlayLater, onPlayAlbumNext = onPlayAlbumNext,
+                onPlayAlbumLater = onPlayAlbumLater, onDownloadAlbum = onDownloadAlbum,
+                onToggleFavoriteAlbum = onToggleFavoriteAlbum, onGoToArtists = onGoToArtists,
             )
         }
     }

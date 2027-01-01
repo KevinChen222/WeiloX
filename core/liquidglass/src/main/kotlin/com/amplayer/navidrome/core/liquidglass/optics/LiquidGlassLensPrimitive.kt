@@ -97,6 +97,15 @@ data class LiquidBackdropInnerShadow(
     val alpha: Float,
 )
 
+internal fun shouldUseHalfResLiquidBackdrop(
+    allowHalfResBackdrop: Boolean,
+    sdkInt: Int,
+    hasHighlight: Boolean,
+    hasShadow: Boolean,
+    hasInnerShadow: Boolean,
+    hasLayerBlock: Boolean,
+): Boolean = allowHalfResBackdrop && sdkInt >= Build.VERSION_CODES.TIRAMISU && !hasHighlight && !hasShadow && !hasInnerShadow && !hasLayerBlock
+
 /**
  * Unified, crash-safe optical Liquid Glass primitive owning the API 33+ backdrop pipeline for the
  * entire application:
@@ -138,29 +147,10 @@ fun Modifier.liquidBackdropSurface(
     )
 
     if (engine == ResolvedGlassEngine.LIQUID_GLASS_BACKDROP && backdrop != null) {
-        if (
-            allowHalfResBackdrop &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            highlight == null &&
-            shadow == null &&
-            innerShadow == null &&
-            layerBlock == null
-        ) {
+        if (shouldUseHalfResLiquidBackdrop(allowHalfResBackdrop, Build.VERSION.SDK_INT, highlight != null, shadow != null, innerShadow != null, layerBlock != null)) {
             val sharedBlurredBackdrop = LocalSharedBlurredBackdrop.current
             return this.then(
-                HalfResLiquidBackdropElement(
-                    backdrop = backdrop,
-                    sharedBlurredBackdrop = sharedBlurredBackdrop,
-                    shape = shape,
-                    effects = effects,
-                    defaultIsDark = env.isDark,
-                    defaultIsOled = env.isOled,
-                    canSampleBackdrop = canSampleBackdrop,
-                    backdropAlpha = backdropAlpha,
-                    onDrawBehind = onDrawBehind,
-                    onDrawSurface = onDrawSurface,
-                    onDrawFront = onDrawFront,
-                ),
+                HalfResLiquidBackdropElement(backdrop, sharedBlurredBackdrop, shape, effects, env.isDark, env.isOled, canSampleBackdrop, backdropAlpha, onDrawBehind, onDrawSurface, onDrawFront),
             )
         }
 

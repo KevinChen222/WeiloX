@@ -107,6 +107,10 @@ internal class ActiveDiagnosticsSession(
     var logSeq: Long = 0L,
     var committedBasePayload: DiagnosticsBundlePayload? = null,
     var sessionDurationMs: Long = 0L,
+    var runStartedAtRelativeMs: Long? = null,
+    var syncMarkerActivatedRelativeMs: Long? = null,
+    var syncMarkerDeactivatedRelativeMs: Long? = null,
+    var doneSignaledAtRelativeMs: Long? = null,
 )
 
 internal object DiagnosticsSessionSupport {
@@ -174,6 +178,7 @@ internal object DiagnosticsSessionSupport {
         mode: DiagnosticsCaptureMode,
         requiresNav: Boolean,
         requestId: String?,
+        requiresAct: Boolean = false,
     ): DiagnosticsPrepareOutcome.Denied? {
         val session = sessionManager.currentSnapshot()
         if (!session.isActive) {
@@ -191,7 +196,7 @@ internal object DiagnosticsSessionSupport {
             DiagnosticsCaptureMode.SHOTS -> required += AdbAutomationScope.SCREENSHOTS
             DiagnosticsCaptureMode.VIDEO -> required += AdbAutomationScope.SCREENRECORD
         }
-        if (requiresNav) required += AdbAutomationScope.UI_READ_NAV
+        if (requiresAct) required += AdbAutomationScope.UI_ACT else if (requiresNav) required += AdbAutomationScope.UI_READ_NAV
         val missing = required - session.grantedScopes
         if (missing.isNotEmpty()) {
             return DiagnosticsPrepareOutcome.Denied(
@@ -414,6 +419,7 @@ internal object DiagnosticsSessionSupport {
             metricsCallbacksDropped = session.ringBuffer.metricsCallbacksDroppedCount(),
             shotCount = storedShots.size,
             shotWaitWindows = session.shotCoordinator?.snapshotWaitWindows().orEmpty(),
+            runStartedAtRelativeMs = synchronized(lock) { session.runStartedAtRelativeMs },
         )
         val manifest = DiagnosticsManifest(
             requestId = requestId,
@@ -435,6 +441,8 @@ internal object DiagnosticsSessionSupport {
             logCount = logsSnapshot.size,
             shotCount = storedShots.size,
             hasVideo = storedVideo != null,
+            videoFile = storedVideo?.fileName,
+            videoIndexFile = if (storedVideo?.videoIndexJsonl != null) StreamingDiagnosticsZipPackager.FILE_VIDEO_INDEX_JSONL else null,
             videoRedactedDropped = videoRedactedDropped,
             errorCode = navResult?.errorCode,
             message = navResult?.message,

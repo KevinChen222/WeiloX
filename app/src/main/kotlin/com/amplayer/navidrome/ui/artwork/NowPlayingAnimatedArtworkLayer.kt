@@ -3,6 +3,8 @@ package com.amplayer.navidrome.ui.artwork
 import android.graphics.Bitmap
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,7 +14,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -22,63 +23,19 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalView
-import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkFeatheredFrozenFrame
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkMeltGradientCanvas
 import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import com.amplayer.navidrome.core.designsystem.components.NowPlayingBaseMeltCanvas
+import com.amplayer.navidrome.core.designsystem.diagnostics.ActiveBackdropOwner
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkOwner
 import com.amplayer.navidrome.ui.player.NowPlayingSubViewCoverShadowMath
-
-/**
- * Shared frame and layout anchor holder bridging [NowPlayingAnimatedArtworkBackdropLayer] and
- * [NowPlayingAnimatedSubViewMorphOverlay]. Retains the latest captured live `TextureView` frame
- * keyed by `requestKey` for seamless Pause/Resume, lock/unlock recovery, and sub-view morphing
- * while preserving [heroArtworkRect] across song skips.
- */
-@Stable
-internal class NowPlayingAnimatedFrameHolder {
-    private var frozenFrameState by mutableStateOf<ImageBitmap?>(null)
-    private var frozenFrameKeyState by mutableStateOf<String?>(null)
-    private var stagedFrame: ImageBitmap? = null
-    private var stagedFrameKey: String? = null
-    var needsFrozenFallbackUntilLiveDecode: Boolean by mutableStateOf(false)
-    var heroArtworkRect: Rect? by mutableStateOf(null)
-
-    fun frameFor(requestKey: String?): ImageBitmap? {
-        if (requestKey == null) return null
-        if (stagedFrameKey == requestKey && stagedFrame != null) return stagedFrame
-        return if (frozenFrameKeyState == requestKey) frozenFrameState else null
-    }
-
-    fun stageFrame(requestKey: String?, bitmap: ImageBitmap?) {
-        stagedFrameKey = if (bitmap != null) requestKey else null
-        stagedFrame = bitmap
-    }
-
-    fun commitFrame(requestKey: String?, bitmap: ImageBitmap?) {
-        stageFrame(requestKey, bitmap)
-        frozenFrameKeyState = if (bitmap != null) requestKey else null
-        frozenFrameState = bitmap
-    }
-
-    fun clearFrame() {
-        stagedFrameKey = null
-        stagedFrame = null
-        frozenFrameKeyState = null
-        frozenFrameState = null
-        needsFrozenFallbackUntilLiveDecode = false
-    }
-}
+import ui.feice.mochi.anim.mochiReduceMotion
 
 @Immutable
 internal data class NowPlayingAnimatedArtworkBinding(
@@ -92,10 +49,11 @@ internal data class NowPlayingAnimatedArtworkBinding(
 /**
  * Full-screen Now Playing animated artwork state coordinator:
  * - Claims exclusive foreground ownership when expanded, immediately pausing occluded Album Detail.
- * - Starts warm-cached tracks on Frame 0 at full-bleed while gating uncached cold entries until
- *   `isExpanded && isMorphSettled` and portrait sub-view morph settles to `0f`.
- * - Preserves full-bleed dynamic visual framing across portrait sub-view morphs, drag-down
- *   collapse, and audio Pause while immediately stopping ExoPlayer (`activeDecoders = 0`).
+ * - Enforces zero-decoder static scaling via [AnimatedArtworkPlaybackGate] during MiniPlayer
+ *   expand/collapse/drag and portrait sub-view morphs (`activeDecoders == 0`).
+ * - Routes fresh expands, `Lyrics/Queue -> Controls` returns, and track changes to
+ *   `RESTART_FROM_ZERO` + `FIRST_FRAME`, while drag-cancel rebounds and audio pause/resume use
+ *   `RESUME_IN_PLACE` + `PAUSED_CURRENT_FRAME`.
  */
 @Composable
 internal fun rememberNowPlayingAnimatedArtworkState(
@@ -107,6 +65,9 @@ internal fun rememberNowPlayingAnimatedArtworkState(
     isSubViewBlocking: Boolean,
     isWideLayout: Boolean = false,
     detailProgress: Animatable<Float, AnimationVector1D>? = null,
+    isSheetDragging: Boolean = false,
+    lastExpandOriginWasDragCancel: Boolean = false,
+    isSheetCollapsing: Boolean = false,
 ): NowPlayingAnimatedArtworkBinding {
     val runtime = rememberAnimatedArtworkRuntime()
     val frameHolder = remember { NowPlayingAnimatedFrameHolder() }
@@ -145,21 +106,51 @@ internal fun rememberNowPlayingAnimatedArtworkState(
     }
     val songsList = remember(currentSong) { listOfNotNull(currentSong) }
 
+    val songTrackKey = syntheticAlbum?.let { "${it.serverId.value}:${it.id}" }
+    val prevSubViewRef = remember(songTrackKey) { booleanArrayOf(isSubViewBlocking) }
+    val prevAudioRef = remember(songTrackKey) { booleanArrayOf(isAudioPlaying) }
+    val dragStartedExpandedRef = remember(songTrackKey) { booleanArrayOf(false) }
+    val entryOriginRef = remember(songTrackKey) { arrayOf(AnimatedArtworkEntryOrigin.FRESH_ENTRY) }
+
+    val isDraggingFromExpanded = isSheetDragging && (isSheetCollapsing || dragStartedExpandedRef[0])
+    val isExiting = isSheetCollapsing && !isSheetDragging
+    val nextEntryOrigin = AnimatedArtworkPlaybackGate.reduceNowPlayingEntryOrigin(
+        previous = entryOriginRef[0],
+        isExpanded = isExpanded,
+        isMorphSettled = isMorphSettled,
+        isDraggingFromExpanded = isDraggingFromExpanded,
+        isExiting = isExiting,
+        lastExpandOriginWasDragCancel = lastExpandOriginWasDragCancel,
+        isSubViewBlocking = isSubViewBlocking,
+        wasSubViewBlocking = prevSubViewRef[0],
+        isSubViewMorphingToControls = !isSubViewBlocking && isPortraitSubViewMorphing,
+        isAudioPlaying = isAudioPlaying,
+        wasAudioPlaying = prevAudioRef[0],
+    )
+    SideEffect {
+        entryOriginRef[0] = nextEntryOrigin
+        prevSubViewRef[0] = isSubViewBlocking
+        prevAudioRef[0] = isAudioPlaying
+        if (!isSheetDragging) dragStartedExpandedRef[0] = isMorphSettled
+    }
+
+    val startMode = when (nextEntryOrigin) {
+        AnimatedArtworkEntryOrigin.FRESH_ENTRY,
+        AnimatedArtworkEntryOrigin.SUBVIEW_RETURN,
+        -> AnimatedArtworkPlayStartMode.RESTART_FROM_ZERO
+        else -> AnimatedArtworkPlayStartMode.RESUME_IN_PLACE
+    }
+    val pageTransitionSettled = isExpanded && isMorphSettled && (isWideLayout || !isPortraitSubViewMorphing)
     val state = rememberAnimatedArtworkPageState(
         runtime = runtime, owner = AnimatedArtworkOwner.PLAYER, album = syntheticAlbum, songs = songsList,
-        staticBitmap = staticBitmap,
-        pageTransitionSettled = isExpanded && isMorphSettled && (isWideLayout || !isPortraitSubViewMorphing),
+        staticBitmap = staticBitmap, pageTransitionSettled = pageTransitionSettled,
         isVisible = isExpanded, isAudioPlaying = isAudioPlaying, isSubViewBlocking = isSubViewBlocking,
-        preserveActivePlaybackDuringTransition = isExpanded,
+        preserveActivePlaybackDuringTransition = isExpanded, isExiting = isExiting,
+        isDragging = isSheetDragging, playStartMode = startMode, entryOrigin = nextEntryOrigin,
     )
     DisposableEffect(state.transition.requestKey) { onDispose { frameHolder.clearFrame() } }
     return NowPlayingAnimatedArtworkBinding(runtime, state, frameHolder, syntheticAlbum, songsList)
 }
-
-internal fun shouldRunDeferredNowPlayingWarmCapture(
-    isMorphSettled: Boolean,
-    isDecoderFirstFrameLive: Boolean,
-): Boolean = isMorphSettled && isDecoderFirstFrameLive
 
 @Composable
 internal fun NowPlayingAnimatedArtworkBackdropLayer(
@@ -171,91 +162,166 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
     hasCompactRectProvider: () -> Boolean,
     modifier: Modifier = Modifier,
     isMorphSettled: Boolean = true,
+    isSheetDragging: Boolean = false,
+    isSheetCollapsing: Boolean = false,
 ) {
     val runtime = binding.runtime
     val pageState = binding.pageState
     val frameHolder = binding.frameHolder
     if (runtime == null || !pageState.transition.hasAsset) return
     val requestKey = pageState.transition.requestKey
-    val rootView = LocalView.current
-    var layerWindowBounds by remember { mutableStateOf<Rect?>(null) }
+    val stageHandle = remember { FeatheredArtworkStageHandle() }
+    val hasCommittedLiveFrame = stageHandle.hasCommittedLiveFrame
+    val reduceMotion = mochiReduceMotion()
 
-    // Seed Frame 0 from an active AlbumDetail live frame for the same album/song to cover
-    // the ~1 VSync surface hot-swap with zero black flash.
+    // Inherit edge/margin/aspect metadata from an active AlbumDetail slot without stealing its
+    // mid-playback frame whenever a WarmCache frame-0 poster is already available.
     val albumKey = binding.album?.let(::buildAnimatedArtworkAlbumKey)
         ?: requestKey?.removeSuffix(":${AnimatedArtworkOwner.PLAYER.wireKey}")
-    val liveHandoffSeed = remember(runtime, requestKey, albumKey, pageState.spec?.preferredVideoUrl(preferTall = true)) {
-        if (requestKey == null || frameHolder.frameFor(requestKey) != null) null
-        else runtime.liveHandoff.peekFor(
-            albumKey = albumKey,
-            mediaUrl = pageState.spec?.preferredVideoUrl(preferTall = true),
-            captureFrame = true,
+    val currentMediaUrl = pageState.spec?.preferredVideoUrl(preferTall = true)
+    val hasFirstFramePoster = pageState.firstFramePoster != null || frameHolder.firstFramePosterFor(requestKey) != null
+    val liveHandoffSeed = remember(runtime, requestKey, albumKey, currentMediaUrl) {
+        if (requestKey == null) null
+        else resolveNowPlayingLiveHandoffSeed(
+            liveHandoff = runtime.liveHandoff, albumKey = albumKey, mediaUrl = currentMediaUrl,
+            hasHolderFrame = frameHolder.pausedCurrentFrameFor(requestKey) != null,
+            hasCachedPoster = hasFirstFramePoster,
         )
     }
-    if (requestKey != null && liveHandoffSeed?.frameBitmap != null && frameHolder.frameFor(requestKey) == null) {
-        frameHolder.stageFrame(requestKey, liveHandoffSeed.frameBitmap)
+    val warmVideoAspectRatio = remember(runtime, requestKey, binding.album, binding.songs) {
+        binding.album?.let { runtime.lookupCachedSync(it, binding.songs, includePoster = false)?.videoAspectRatio }
     }
+    val effectiveVideoAspectRatio = pageState.videoAspectRatio ?: liveHandoffSeed?.videoAspectRatio ?: warmVideoAspectRatio
 
     // Subscribe strictly to visibility threshold crossings so 120Hz handoff frames never recompose.
     val shouldRenderDynamicLayer by remember(pageState.handoffProgressProvider) {
-        derivedStateOf {
-            pageState.handoffProgressProvider() > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD
-        }
+        derivedStateOf { pageState.handoffProgressProvider() > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD }
     }
 
     val prevDecoderLive = remember(requestKey) { booleanArrayOf(false) }
     val prevAudioPlaying = remember(requestKey) { booleanArrayOf(isAudioPlaying) }
     val prevSubViewBlocking = remember(requestKey) { booleanArrayOf(isSubViewBlocking) }
+    val prevMorphSettled = remember(requestKey) { booleanArrayOf(isMorphSettled) }
+    val prevSheetDragging = remember(requestKey) { booleanArrayOf(isSheetDragging) }
+    val prevSheetCollapsing = remember(requestKey) { booleanArrayOf(isSheetCollapsing) }
     var warmRecordedForKey by remember(requestKey) { mutableStateOf(false) }
 
-    fun captureLiveTextureNow(): ImageBitmap? =
-        captureTopmostVisibleTextureFrame(rootView, layerWindowBounds, pageState.videoAspectRatio)
+    fun capturePausedMorphFrameNow(): ImageBitmap? =
+        stageHandle.captureLiveFrameBitmap(MORPH_FROZEN_FRAME_MAX_DIM_PX)
 
-    // Defer main-thread GPU readback and warm disk persistence strictly until the expand morph
-    // settles and ExoPlayer has composited its first live frame, then analyze the real 3:4 video
-    // bottom edge off-main and refresh pageState.edgeSample immediately.
-    LaunchedEffect(requestKey, isMorphSettled, pageState.isDecoderFirstFrameLive, layerWindowBounds != null) {
-        if (!shouldRunDeferredNowPlayingWarmCapture(isMorphSettled, pageState.isDecoderFirstFrameLive)) return@LaunchedEffect
-        // Wait one VSync after onRenderedFirstFrame so TextureView has composited frame 0.
-        withFrameNanos { }
-        val captured = frameHolder.frameFor(requestKey)
-            ?: captureLiveTextureNow()?.also { frameHolder.commitFrame(requestKey, it) }
+    fun captureWarmFirstFrameNow(): ImageBitmap? =
+        stageHandle.captureLiveFrameBitmap(DEFAULT_FROZEN_FRAME_MAX_DIM_PX)
+
+    fun isRestingArtworkHiddenForSubView(): Boolean {
+        if (isWideLayout) return false
+        val dp = detailProgressProvider().coerceIn(0f, 1f)
+        val canMorph = hasCompactRectProvider()
+        return (canMorph && NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(dp)) ||
+            dp >= 1f - NowPlayingSubViewCoverShadowMath.MORPH_HANDOFF_EPSILON
+    }
+
+    // Defer 540px frame-0 warm capture & disk persistence strictly until settled live playback
+    // starts; only persists verified t ≈ 0ms frames (never overwrites frame 0 with resume frames).
+    LaunchedEffect(
+        requestKey, isMorphSettled, pageState.isDecoderFirstFrameLive, pageState.isDecoderActivelyDecoding,
+        pageState.playStartMode, pageState.posterCapturedAtFrameZero, pageState.videoAspectRatio != null, hasCommittedLiveFrame,
+    ) {
+        if (!shouldRunDeferredNowPlayingWarmCapture(isMorphSettled, pageState.isDecoderFirstFrameLive) || !hasCommittedLiveFrame) return@LaunchedEffect
+        if (!pageState.gateDecision.shouldDecodeNow || !pageState.isDecoderActivelyDecoding) return@LaunchedEffect
+        val isTrueFirstFrame = AnimatedArtworkPlaybackGate.isTrueFirstFrameCaptureEligible(
+            playStartMode = pageState.playStartMode,
+            currentPositionMs = pageState.decoderCurrentPositionMs,
+            isDecoderFirstFrameLive = pageState.isDecoderFirstFrameLive,
+        )
         val album = binding.album
         val spec = pageState.spec
-        val needsWarmRecord = !warmRecordedForKey &&
-            (!pageState.isCachedHit || pageState.cachedPosterBitmap == null || pageState.edgeSample == null)
-        if (captured != null && album != null && spec != null && needsWarmRecord) {
-            val analysis = runtime.recordWarmArtwork(
-                album = album, songs = binding.songs, spec = spec,
-                capturedImageBitmap = captured, edgeSample = null,
-            )
-            warmRecordedForKey = true
-            pageState.onVideoArtworkAnalyzed(analysis)
+        val needsWarmRecord = shouldRecordNowPlayingWarmArtwork(
+            warmRecordedForKey = warmRecordedForKey, isCachedHit = pageState.isCachedHit,
+            hasCachedPoster = pageState.firstFramePoster != null, hasEdgeSample = pageState.edgeSample != null,
+            warmVideoAspectRatio = warmVideoAspectRatio, liveVideoAspectRatio = pageState.videoAspectRatio,
+            posterCapturedAtFrameZero = pageState.posterCapturedAtFrameZero, isTrueFirstFrameEligible = isTrueFirstFrame,
+        )
+        if (!needsWarmRecord || album == null || spec == null) return@LaunchedEffect
+        withFrameNanos { }
+        if (!pageState.isDecoderFirstFrameLive || !stageHandle.hasCommittedLiveFrame || isRestingArtworkHiddenForSubView()) return@LaunchedEffect
+        val captured = if (isTrueFirstFrame || pageState.firstFramePoster == null) {
+            captureWarmFirstFrameNow()
+        } else {
+            pageState.firstFramePoster
+        } ?: return@LaunchedEffect
+        val analysis = runtime.recordWarmArtwork(
+            album = album, songs = binding.songs, spec = spec, capturedImageBitmap = captured,
+            videoAspectRatio = effectiveVideoAspectRatio, edgeSample = null, isTrueFirstFrame = isTrueFirstFrame,
+        )
+        warmRecordedForKey = true
+        pageState.onVideoArtworkAnalyzed(analysis)
+        pageState.onWarmPosterRecorded(captured, isTrueFirstFrame)
+        if (isTrueFirstFrame || frameHolder.firstFramePosterFor(requestKey) == null) {
+            frameHolder.commitFirstFramePoster(requestKey, captured)
         }
     }
 
+    // Real-time exact frame freeze ("播放到哪就在哪静止"): synchronously pause PLAYER and take a
+    // single 384px snapshot on audio pause, Controls -> Lyrics/Queue, or collapse/pull-down start
+    // (0ms reuse if a fresh paused frame is already held). Zero steady-state polling readbacks.
     val enteringPause = prevAudioPlaying[0] && !isAudioPlaying
     val enteringSubView = !prevSubViewBlocking[0] && isSubViewBlocking
+    val enteringCollapseOrDrag = (prevMorphSettled[0] && !isMorphSettled) ||
+        (!prevSheetDragging[0] && isSheetDragging && isSheetCollapsing) ||
+        (!prevSheetCollapsing[0] && isSheetCollapsing)
+    val enteringFreezeTransition = enteringPause || enteringSubView || enteringCollapseOrDrag
     val justLostLiveDecoder = prevDecoderLive[0] && !pageState.isDecoderFirstFrameLive
-    val needsImmediateCapture = isMorphSettled && shouldRenderDynamicLayer && (
-        ((enteringPause || enteringSubView) && (pageState.isDecoderFirstFrameLive || prevDecoderLive[0])) ||
-            (justLostLiveDecoder && frameHolder.frameFor(requestKey) == null)
+
+    if (enteringFreezeTransition &&
+        runtime.videoPool.state.value.owner == AnimatedArtworkOwner.PLAYER &&
+        runtime.videoPool.state.value.isDecoding
+    ) {
+        runtime.videoPool.pauseOwner(
+            AnimatedArtworkOwner.PLAYER,
+            resolveNowPlayingFreezePauseReason(enteringSubView, isSheetDragging, enteringCollapseOrDrag),
         )
-    val immediateCaptured = if (needsImmediateCapture) captureLiveTextureNow() else null
-    if (immediateCaptured != null) {
-        frameHolder.stageFrame(requestKey, immediateCaptured)
     }
-    val activeFrozenFrame = immediateCaptured
-        ?: frameHolder.frameFor(requestKey)
-        ?: pageState.cachedPosterBitmap
+
+    val needsImmediateCapture = AnimatedArtworkPlaybackGate.shouldCaptureCurrentFrameOnFreeze(
+        shouldRenderDynamicLayer = shouldRenderDynamicLayer,
+        isLayerHiddenOrOffScreen = !enteringSubView && isRestingArtworkHiddenForSubView(),
+        isDecoderLiveOrJustPaused = (pageState.isDecoderFirstFrameLive || prevDecoderLive[0]) && hasCommittedLiveFrame,
+        enteringFreezeTransition = enteringFreezeTransition,
+        justLostLiveDecoder = justLostLiveDecoder,
+        hasFreshPausedFrame = frameHolder.hasFreshPausedFrameFor(requestKey),
+    )
+    val immediateCaptured = if (needsImmediateCapture) capturePausedMorphFrameNow() else null
+    if (immediateCaptured != null) {
+        frameHolder.stagePausedCurrentFrame(requestKey, immediateCaptured)
+    }
+    val activeFrozenFrame = frameHolder.resolveDisplayFrame(
+        requestKey = requestKey,
+        role = pageState.displayFrameRole,
+        pageFirstFramePoster = pageState.firstFramePoster,
+        coldFallbackFrame = liveHandoffSeed?.frameBitmap,
+    )
+    val isLiveVideoReadyForReveal = pageState.gateDecision.shouldDecodeNow &&
+        pageState.isDecoderFirstFrameLive &&
+        pageState.isDecoderActivelyDecoding &&
+        hasCommittedLiveFrame
 
     SideEffect {
+        val freezeReason = if (enteringCollapseOrDrag || isSheetCollapsing) "collapse_handoff" else "freeze_transition"
         if (immediateCaptured != null) {
-            frameHolder.commitFrame(requestKey, immediateCaptured)
-        } else if (requestKey != null && liveHandoffSeed != null) {
-            if (liveHandoffSeed.frameBitmap != null && frameHolder.frameFor(requestKey) === liveHandoffSeed.frameBitmap) {
-                frameHolder.commitFrame(requestKey, liveHandoffSeed.frameBitmap)
+            frameHolder.commitPausedCurrentFrame(requestKey, immediateCaptured)
+            publishNowPlayingFreezeHandoff(runtime.playerHandoff, albumKey, currentMediaUrl, immediateCaptured, freezeReason)
+        } else {
+            frameHolder.promoteStagedPausedFrame(requestKey)
+            if (enteringFreezeTransition || isSheetCollapsing) {
+                publishNowPlayingFreezeHandoff(
+                    runtime.playerHandoff, albumKey, currentMediaUrl, frameHolder.pausedCurrentFrameFor(requestKey), freezeReason,
+                )
             }
+        }
+        if (pageState.firstFramePoster != null && frameHolder.firstFramePosterFor(requestKey) !== pageState.firstFramePoster) {
+            frameHolder.commitFirstFramePoster(requestKey, pageState.firstFramePoster)
+        }
+        if (requestKey != null && liveHandoffSeed != null) {
             val missingEdge = pageState.edgeSample == null && liveHandoffSeed.edgeSample != null
             val missingMargins = !pageState.edgeMargins.hasTrim && liveHandoffSeed.edgeMargins.hasTrim
             if (missingEdge || missingMargins) {
@@ -267,26 +333,71 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
                 )
             }
         }
-        if (!pageState.isDecoderFirstFrameLive) {
+        if (!isLiveVideoReadyForReveal) {
             frameHolder.needsFrozenFallbackUntilLiveDecode = true
-        } else if (pageState.isDecoderActivelyDecoding) {
+        } else {
             frameHolder.needsFrozenFallbackUntilLiveDecode = false
+            frameHolder.markLiveDecoderAdvanced()
+            runtime.playerHandoff.clearPublishedFrozenFrame()
         }
         prevDecoderLive[0] = pageState.isDecoderFirstFrameLive
         prevAudioPlaying[0] = isAudioPlaying
         prevSubViewBlocking[0] = isSubViewBlocking
+        prevMorphSettled[0] = isMorphSettled
+        prevSheetDragging[0] = isSheetDragging
+        prevSheetCollapsing[0] = isSheetCollapsing
     }
+
+    val captureForCollapseHandoff: () -> ImageBitmap? = {
+        val capturedOrPaused = when {
+            frameHolder.hasFreshPausedFrameFor(requestKey) -> frameHolder.pausedCurrentFrameFor(requestKey)
+            shouldRenderDynamicLayer && !isRestingArtworkHiddenForSubView() && stageHandle.hasCommittedLiveFrame &&
+                (pageState.isDecoderFirstFrameLive || prevDecoderLive[0]) -> {
+                if (runtime.videoPool.state.value.owner == AnimatedArtworkOwner.PLAYER && runtime.videoPool.state.value.isDecoding) {
+                    runtime.videoPool.pauseOwner(AnimatedArtworkOwner.PLAYER, AnimatedArtworkPlaybackGate.REASON_TRANSITION_SCALING)
+                }
+                capturePausedMorphFrameNow()?.also { frameHolder.stagePausedCurrentFrame(requestKey, it) }
+                    ?: frameHolder.pausedCurrentFrameFor(requestKey)
+            }
+            else -> frameHolder.pausedCurrentFrameFor(requestKey)
+        }
+        if (capturedOrPaused != null) {
+            publishNowPlayingFreezeHandoff(runtime.playerHandoff, albumKey, currentMediaUrl, capturedOrPaused, "collapse_handoff")
+        }
+        capturedOrPaused
+    }
+    BindNowPlayingPlayerHandoff(
+        runtime = runtime, albumKey = albumKey, requestKey = requestKey, binding = binding,
+        activeFrozenFrame = frameHolder.pausedCurrentFrameFor(requestKey) ?: activeFrozenFrame,
+        videoAspectRatio = effectiveVideoAspectRatio,
+        isActive = shouldRenderDynamicLayer && (activeFrozenFrame != null || pageState.isDecoderFirstFrameLive),
+        freezeAndCaptureFrame = captureForCollapseHandoff,
+    )
 
     val shouldShowFrozenFrame = activeFrozenFrame != null &&
         shouldRenderDynamicLayer &&
-        (!pageState.isDecoderFirstFrameLive || frameHolder.needsFrozenFallbackUntilLiveDecode)
+        (!isLiveVideoReadyForReveal || frameHolder.needsFrozenFallbackUntilLiveDecode)
 
-    fun isRestingArtworkHiddenForSubView(): Boolean {
-        if (isWideLayout) return false
-        val dp = detailProgressProvider().coerceIn(0f, 1f)
-        val canMorph = hasCompactRectProvider()
-        return (canMorph && NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(dp)) ||
-            dp >= 1f - NowPlayingSubViewCoverShadowMath.MORPH_HANDOFF_EPSILON
+    // Smooth ~100ms (RESTART_FROM_ZERO) or ~90ms (RESUME_IN_PLACE) frozen -> live cross-dissolve
+    // strictly after the target frame commits to TextureView (snaps immediately when reduceMotion).
+    val frozenDissolveAnim = remember(requestKey) { Animatable(if (shouldShowFrozenFrame) 1f else 0f) }
+    val isFrozenDissolveVisible by remember(frozenDissolveAnim) {
+        derivedStateOf { frozenDissolveAnim.value > FROZEN_DISSOLVE_VISIBLE_EPSILON }
+    }
+    LaunchedEffect(requestKey, shouldShowFrozenFrame, reduceMotion, pageState.playStartMode) {
+        if (shouldShowFrozenFrame) {
+            frozenDissolveAnim.snapTo(1f)
+        } else if (reduceMotion) {
+            frozenDissolveAnim.snapTo(0f)
+        } else if (frozenDissolveAnim.value > FROZEN_DISSOLVE_VISIBLE_EPSILON) {
+            frozenDissolveAnim.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(
+                    durationMillis = AnimatedArtworkPlaybackGate.dissolveDurationMs(pageState.playStartMode),
+                    easing = FastOutSlowInEasing,
+                ),
+            )
+        }
     }
 
     // Hide base melt, top melt, and frozen frame atomically once sub-view tall-card morph owns
@@ -306,32 +417,23 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .clipToBounds()
-            .onGloballyPositioned { coords ->
-                if (coords.isAttached) {
-                    layerWindowBounds = coords.boundsInWindow()
-                }
-            },
+            .clipToBounds(),
     ) {
         val viewportAspect = if (maxHeight.value > 1f) maxWidth.value / maxHeight.value else 0.45f
-        val stageFraction = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(
-            videoAspectRatio = pageState.videoAspectRatio,
-            viewportAspectRatio = viewportAspect,
-            isNowPlaying = true,
-        )
+        val stageFraction = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(effectiveVideoAspectRatio, viewportAspect, isNowPlaying = true)
         val meltSpec = remember(pageState.edgeSample, stageFraction, pageState.nowPlayingMeltSpec) {
             pageState.edgeSample?.let { AnimatedArtworkEdgeSampler.buildNowPlayingMeltSpec(it, stageFraction = stageFraction) }
                 ?: pageState.nowPlayingMeltSpec
         }
         val videoStageHeight = maxHeight * stageFraction
+        SyncAnimatedArtworkFluidTelemetry(
+            ActiveBackdropOwner.PLAYER, binding.album?.coverArtId ?: albumKey,
+            resolveAnimatedBackdropSeedArgb(pageState.edgeSample, meltSpec?.bottomAnchorColor),
+            pageState.edgeSample?.isAchromatic ?: false, shouldRenderDynamicLayer && !isSubViewBlocking,
+        )
 
         if (meltSpec != null && shouldRenderDynamicLayer) {
-            NowPlayingBaseMeltCanvas(
-                meltSpec = meltSpec,
-                stageFraction = stageFraction,
-                alphaProvider = meltAlphaProvider,
-                modifier = Modifier.fillMaxSize(),
-            )
+            NowPlayingBaseMeltCanvas(meltSpec, stageFraction, meltAlphaProvider, Modifier.fillMaxSize())
         }
 
         val stageTransformModifier = Modifier
@@ -339,46 +441,43 @@ internal fun NowPlayingAnimatedArtworkBackdropLayer(
             .height(videoStageHeight)
             .align(Alignment.TopCenter)
             .graphicsLayer {
-                // Keep resting stage at exact 1.0f and cold bloom >= 1.0f anchored at top-center
-                // so y = 0 and left/right edges never expose side gaps.
                 transformOrigin = TransformOrigin(0.5f, 0f)
-                val scale = if (pageState.isCachedHit) {
-                    1f
-                } else {
-                    1f + 0.03f * (1f - pageState.snapshot.viewportExpandProgress)
-                }
+                val scale = if (pageState.isCachedHit) 1f else 1f + 0.03f * (1f - pageState.snapshot.viewportExpandProgress)
                 scaleX = scale
                 scaleY = scale
             }
 
-        // Keep TextureView mounted at alpha = 0f during sub-view flight so SurfaceTexture stays
-        // warm for instant return without re-creating the hardware surface.
+        val frozenFrameToRender = activeFrozenFrame?.takeIf {
+            shouldRenderDynamicLayer && (shouldShowFrozenFrame || isFrozenDissolveVisible)
+        }
+
+        // Single feathered stage: keep TextureView mounted at alpha = 0f while frozen and composite
+        // unfeathered frozen overlay inside stageContentFrame before AGSL blur + single DST_IN
+        // feather so frozen -> live dissolves have zero bottom-band double-alpha flash.
         AnimatedArtworkTextureLayer(
             runtime = runtime,
             owner = AnimatedArtworkOwner.PLAYER,
-            videoAspectRatio = pageState.videoAspectRatio,
+            videoAspectRatio = effectiveVideoAspectRatio,
             featherBottomFraction = AnimatedArtworkEdgeSampler.NOW_PLAYING_FEATHER_BOTTOM_FRACTION,
             edgeMargins = pageState.edgeMargins,
             alphaProvider = {
-                if (shouldShowFrozenFrame || isRestingArtworkHiddenForSubView()) {
-                    0f
-                } else {
-                    pageState.snapshot.dynamicArtworkAlpha
-                }
+                if (isRestingArtworkHiddenForSubView()) 0f
+                else pageState.snapshot.dynamicArtworkAlpha
             },
+            frozenBitmap = frozenFrameToRender,
+            liveVisibleProvider = { !shouldShowFrozenFrame },
+            frozenOverlayAlphaProvider = {
+                AnimatedArtworkPlaybackGate.computeFrozenToLiveOverlayAlpha(
+                    shouldShowFrozenFrame = shouldShowFrozenFrame,
+                    dissolveProgress = frozenDissolveAnim.value,
+                    dynamicArtworkAlpha = 1f,
+                    isHidden = isRestingArtworkHiddenForSubView(),
+                )
+            },
+            stageHandle = stageHandle,
+            mediaKey = requestKey,
             modifier = stageTransformModifier,
         )
-
-        val frozenFrameToRender = activeFrozenFrame?.takeIf { shouldShowFrozenFrame }
-        if (frozenFrameToRender != null) {
-            AnimatedArtworkFeatheredFrozenFrame(
-                bitmap = frozenFrameToRender,
-                featherBottomFraction = AnimatedArtworkEdgeSampler.NOW_PLAYING_FEATHER_BOTTOM_FRACTION,
-                edgeMargins = pageState.edgeMargins,
-                alphaProvider = { if (isRestingArtworkHiddenForSubView()) 0f else pageState.snapshot.dynamicArtworkAlpha },
-                modifier = stageTransformModifier,
-            )
-        }
 
         if (meltSpec != null && shouldRenderDynamicLayer) {
             AnimatedArtworkMeltGradientCanvas(

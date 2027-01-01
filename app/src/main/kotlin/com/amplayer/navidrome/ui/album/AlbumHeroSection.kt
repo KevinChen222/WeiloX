@@ -5,16 +5,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -53,7 +50,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -94,7 +90,6 @@ import com.amplayer.navidrome.ui.AlbumMetadataFormatter
 import com.amplayer.navidrome.ui.DetailCornerChromeMetrics
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.albumCoverSwipeDismiss
-import com.amplayer.navidrome.ui.player.NowPlayingIcons
 import com.amplayer.navidrome.ui.resolveAlbumCacheConfirmOutcome
 import com.amplayer.navidrome.ui.showNotice
 import kotlinx.collections.immutable.ImmutableList
@@ -323,7 +318,6 @@ internal fun AlbumHeroSection(
                 AlbumMetadataFormatter.resolveQualityLabel(context, badge)?.let { badge to it }
             }
         }
-        val hasQualityBadges = qualityItems.isNotEmpty()
         val maxHeaderGenres = AlbumMetadataFormatter.resolveAlbumHeaderMaxGenres(qualityItems.size)
         val fallbackSongGenres = remember(songs) { songs.flatMap { it.genres } }
         val genreLabel = remember(album.genres, fallbackSongGenres, maxHeaderGenres) {
@@ -334,71 +328,13 @@ internal fun AlbumHeroSection(
             )
         }
         val yearLabel = album.year?.takeIf { it > 0 }?.let { stringResource(R.string.bm_year_label, it) }
-        if (genreLabel != null || yearLabel != null || hasQualityBadges) {
-            Spacer(modifier = Modifier.height(5.dp))
-            val metaStyle = AmTheme.typography.caption1.copy(
-                fontSize = 11.sp,
-                lineHeight = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth().testTag("album_detail_metadata"),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (genreLabel != null) {
-                    Text(
-                        text = genreLabel, style = metaStyle, color = metaInk,
-                        maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (yearLabel != null || hasQualityBadges) {
-                        Text(AlbumMetadataFormatter.METADATA_DOT_SEPARATOR, style = metaStyle, color = metaInk, maxLines = 1, softWrap = false)
-                    }
-                }
-                if (yearLabel != null) {
-                    Text(
-                        text = if (hasQualityBadges) "$yearLabel${AlbumMetadataFormatter.METADATA_DOT_SEPARATOR}" else yearLabel,
-                        style = metaStyle, color = metaInk, maxLines = 1, softWrap = false,
-                    )
-                }
-                qualityItems.forEachIndexed { index, (badge, qualityLabel) ->
-                    if (index > 0) {
-                        Text(AlbumMetadataFormatter.METADATA_DOT_SEPARATOR, style = metaStyle, color = metaInk, maxLines = 1, softWrap = false)
-                    }
-                    when {
-                        badge is AudioQualityBadge.DolbyAtmos -> {
-                            val fontScale = LocalDensity.current.fontScale
-                            val atmosMetrics = remember(fontScale) {
-                                NowPlayingIcons.computeDolbyAtmosWordmarkMetrics(
-                                    referenceFontSizeSp = 11.0f, fontScale = fontScale,
-                                    heightToFontRatio = 1.07f, extraBaselineBiasFraction = 0.035f,
-                                )
-                            }
-                            Image(
-                                painter = rememberVectorPainter(NowPlayingIcons.DolbyAtmosWordmark),
-                                contentDescription = qualityLabel,
-                                colorFilter = ColorFilter.tint(metaInk),
-                                modifier = Modifier
-                                    .size(width = atmosMetrics.widthDp.dp, height = atmosMetrics.heightDp.dp)
-                                    .offset(y = atmosMetrics.verticalOffsetDp.dp),
-                            )
-                        }
-                        badge.isLossless -> {
-                            Image(
-                                painter = rememberVectorPainter(NowPlayingIcons.Lossless),
-                                contentDescription = null,
-                                colorFilter = ColorFilter.tint(metaInk),
-                                modifier = Modifier.size(width = 16.dp, height = 8.5.dp),
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(qualityLabel, style = metaStyle, color = metaInk, maxLines = 1, softWrap = false)
-                        }
-                        else -> Text(qualityLabel, style = metaStyle, color = metaInk, maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-        }
+        AlbumHeroMetadataRowSlot(
+            hasSongs = songs.isNotEmpty(),
+            genreLabel = genreLabel,
+            yearLabel = yearLabel,
+            qualityItems = qualityItems,
+            metaInk = metaInk,
+        )
 
         Spacer(modifier = Modifier.height(16.dp))
 

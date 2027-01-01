@@ -13,6 +13,7 @@ import com.amplayer.navidrome.core.automation.navigation.UiTargetParamSpec
 import com.amplayer.navidrome.core.automation.registry.TargetRegistry
 import com.amplayer.navidrome.core.automation.spi.UiActionExecutionOutcome
 import com.amplayer.navidrome.core.playback.PlaybackController
+import com.amplayer.navidrome.ui.settings.SettingsAutomationContributor
 import java.util.Locale
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.delay
@@ -29,6 +30,8 @@ internal class AppUiAutomationActionExecutor(
     private val uiDispatcher: CoroutineContext = AndroidUiDispatcher.Main,
     private val serverSwitchBackingProvider: (() -> ServerSwitchBackingState?)? = null,
     private val serverSwitchScrollToItem: (suspend (LazyListState, Int) -> Unit)? = null,
+    private val touchInjector: AppAutomationTouchInjector? = null,
+    private val edgeBackInjectorProvider: (() -> AppAutomationEdgeBackInjector?)? = null,
 ) {
     suspend fun executeAction(
         targetId: String,
@@ -36,11 +39,35 @@ internal class AppUiAutomationActionExecutor(
         params: Map<String, String>,
     ): UiActionExecutionOutcome = withContext(uiDispatcher) {
         val bindings = registry.bindings
-        val normalizedId = targetId.trim()
+        val rawId = targetId.trim()
         val normalizedAction = action.trim().lowercase(Locale.ROOT)
+        val normalizedId = AppUiAutomationTargetPrepSupport.resolveEffectiveActionTargetId(
+            registry = registry,
+            bindings = bindings,
+            requestedId = rawId,
+            normalizedAction = normalizedAction,
+            params = params,
+        )
         val density = bindings?.densityProvider() ?: 1f
         val viewportHeight = bindings?.viewportHeightPxProvider() ?: 0f
 
+        if (normalizedAction == UiNavActions.DRAG) {
+            val injector = touchInjector
+                ?: return@withContext fail(UiNavErrorCodes.BRIDGE_UNAVAILABLE, "Synthetic touch injector is not bound")
+            return@withContext injector.executeDrag(normalizedId, params)
+        }
+        if (normalizedAction == UiNavActions.EDGE_BACK) {
+            val injector = edgeBackInjectorProvider?.invoke()
+                ?: return@withContext fail(UiNavErrorCodes.BRIDGE_UNAVAILABLE, "Synthetic edge-back injector is not bound")
+            return@withContext injector.executeEdgeBack(normalizedId, params)
+        }
+        if (normalizedId == AppAutomationTouchInjector.TARGET_UI_VIEWPORT && normalizedAction == ACTION_READ) {
+            if (bindings == null) return@withContext fail(UiNavErrorCodes.BRIDGE_UNAVAILABLE, "UI shell is not attached")
+            return@withContext UiActionExecutionOutcome(
+                ok = true, actionExecuted = true, executionMode = UiExecutionMode.SEMANTIC_CALLBACK,
+                visible = true, enabled = true, value = resolveHostPage(bindings).currentPage, mutationCommitted = false,
+            )
+        }
         if (normalizedId == "navigation.back" || normalizedAction == UiNavActions.BACK) {
             val res = stepExecutor.executeStep(UiNavStepSpec(1, UiNavigationPlanner.STEP_NAVIGATE_BACK, "", ""))
             return@withContext UiActionExecutionOutcome(
@@ -64,14 +91,48 @@ internal class AppUiAutomationActionExecutor(
                 bindings, playbackController, registry, normalizedId, params,
             )
         }
+        if (normalizedId == SettingsAutomationContributor.TARGET_THEME_MODE && normalizedAction == ACTION_READ && bindings != null) {
+            val registered = registry.findTargetsById(normalizedId).firstOrNull()
+            val rect = registered?.boundsPx
+            val vis = rect != null && !rect.isEmpty && (viewportHeight <= 0f || (rect.bottom > 0f && rect.top < viewportHeight))
+            return@withContext UiActionExecutionOutcome(
+                ok = true, actionExecuted = true, executionMode = UiExecutionMode.SEMANTIC_CALLBACK,
+                visible = vis, enabled = true, value = bindings.uiSettingsViewModel.themeMode.value.name.lowercase(Locale.ROOT),
+                boundsDp = rect?.toUiRectDp(density), mutationCommitted = false,
+            )
+        }
         if (normalizedAction == UiNavActions.SET_OPTION) {
-            val registered = filterRegisteredTargets(registry.findTargetsById(normalizedId), params).firstOrNull()
+            var optionMatches = filterRegisteredTargets(registry.findTargetsById(normalizedId), params)
+            val skipThemeAutoScroll = normalizedId == SettingsAutomationContributor.TARGET_THEME_MODE &&
+                (bindings == null || resolveHostPage(bindings).currentPage != "settings.appearance")
+            val effectiveOptionParams = if (skipThemeAutoScroll) {
+                params
+            } else {
+                val optionPrep = AppUiAutomationDetailAndServerSupport.prepareTargetForAction(
+                    registry = registry,
+                    scrollExecutor = scrollExecutor,
+                    bindings = bindings,
+                    normalizedId = normalizedId,
+                    normalizedAction = normalizedAction,
+                    params = params,
+                    currentMatches = optionMatches,
+                    viewportHeight = viewportHeight,
+                )
+                if (optionPrep is AutoScrollActionPrep.ShortCircuit) return@withContext optionPrep.outcome
+                (optionPrep as? AutoScrollActionPrep.Proceed)?.resolvedParams ?: params
+            }
+            optionMatches = filterRegisteredTargets(registry.findTargetsById(normalizedId), effectiveOptionParams)
+            val registered = optionMatches.firstOrNull()
             val rect = registered?.boundsPx
             val vis = rect != null && !rect.isEmpty &&
                 (viewportHeight <= 0f || (rect.bottom > 0f && rect.top < viewportHeight))
-            return@withContext AppUiAutomationActionHandlers.handleSetOptionAction(
-                bindings, registry, registered, normalizedId, params, vis, rect?.toUiRectDp(density),
+            val outcome = AppUiAutomationActionHandlers.handleSetOptionAction(
+                bindings, registry, registered, normalizedId, effectiveOptionParams, vis, rect?.toUiRectDp(density),
             )
+            if (normalizedId == SettingsAutomationContributor.TARGET_THEME_MODE && outcome.mutationCommitted) {
+                registry.bumpRevision()
+            }
+            return@withContext outcome
         }
 
         var matches = filterRegisteredTargets(registry.findTargetsById(normalizedId), params)
@@ -89,26 +150,27 @@ internal class AppUiAutomationActionExecutor(
         )
         if (prep is AutoScrollActionPrep.ShortCircuit) return@withContext prep.outcome
         val effectiveParams = (prep as? AutoScrollActionPrep.Proceed)?.resolvedParams ?: params
-        matches = filterRegisteredTargets(registry.findTargetsById(normalizedId), effectiveParams)
+        val postPrepId = AppUiAutomationTargetPrepSupport.resolveAliasTargetId(registry, bindings, normalizedId)
+        matches = filterRegisteredTargets(registry.findTargetsById(postPrepId), effectiveParams)
         if (matches.size > 1) {
             val candidates = matches.mapIndexed { idx, t ->
                 UiCandidateItem(t.entryId, t.occurrence ?: (idx + 1), t.label ?: t.dataId ?: t.targetId, index = idx)
             }
             return@withContext UiActionExecutionOutcome(
                 ok = false, candidates = candidates, errorCode = UiNavErrorCodes.AMBIGUOUS_TARGET,
-                message = "Multiple targets match '$normalizedId'",
+                message = "Multiple targets match '$postPrepId'",
             )
         }
 
         val target = matches.firstOrNull()
         if (target == null) {
             if (normalizedAction in SCROLL_FAMILY_ACTIONS && bindings != null) {
-                return@withContext handleScrollAction(bindings, normalizedId, normalizedAction, params)
+                return@withContext handleScrollAction(bindings, postPrepId, normalizedAction, params)
             }
             return@withContext if (bindings == null) {
                 fail(UiNavErrorCodes.BRIDGE_UNAVAILABLE, "UI shell is not attached")
             } else {
-                fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Target '$normalizedId' is not visible or registered")
+                fail(UiNavErrorCodes.TARGET_NOT_FOUND, "Target '$postPrepId' is not visible or registered")
             }
         }
 
@@ -120,27 +182,27 @@ internal class AppUiAutomationActionExecutor(
         if (normalizedAction == ACTION_READ) {
             return@withContext targetOutcome(target, visible, boundsDp, ok = true, executed = true, mutated = false)
         }
-        val occludingOverlay = registry.occludingOverlayFor(normalizedId)
-        if (occludingOverlay != null || (bindings != null && isTargetOccludedByOverlay(normalizedId, bindings, registry))) {
+        val occludingOverlay = registry.occludingOverlayFor(postPrepId)
+        if (occludingOverlay != null || (bindings != null && isTargetOccludedByOverlay(postPrepId, bindings, registry))) {
             val overlayName = occludingOverlay?.overlayId
                 ?: bindings?.let { resolveActiveOverlayId(it, registry) }
                 ?: "modal_overlay"
             return@withContext targetOutcome(
                 target, visible, boundsDp, ok = false, executed = false, mutated = false,
                 errorCode = UiNavErrorCodes.STEP_FAILED,
-                message = "Target '$normalizedId' is occluded by overlay '$overlayName'",
+                message = "Target '$postPrepId' is occluded by overlay '$overlayName'",
             )
         }
         if (normalizedAction == ACTION_LOCATE) {
             return@withContext if (bindings != null && !visible) {
-                handleScrollAction(bindings, normalizedId, normalizedAction, params)
+                handleScrollAction(bindings, postPrepId, normalizedAction, params)
             } else {
                 targetOutcome(target, visible, boundsDp, ok = true, executed = true, mutated = false)
             }
         }
         if (normalizedAction == UiNavActions.SCROLL || normalizedAction == ACTION_PAGINATE) {
             return@withContext if (bindings != null) {
-                handleScrollAction(bindings, normalizedId, normalizedAction, params)
+                handleScrollAction(bindings, postPrepId, normalizedAction, params)
             } else {
                 fail(UiNavErrorCodes.BRIDGE_UNAVAILABLE, "UI shell is not attached")
             }
@@ -148,10 +210,10 @@ internal class AppUiAutomationActionExecutor(
         if (!target.enabled) {
             return@withContext targetOutcome(
                 target, visible, boundsDp, ok = false, executed = false, mutated = false,
-                errorCode = UiNavErrorCodes.STEP_FAILED, message = "Target '$normalizedId' is disabled",
+                errorCode = UiNavErrorCodes.STEP_FAILED, message = "Target '$postPrepId' is disabled",
             )
         }
-        executeTargetAction(bindings, target, normalizedId, normalizedAction, params, visible, boundsDp)
+        executeTargetAction(bindings, target, postPrepId, normalizedAction, params, visible, boundsDp)
     }
 
     private suspend fun executeTargetAction(

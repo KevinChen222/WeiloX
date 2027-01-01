@@ -32,6 +32,11 @@
 
 ## 核心校验命令（JDK 17）
 
+> **默认交付流（GitHub Actions QA APK + Automation 真机测试计划，本机不编 APK）**：
+> 1. 修复完成并通过本地 JVM/门禁校验后，提交并推送至当前非 `main` 分支（如 `fix/**`/`feat/**`），自动触发 [branch-qa-apk.yml](.github/workflows/branch-qa-apk.yml) 构建同正式签名的草稿 QA APK Artifact（不编 Debug、**不改版本号**、不建 Release/Tag；Release 已内置完整 ADB Automation）。
+> 2. 等待 Actions 构建完成并核实产出后，将含 QA APK 下载链接（Run/Artifact 链接）、`gh run download`、`adb -s <SERIAL> install -r` 与**充分利用 ADB Automation**（`content://com.amplayer.navidrome.debug`）命令的真机测试计划写入 `qa_test_plan_<short_sha>.md` 并自动投放至本机下载目录（路径见本地指南）。
+> 3. 仅在用户真机验收通过并确认后，合入 `main` 递增版本号并推送，触发 [android-build.yml](.github/workflows/android-build.yml) 发布 test release。
+
 ```bash
 # 模块边界 + 卫生护栏 + 基线防抬高 + 文档完整性 + JVM 单测 + androidTest 编译
 JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew verifyModuleBoundaries verifyJvm :app:verifyHygieneBaselineHistory -PbaselineTargetBranch=main :app:assembleDebugAndroidTest --no-daemon
@@ -43,7 +48,10 @@ JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash scripts/verify-delivery.sh --w
 JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew :core:plugin-runtime:verifyPluginScript :core:plugin-runtime:testPluginContract -PpluginFile=plugins/navidrome --no-daemon
 ```
 
-## 思考度路由建议（同模型系列分级，不跨系列换模型）
+## 思考度路由规则（用户永久授权：`/swarm` 自动按难度分级）
+
+> 开启 `/swarm` 时，**保持与主代理相同的模型系列**（严禁跨系列换模型），并**显式按任务难度为每个 worker 传对应思考度 `model`**（先查同系列可用档位再派发，覆写默认继承主模型规则，无需二次确认）。
+> **防卡死巡检**：每次 `/swarm` 额外保留 1 个同系列 **Low** 思考度子代理（如 `watchdog`）负责巡检停滞（检测全员静默/后台构建状态并仅在卡死时唤醒 `@coordinator` 或对应 worker，正常推进时不刷屏）。
 
 - **Low**：只读检索、简单文档/日志核对、按既定脚本跑模拟器/真机 QA 或巡检监控。
 - **Medium**：单模块常规改动、双语文案同步、按清单补齐 Automation 目标或常规单测。

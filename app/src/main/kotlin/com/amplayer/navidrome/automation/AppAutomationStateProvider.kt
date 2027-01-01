@@ -1,5 +1,8 @@
 package com.amplayer.navidrome.automation
 
+import android.animation.ValueAnimator
+import android.content.Context
+import android.provider.Settings
 import com.amplayer.navidrome.automation.ui.AutomationLyricsTelemetry
 import com.amplayer.navidrome.automation.ui.UiAutomationRegistry
 import com.amplayer.navidrome.core.automation.spi.AutomationHostStateProvider
@@ -17,10 +20,15 @@ import com.amplayer.navidrome.core.playback.cache.EncryptedSegmentCacheInspector
 import com.amplayer.navidrome.core.playback.sync.ScrobbleDiagnostics
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.SourceRegistry
+import com.amplayer.navidrome.data.AnimatedArtworkPreferencesRepository
+import com.amplayer.navidrome.data.AnimatedArtworkPrefsSnapshot
+import com.amplayer.navidrome.data.AppUiPreferencesRepository
+import com.amplayer.navidrome.data.AppUiPrefsSnapshot
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
 import com.amplayer.navidrome.ui.home.HomeAutomationSnapshotStore
 import com.amplayer.navidrome.ui.server.LegacyMigrationUiBridge
 import com.amplayer.navidrome.update.AppUpdateAutomationState
+import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Locale
 import java.util.Optional
 import javax.inject.Inject
@@ -49,6 +57,9 @@ class AppAutomationStateProvider internal constructor(
     private val scrobbleGlobalSyncEnabledProvider: () -> Boolean = { true },
     private val encryptedSegmentCacheQuotaBytesProvider: () -> Long = { 0L },
     private val encryptedSegmentCacheUsedBytesProvider: () -> Long = { 0L },
+    private val themeModeProvider: () -> String = { AppUiPrefsSnapshot.DEFAULT_THEME_MODE_NAME.lowercase(Locale.ROOT) },
+    private val animatedArtworkPrefsProvider: () -> AnimatedArtworkPrefsSnapshot = { AnimatedArtworkPrefsSnapshot() },
+    private val effectiveReduceMotionProvider: () -> Boolean = { false },
 ) : AutomationHostStateProvider {
 
     @Inject
@@ -63,6 +74,9 @@ class AppAutomationStateProvider internal constructor(
         appUpdateAutomationState: AppUpdateAutomationState,
         scrobbleDiagnostics: ScrobbleDiagnostics,
         encryptedSegmentCacheInspector: EncryptedSegmentCacheInspector,
+        appUiPreferencesRepository: AppUiPreferencesRepository,
+        animatedArtworkPreferencesRepository: AnimatedArtworkPreferencesRepository,
+        @ApplicationContext context: Context,
     ) : this(
         activeServerIdProvider = serverSessionCoordinator::currentServerId,
         sessionEpochProvider = serverSessionCoordinator::currentEpoch,
@@ -96,6 +110,15 @@ class AppAutomationStateProvider internal constructor(
         scrobbleGlobalSyncEnabledProvider = { scrobbleDiagnostics.globalSyncEnabled },
         encryptedSegmentCacheQuotaBytesProvider = { encryptedSegmentCacheInspector.quotaBytes },
         encryptedSegmentCacheUsedBytesProvider = { encryptedSegmentCacheInspector.getUsedBytes() },
+        themeModeProvider = {
+            val raw = uiAutomationRegistry.bindings?.uiSettingsViewModel?.themeMode?.value?.name
+                ?: appUiPreferencesRepository.latestThemeModeName
+            raw.trim().lowercase(Locale.ROOT).ifEmpty { AppUiPrefsSnapshot.DEFAULT_THEME_MODE_NAME.lowercase(Locale.ROOT) }
+        },
+        animatedArtworkPrefsProvider = { animatedArtworkPreferencesRepository.latestSnapshot },
+        effectiveReduceMotionProvider = {
+            uiAutomationRegistry.effectiveReduceMotion ?: readSystemReduceMotionFallback(context)
+        },
     )
 
     override fun currentHostState(): AutomationHostStateSnapshot {
@@ -160,6 +183,12 @@ class AppAutomationStateProvider internal constructor(
             put(EXTRA_SCROBBLE_HISTORY_SYNC_ENABLED, scrobbleGlobalSyncEnabledProvider().toString())
             put(EXTRA_ENCRYPTED_SEGMENT_CACHE_QUOTA_BYTES, encryptedSegmentCacheQuotaBytesProvider().toString())
             put(EXTRA_ENCRYPTED_SEGMENT_CACHE_USED_BYTES, encryptedSegmentCacheUsedBytesProvider().toString())
+            put(EXTRA_THEME_MODE, themeModeProvider())
+            val animatedArtworkPrefs = animatedArtworkPrefsProvider()
+            put(EXTRA_ANIMATED_ARTWORK_ENABLED, animatedArtworkPrefs.enabled.toString())
+            put(EXTRA_ANIMATED_ARTWORK_WIFI_ONLY, animatedArtworkPrefs.wifiOnly.toString())
+            put(EXTRA_ANIMATED_ARTWORK_EXTERNAL_ENABLED, animatedArtworkPrefs.externalSourceEnabled.toString())
+            put(EXTRA_EFFECTIVE_REDUCE_MOTION, effectiveReduceMotionProvider().toString())
         }
         val details = AutomationPlaybackStateDetails(
             positionMs = playback.positionMs,
@@ -259,10 +288,23 @@ class AppAutomationStateProvider internal constructor(
         const val EXTRA_SCROBBLE_HISTORY_SYNC_ENABLED: String = "scrobbleHistorySyncEnabled"
         const val EXTRA_ENCRYPTED_SEGMENT_CACHE_QUOTA_BYTES: String = "encryptedSegmentCacheQuotaBytes"
         const val EXTRA_ENCRYPTED_SEGMENT_CACHE_USED_BYTES: String = "encryptedSegmentCacheUsedBytes"
+        const val EXTRA_THEME_MODE: String = "themeMode"
+        const val EXTRA_ANIMATED_ARTWORK_ENABLED: String = "animatedArtworkEnabled"
+        const val EXTRA_ANIMATED_ARTWORK_WIFI_ONLY: String = "animatedArtworkWifiOnly"
+        const val EXTRA_ANIMATED_ARTWORK_EXTERNAL_ENABLED: String = "animatedArtworkExternalEnabled"
+        const val EXTRA_EFFECTIVE_REDUCE_MOTION: String = "effectiveReduceMotion"
 
         const val DSD_DELIVERY_MODE_NONE: String = "none"
         const val DSD_DELIVERY_MODE_DSD_TO_PCM: String = "dsd_to_pcm"
         const val DSD_DELIVERY_MODE_DOP: String = "dop"
         const val DSD_DELIVERY_MODE_NATIVE_DSD: String = "native_dsd"
+
+        internal fun readSystemReduceMotionFallback(context: Context): Boolean {
+            val animatorScale = runCatching {
+                Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+            }.getOrDefault(1f)
+            val animatorsDisabled = runCatching { !ValueAnimator.areAnimatorsEnabled() }.getOrDefault(false)
+            return animatorScale == 0f || animatorsDisabled
+        }
     }
 }

@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
@@ -20,15 +21,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
@@ -38,7 +34,6 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
-import kotlin.math.roundToInt
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.memory.MemoryCache
@@ -58,7 +53,6 @@ import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.artwork.LocalNowPlayingAnimatedHandoffProgress
-import ui.feice.mochi.shape.MochiRoundedRectangle
 
 /**
  * Pure, direction-independent cover geometry and continuous shadow interpolation math for
@@ -268,9 +262,9 @@ internal object NowPlayingSubViewCoverShadowMath {
 }
 
 /**
- * G2 continuous-curvature (`MochiRoundedRectangle`) clip in stage pixel coordinates matching
- * `AmNowPlayingArtwork`'s `AmShapes.ArtworkHero` curve 1:1 so all four corners hand off with zero
- * curvature snap while keeping 120Hz motion strictly in the draw phase.
+ * Hardware analytic rounded-rectangle clip in stage pixel coordinates using HWUI's zero-allocation
+ * `Outline.Rounded` fast path (no per-frame `Path` allocation or full-screen stencil buffer) during
+ * 120Hz sub-view flight; settled resting covers retain exact G2 `MochiRoundedRectangle` clips.
  */
 @Immutable
 internal data class SubViewMorphArtworkShape(
@@ -286,45 +280,23 @@ internal data class SubViewMorphArtworkShape(
         val h = rect.height.coerceAtLeast(1f)
         val maxR = minOf(w, h) * 0.5f
         val rPx = with(density) { cornerRadiusDp.dp.toPx() }.coerceIn(0f, maxR)
-        if (rPx <= 0.5f) {
-            return Outline.Rectangle(Rect(rect.left, rect.top, rect.left + w, rect.top + h))
-        }
-        val baseOutline = MochiRoundedRectangle(cornerRadiusDp.dp).createOutline(
-            size = Size(w, h), layoutDirection = layoutDirection, density = density,
-        )
-        return when (baseOutline) {
-            is Outline.Generic -> {
-                // MochiContinuity quantizes outline extents to 0.5px increments for LRU caching;
-                // rescale back to exact (w, h) so sub-pixel right/bottom edges never step at handoff.
-                val qW = ((w * 2f).roundToInt().coerceAtLeast(1)) * 0.5f
-                val qH = ((h * 2f).roundToInt().coerceAtLeast(1)) * 0.5f
-                val translated = Path().apply {
-                    addPath(baseOutline.path)
-                    if (w != qW || h != qH) {
-                        transform(Matrix().apply { scale(x = w / qW, y = h / qH) })
-                    }
-                    translate(rect.topLeft)
-                }
-                Outline.Generic(translated)
-            }
-            is Outline.Rounded -> Outline.Rounded(
-                RoundRect(
-                    left = rect.left,
-                    top = rect.top,
-                    right = rect.left + w,
-                    bottom = rect.top + h,
-                    topLeftCornerRadius = baseOutline.roundRect.topLeftCornerRadius,
-                    topRightCornerRadius = baseOutline.roundRect.topRightCornerRadius,
-                    bottomRightCornerRadius = baseOutline.roundRect.bottomRightCornerRadius,
-                    bottomLeftCornerRadius = baseOutline.roundRect.bottomLeftCornerRadius,
-                ),
-            )
-            is Outline.Rectangle -> Outline.Rectangle(
+        return if (rPx <= 0.5f) {
+            Outline.Rectangle(
                 Rect(
                     left = rect.left,
                     top = rect.top,
                     right = rect.left + w,
                     bottom = rect.top + h,
+                ),
+            )
+        } else {
+            Outline.Rounded(
+                RoundRect(
+                    left = rect.left,
+                    top = rect.top,
+                    right = rect.left + w,
+                    bottom = rect.top + h,
+                    cornerRadius = CornerRadius(rPx, rPx),
                 ),
             )
         }
@@ -601,8 +573,8 @@ internal fun NowPlayingSubViewArtworkCoverLayer(
             }
         }
 
-        // G2 hairline border matching AmNowPlayingArtwork's MochiRoundedRectangle outline and
-        // breathScale-matched stroke width inside the clipped cover layer.
+        // Analytic rounded hairline border matching SubViewMorphArtworkShape's zero-allocation
+        // Outline.Rounded clip and breathScale-matched stroke width during 120Hz sub-view flight.
         Spacer(
             modifier = Modifier
                 .fillMaxSize()
@@ -619,22 +591,14 @@ internal fun NowPlayingSubViewArtworkCoverLayer(
                     )
                     val w = geom.rect.width.coerceAtLeast(1f)
                     val h = geom.rect.height.coerceAtLeast(1f)
-                    val qW = ((w * 2f).roundToInt().coerceAtLeast(1)) * 0.5f
-                    val qH = ((h * 2f).roundToInt().coerceAtLeast(1)) * 0.5f
-                    val outline = MochiRoundedRectangle(geom.cornerDp.dp).createOutline(
+                    val rPx = geom.cornerDp.dp.toPx().coerceIn(0f, minOf(w, h) * 0.5f)
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = geom.borderAlpha),
+                        topLeft = Offset(geom.rect.left, geom.rect.top),
                         size = Size(w, h),
-                        layoutDirection = layoutDirection,
-                        density = this,
+                        cornerRadius = CornerRadius(rPx, rPx),
+                        style = Stroke(width = geom.borderWidthDp.dp.toPx()),
                     )
-                    translate(left = geom.rect.left, top = geom.rect.top) {
-                        scale(scaleX = w / qW, scaleY = h / qH, pivot = Offset.Zero) {
-                            drawOutline(
-                                outline = outline,
-                                color = Color.White.copy(alpha = geom.borderAlpha),
-                                style = Stroke(width = geom.borderWidthDp.dp.toPx()),
-                            )
-                        }
-                    }
                 },
         )
     }

@@ -12,18 +12,22 @@ import com.amplayer.navidrome.backup.AmPlayerBackupPayload
 import com.amplayer.navidrome.backup.BackupManager
 import com.amplayer.navidrome.backup.V2ExportAssessment
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
+import com.amplayer.navidrome.core.designsystem.cover.NowPlayingLiveCoverPainterHolder
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSample
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSampler
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkContentBounds
 import com.amplayer.navidrome.core.designsystem.theme.HctColorMath
 import com.amplayer.navidrome.core.designsystem.theme.VideoEdgeMargins
+import com.amplayer.navidrome.core.miniplayer.MiniPlayerMorphDirection
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkDecoderState
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkDiagnosticsBridge
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkOwner
 import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkPlaybackPhase
+import com.amplayer.navidrome.core.playback.artwork.AnimatedArtworkVideoPoolPolicy
 import com.amplayer.navidrome.core.source.AnimatedArtworkSourceKind
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.MusicSource
@@ -35,11 +39,17 @@ import com.amplayer.navidrome.core.source.PluginPreviewInfo
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.data.AnimatedArtworkPrefsSnapshot
+import com.amplayer.navidrome.ui.MiniPlayerSnapshot
+import com.amplayer.navidrome.ui.browse.resolveNowPlayingPlaybackStateSnapshot
+import com.amplayer.navidrome.ui.plugin.PluginLibraryState
+import com.amplayer.navidrome.ui.reconcileNowPlayingFrame0PlaybackState
+import com.amplayer.navidrome.ui.resolveVerifiedDynamicArtworkSong
 import com.amplayer.navidrome.ui.settings.SettingsAutomationContributor
 import com.amplayer.navidrome.ui.settings.TARGET_ANIMATED_ARTWORK_ENABLED
 import com.amplayer.navidrome.ui.settings.TARGET_ANIMATED_ARTWORK_EXTERNAL_ENABLED
 import com.amplayer.navidrome.ui.settings.TARGET_ANIMATED_ARTWORK_EXTERNAL_URL
 import com.amplayer.navidrome.ui.settings.TARGET_ANIMATED_ARTWORK_WIFI_ONLY
+import com.amplayer.navidrome.ui.shouldClaimNowPlayingArtworkOcclusion
 import java.io.File
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -1047,7 +1057,18 @@ class AnimatedArtworkContractAndAutomationTest {
             edgeSample = liveEdge, edgeMargins = liveMargins, videoAspectRatio = 0.75f,
         )
         assertTrue(slot.matchesAlbumOrMedia(keyA))
-        assertTrue(slot.matchesAlbumOrMedia(albumKey = "other:id", mediaUrl = "https://cdn.example.com/sos-3x4.mp4"))
+        assertFalse(
+            "Non-blank mismatched albumKey MUST NOT bypass identity match via shared mediaUrl",
+            slot.matchesAlbumOrMedia(albumKey = "other:id", mediaUrl = "https://cdn.example.com/sos-3x4.mp4"),
+        )
+        assertNull(
+            "peekFor MUST reject mismatched non-blank albumKey even when mediaUrl matches",
+            slot.peekFor(albumKey = "other:id", mediaUrl = "https://cdn.example.com/sos-3x4.mp4"),
+        )
+        assertTrue(
+            "Null/blank albumKey may still fall back to mediaUrl lookup",
+            slot.matchesAlbumOrMedia(albumKey = null, mediaUrl = "https://cdn.example.com/sos-3x4.mp4"),
+        )
         assertFalse(slot.matchesAlbumOrMedia(keyB))
         assertNull(slot.peekFor(keyB))
 
@@ -1058,6 +1079,18 @@ class AnimatedArtworkContractAndAutomationTest {
         assertEquals(liveEdge, hitA.edgeSample)
         assertEquals(liveMargins, hitA.edgeMargins)
         assertEquals(0.75f, hitA.videoAspectRatio!!, 1e-4f)
+
+        // Snapshot combiner rejects liveHit when expectedAlbumKey does not match liveHit.albumKey
+        assertNull(
+            "Mismatched expectedAlbumKey must drop stale live handoff payload",
+            buildDynamicArtworkSnapshotFromSources(
+                liveHit = hitA,
+                warmHit = null,
+                fallbackEdgeSample = fallbackStaticEdge,
+                viewportAspectRatio = 0.45f,
+                expectedAlbumKey = keyB,
+            ),
+        )
 
         // Snapshot combiner prefers live AlbumDetail frame + edge over warm cache and computes stage-anchored meltSpec
         val warmHit = WarmCachedArtwork(
@@ -1174,5 +1207,434 @@ class AnimatedArtworkContractAndAutomationTest {
             FeatheredAnimatedArtworkView.computeProgressiveBlurBandFraction(0.40f),
             1e-4f,
         )
+    }
+
+    @Test
+    fun `verified dynamic song check frame-0 playback reconciliation and static cover occlusion eliminate stale cross-album bleed`() {
+        val srv1 = ServerId("plugin:demo@home")
+        val srv2 = ServerId("plugin:demo@office")
+        val dynamicSong = Song(
+            id = "song_dyn", serverId = srv1, title = "Dynamic", displayArtist = "Artist A",
+            albumId = "alb_dyn", albumTitle = "Dynamic Album", coverArtId = "cov_dyn",
+        )
+        val staticSong = Song(
+            id = "song_static", serverId = srv1, title = "Static", displayArtist = "Artist B",
+            albumId = "alb_static", albumTitle = "Static Album", coverArtId = "cov_static",
+        )
+        val staticMini = MiniPlayerSnapshot(
+            songId = staticSong.id, serverId = staticSong.serverId,
+            title = staticSong.title, displayArtist = staticSong.displayArtist,
+            coverArtId = staticSong.coverArtId, isPlaying = true, isBuffering = false, hasNext = true,
+        )
+
+        // 1. Identity verification rejects stale dynamicSong vs staticMini (D2.4 primary guard)
+        assertNull(resolveVerifiedDynamicArtworkSong(syncSong = dynamicSong, miniSnapshot = staticMini))
+        assertNull(
+            resolveVerifiedDynamicArtworkSong(
+                syncSong = staticSong.copy(serverId = srv2),
+                miniSnapshot = staticMini,
+            ),
+        )
+        assertNull(resolveVerifiedDynamicArtworkSong(syncSong = null, miniSnapshot = staticMini))
+        assertNull(resolveVerifiedDynamicArtworkSong(syncSong = staticSong, miniSnapshot = null))
+        assertEquals(staticSong, resolveVerifiedDynamicArtworkSong(syncSong = staticSong, miniSnapshot = staticMini))
+
+        // 2. Frame-0 NowPlaying reconciliation prevents flashing stale dynamicSong or stale isPlaying
+        val staleCollected = PlaybackUiState(currentSong = dynamicSong, isPlaying = true, positionMs = 0L)
+        val freshSync = resolveNowPlayingPlaybackStateSnapshot(
+            playbackState = PlaybackUiState(currentSong = staticSong, isPlaying = false, positionMs = 45_000L),
+            pluginLibraryState = PluginLibraryState(
+                serverId = srv1,
+                likedSongIds = kotlinx.collections.immutable.persistentSetOf(staticSong.id),
+                hasLoadedLikedSongIds = true,
+            ),
+        )
+        assertEquals(0L, freshSync.positionMs)
+        assertTrue(freshSync.currentSong!!.isStarred)
+        val reconciledOnMismatch = reconcileNowPlayingFrame0PlaybackState(staleCollected, freshSync)
+        assertEquals(staticSong.id, reconciledOnMismatch.currentSong?.id)
+        assertFalse(reconciledOnMismatch.isPlaying)
+
+        val synchronizedCollected = freshSync.copy(durationMs = 180_000L)
+        assertTrue(reconcileNowPlayingFrame0PlaybackState(synchronizedCollected, freshSync) === synchronizedCollected)
+
+        // 3. Overlay occlusion claims ALBUM pause on Frame 0 of EXPANDING and releases on collapse
+        assertTrue(
+            "Frame 0 of expand (isVisible=true, isExpanded=false, EXPANDING) must immediately claim occlusion",
+            shouldClaimNowPlayingArtworkOcclusion(
+                isVisible = true,
+                isExpanded = false,
+                morphDirection = MiniPlayerMorphDirection.EXPANDING,
+            ),
+        )
+        assertTrue(
+            shouldClaimNowPlayingArtworkOcclusion(
+                isVisible = true,
+                isExpanded = true,
+                morphDirection = MiniPlayerMorphDirection.COLLAPSING,
+            ),
+        )
+        assertFalse(
+            shouldClaimNowPlayingArtworkOcclusion(
+                isVisible = true,
+                isExpanded = false,
+                morphDirection = MiniPlayerMorphDirection.COLLAPSING,
+            ),
+        )
+        assertFalse(
+            shouldClaimNowPlayingArtworkOcclusion(
+                isVisible = false,
+                isExpanded = false,
+                morphDirection = MiniPlayerMorphDirection.EXPANDING,
+            ),
+        )
+
+        // 4. Ambient fallback priority (0) seeds live cover holder synchronously without downgrading thumbnail/hero
+        val holder = NowPlayingLiveCoverPainterHolder()
+        val key = "plugin:demo@home:cov_static"
+        val ambientPainter = androidx.compose.ui.graphics.painter.ColorPainter(Color.Red)
+        val thumbPainter = androidx.compose.ui.graphics.painter.ColorPainter(Color.Green)
+        val heroPainter = androidx.compose.ui.graphics.painter.ColorPainter(Color.Blue)
+        holder.publish(key, ambientPainter, priority = 0)
+        assertTrue(holder.peekPainter(key) === ambientPainter)
+        holder.publish(key, thumbPainter, priority = NowPlayingLiveCoverPainterHolder.PRIORITY_THUMBNAIL)
+        assertTrue(holder.peekPainter(key) === thumbPainter)
+        holder.publish(key, ambientPainter, priority = 0)
+        assertTrue("Ambient fallback must never downgrade thumbnail painter", holder.peekPainter(key) === thumbPainter)
+        holder.publish(key, heroPainter, priority = NowPlayingLiveCoverPainterHolder.PRIORITY_HERO)
+        assertTrue(holder.peekPainter(key) === heroPainter)
+    }
+
+    @Test
+    fun `paused cached player re-expand immediately triggers shouldRestorePausedPlayerHeldVisual and keeps audio_paused telemetry`() {
+        // When owner==PLAYER && isVisible && isCachedHit && !isAudioPlaying, shouldRestorePausedPlayerHeldVisual
+        // MUST trigger immediately even if beginCachedRequest already placed transition at PLAYING / 1f.
+        assertTrue(
+            shouldRestorePausedPlayerHeldVisual(
+                owner = AnimatedArtworkOwner.PLAYER,
+                isVisible = true,
+                effectiveOwnerEligible = false,
+                preserveVisualOnPause = true,
+                hasAsset = true,
+                isCachedHit = true,
+                hasCachedPoster = true,
+                transitionPhase = com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionPhase.PLAYING,
+                handoffProgress = 1f,
+                isAudioPlaying = false,
+            ),
+        )
+        // When audio IS playing (e.g. blocked only by lyrics/queue while already at PLAYING / 1f), do not spuriously re-trigger
+        assertFalse(
+            shouldRestorePausedPlayerHeldVisual(
+                owner = AnimatedArtworkOwner.PLAYER,
+                isVisible = true,
+                effectiveOwnerEligible = false,
+                preserveVisualOnPause = true,
+                hasAsset = true,
+                isCachedHit = true,
+                hasCachedPoster = true,
+                transitionPhase = com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionPhase.PLAYING,
+                handoffProgress = 1f,
+                isAudioPlaying = true,
+            ),
+        )
+        // Album owner never triggers player paused-visual restore
+        assertFalse(
+            shouldRestorePausedPlayerHeldVisual(
+                owner = AnimatedArtworkOwner.ALBUM,
+                isVisible = true,
+                effectiveOwnerEligible = false,
+                preserveVisualOnPause = true,
+                hasAsset = true,
+                isCachedHit = true,
+                hasCachedPoster = true,
+                transitionPhase = com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionPhase.PLAYING,
+                handoffProgress = 1f,
+                isAudioPlaying = false,
+            ),
+        )
+
+        // Simulate paused re-expand telemetry followed by occluded ALBUM no_asset attempt
+        AnimatedArtworkDiagnosticsBridge.setNowPlayingExpanded(true)
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.PLAYER,
+            phase = AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK,
+            activeDecoders = 0,
+            firstFrameRendered = false,
+            pauseReason = AnimatedArtworkVideoPoolPolicy.REASON_AUDIO_PAUSED,
+            cacheHit = true,
+            visualDynamicActive = true,
+        )
+        AnimatedArtworkDiagnosticsBridge.updateState(
+            owner = AnimatedArtworkOwner.ALBUM,
+            phase = AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK,
+            activeDecoders = 0,
+            firstFrameRendered = false,
+            pauseReason = AnimatedArtworkVideoPoolPolicy.REASON_NO_ASSET,
+            eventName = "owner_paused",
+        )
+        val snap = AnimatedArtworkDiagnosticsBridge.snapshot()
+        assertEquals(AnimatedArtworkOwner.PLAYER, snap.owner)
+        assertEquals(AnimatedArtworkPlaybackPhase.PAUSED_FALLBACK, snap.phase)
+        assertEquals(0, snap.activeDecoders)
+        assertEquals(AnimatedArtworkVideoPoolPolicy.REASON_AUDIO_PAUSED, snap.lastPauseReason)
+        assertTrue(snap.cacheHit)
+        assertTrue(snap.visualDynamicActive)
+    }
+
+    @Test
+    fun `warm cache persists decoded videoAspectRatio across restarts and deserializes legacy index json without it`() {
+        val cacheDir = tempFolder.newFolder("warm_aspect_root")
+        val prefs = AnimatedArtworkPrefsSnapshot(enabled = true)
+        val server = ServerId("plugin:weilox.navidrome@home")
+        val album = Album(id = "alb_aspect", serverId = server, title = "Melodrama", displayArtist = "Lorde")
+        val song = Song(id = "s_aspect_1", serverId = server, albumId = album.id, title = "Green Light", displayArtist = "Lorde")
+        val videoUrl = "https://nas.example.com/melodrama-3x4.mp4"
+        val specWithoutAspect = PluginAnimatedArtworkSpec(
+            tallVideoUrl = videoUrl,
+            mimeType = "video/mp4",
+            aspectRatio = null,
+            sourceKind = AnimatedArtworkSourceKind.NATIVE_SERVER,
+        )
+
+        // 1. Legacy JSON cache file without "videoAspectRatio" key must deserialize cleanly with videoAspectRatio = null
+        val key = AnimatedArtworkWarmCache.buildCacheKey(album, listOf(song), prefs)
+        val legacyJson = """{"entries":[{"key":"$key","spec":{"tallVideoUrl":"$videoUrl","mimeType":"video/mp4","sourceKind":"NATIVE_SERVER"},"trimTop":0.02,"lastAccessMs":1234}]}"""
+        File(cacheDir, AnimatedArtworkWarmCache.INDEX_FILE_NAME).writeText(legacyJson)
+
+        val warmLegacy = AnimatedArtworkWarmCache(
+            cacheRootDir = cacheDir,
+            isVideoDiskCached = { it == videoUrl },
+            persistAsync = false,
+        )
+        val legacyHit = warmLegacy.lookupCachedSync(album, listOf(song), prefs, includePoster = false)
+        assertNotNull("Legacy metadata_index_v1.json without videoAspectRatio must still hit", legacyHit)
+        assertNull("Legacy entry without videoAspectRatio must deserialize as null", legacyHit!!.videoAspectRatio)
+        assertEquals(0.02f, legacyHit.edgeMargins.trimTopFraction, 1e-4f)
+
+        // 2. Recording real decoded videoAspectRatio persists it to disk and survives cold restart
+        warmLegacy.recordWarmArtwork(
+            album = album,
+            songs = listOf(song),
+            prefs = prefs,
+            spec = specWithoutAspect,
+            capturedBitmap = null,
+            explicitEdgeMargins = VideoEdgeMargins(trimTopFraction = 0.03f, trimBottomFraction = 0.01f),
+            videoAspectRatio = 0.748148f,
+        )
+        val persistedJson = File(cacheDir, AnimatedArtworkWarmCache.INDEX_FILE_NAME).readText()
+        assertTrue("Persisted JSON must include decoded videoAspectRatio", persistedJson.contains("\"videoAspectRatio\""))
+
+        // Follow-up update with videoAspectRatio = null (or invalid NaN) must preserve previously persisted ratio
+        warmLegacy.recordWarmArtwork(
+            album = album,
+            songs = listOf(song),
+            prefs = prefs,
+            spec = specWithoutAspect,
+            capturedBitmap = null,
+            videoAspectRatio = Float.NaN,
+        )
+
+        val warmRestarted = AnimatedArtworkWarmCache(
+            cacheRootDir = cacheDir,
+            isVideoDiskCached = { it == videoUrl },
+            persistAsync = false,
+        )
+        val restoredHit = warmRestarted.lookupCachedSync(album, listOf(song), prefs, includePoster = false)
+        assertNotNull(restoredHit)
+        assertEquals(0.748148f, restoredHit!!.videoAspectRatio!!, 1e-5f)
+
+        // 3. Entry recorded with null videoAspectRatio omits the default field (encodeDefaults = false)
+        val noAspectDir = tempFolder.newFolder("warm_no_aspect_root")
+        val warmNoAspect = AnimatedArtworkWarmCache(
+            cacheRootDir = noAspectDir,
+            isVideoDiskCached = { it == videoUrl },
+            persistAsync = false,
+        )
+        warmNoAspect.recordWarmArtwork(
+            album = album,
+            songs = listOf(song),
+            prefs = prefs,
+            spec = specWithoutAspect,
+            capturedBitmap = null,
+            videoAspectRatio = null,
+        )
+        val compactJson = File(noAspectDir, AnimatedArtworkWarmCache.INDEX_FILE_NAME).readText()
+        assertFalse("encodeDefaults = false must omit null videoAspectRatio", compactJson.contains("videoAspectRatio"))
+    }
+
+    @Test
+    fun `playerHandoff takes priority over AlbumDetail liveHandoff and warmHit in snapshot lookup with decoder ratio enrichment`() {
+        val server = ServerId("plugin:weilox.navidrome@home")
+        val album = Album(id = "alb_prio", serverId = server, title = "SOS", displayArtist = "SZA")
+        val song = Song(id = "song_prio_1", serverId = server, albumId = album.id, title = "Kill Bill", displayArtist = "SZA")
+        val albumKey = buildAnimatedArtworkAlbumKey(song)
+        val prefs = AnimatedArtworkPrefsSnapshot(enabled = true)
+        val mediaUrl = "https://cdn.example.com/sos-3x4.mp4"
+
+        fun stubImage(w: Int, h: Int): ImageBitmap = object : ImageBitmap {
+            override val width: Int = w
+            override val height: Int = h
+            override val config = androidx.compose.ui.graphics.ImageBitmapConfig.Argb8888
+            override val colorSpace = androidx.compose.ui.graphics.colorspace.ColorSpaces.Srgb
+            override val hasAlpha: Boolean = true
+            override fun readPixels(buffer: IntArray, startX: Int, startY: Int, width: Int, height: Int, bufferOffset: Int, stride: Int) = Unit
+            override fun prepareToDraw() = Unit
+        }
+
+        val playerStagedFrame = stubImage(405, 540)
+        val playerFallbackFrame = stubImage(404, 540)
+        val albumDetailFrame = stubImage(400, 534)
+        val warmPosterFrame = stubImage(360, 480)
+
+        fun edgeWithColor(argb: Int) = AnimatedArtworkEdgeSample(
+            contentBounds = ArtworkContentBounds(0, 0, 540, 720),
+            topEdgeColor = Color(argb), bottomEdgeColor = Color(argb),
+            bottomLeftColor = Color(argb), bottomRightColor = Color(argb),
+            leftEdgeColor = Color(argb), rightEdgeColor = Color(argb),
+            overallMoodColor = Color(argb),
+            hasHorizontalHueSplit = false, isAchromatic = false, bottomLuminance = 0.04f,
+        )
+
+        val playerEdge = edgeWithColor(0xFF0A2444.toInt())
+        val albumEdge = edgeWithColor(0xFF205020.toInt())
+        val warmEdge = edgeWithColor(0xFF502020.toInt())
+        val playerMargins = VideoEdgeMargins(trimTopFraction = 0.045f, trimBottomFraction = 0.015f)
+        val albumMargins = VideoEdgeMargins(trimTopFraction = 0.02f, trimBottomFraction = 0f)
+        val warmMargins = VideoEdgeMargins(trimTopFraction = 0.01f, trimBottomFraction = 0f)
+
+        val playerSlot = NowPlayingAnimatedArtworkHandoffSlot()
+        val albumSlot = AnimatedArtworkLiveHandoffSlot()
+        val playerToken = Any()
+        val albumToken = Any()
+
+        var albumFrameCaptureCalls = 0
+        albumSlot.register(
+            token = albumToken,
+            albumKey = albumKey,
+            mediaUrl = mediaUrl,
+            frameProvider = { albumFrameCaptureCalls++; albumDetailFrame },
+            edgeSample = albumEdge,
+            edgeMargins = albumMargins,
+            videoAspectRatio = 0.74f,
+        )
+
+        val warmIncludePosterRequests = mutableListOf<Boolean>()
+        val warmCacheKey = AnimatedArtworkWarmCache.buildCacheKey(album, listOf(song), prefs)
+        val warmEntry = WarmCachedArtwork(
+            cacheKey = warmCacheKey,
+            spec = PluginAnimatedArtworkSpec(tallVideoUrl = mediaUrl, aspectRatio = 1.0f),
+            edgeSample = warmEdge,
+            edgeMargins = warmMargins,
+            posterBitmap = warmPosterFrame,
+            videoAspectRatio = 0.752f, // persisted real decoded ratio differs from spec.aspectRatio (1.0f)
+        )
+
+        // 1. Register playerHandoff -> must beat both AlbumDetail liveHandoff and warmHit with 0 AlbumDetail capture & 0 disk poster decode
+        var stagedFrameRef: ImageBitmap? = playerFallbackFrame
+        playerSlot.register(
+            token = playerToken,
+            albumKey = albumKey,
+            frameBitmap = playerFallbackFrame,
+            edgeSample = playerEdge,
+            edgeMargins = playerMargins,
+            videoAspectRatio = 0.748148f,
+            mediaUrl = mediaUrl,
+            frameProvider = { stagedFrameRef },
+        )
+        // Simulate steady-state non-recomposition staged frame refresh
+        stagedFrameRef = playerStagedFrame
+
+        val fullWindowAspect = 1080f / 2340f
+        val fromPlayer = peekActiveDynamicSnapshotFromSlots(
+            song = song,
+            prefs = prefs,
+            playerHandoff = playerSlot,
+            liveHandoff = albumSlot,
+            decoderState = AnimatedArtworkDecoderState(
+                owner = AnimatedArtworkOwner.PLAYER,
+                requestKey = "$albumKey:player",
+                videoAspectRatio = 0.75f,
+            ),
+            warmLookup = { includePoster ->
+                warmIncludePosterRequests += includePoster
+                if (includePoster) warmEntry else warmEntry.copy(posterBitmap = null)
+            },
+            viewportAspectRatio = fullWindowAspect,
+        )
+        assertNotNull(fromPlayer)
+        assertTrue("playerHandoff must prefer freshest non-blocking staged frame", fromPlayer!!.posterBitmap === playerStagedFrame)
+        assertEquals(0.748148f, fromPlayer.videoAspectRatio!!, 1e-5f)
+        assertEquals(playerMargins, fromPlayer.edgeMargins)
+        assertEquals("AlbumDetail frameProvider must NOT be invoked when playerHandoff owns frame", 0, albumFrameCaptureCalls)
+        assertEquals(listOf(false), warmIncludePosterRequests)
+        val expectedPlayerStage = AnimatedArtworkEdgeSampler.computeVideoStageHeightFraction(0.748148f, fullWindowAspect, isNowPlaying = true)
+        assertEquals(
+            AnimatedArtworkEdgeSampler.buildNowPlayingMeltSpec(playerEdge, stageFraction = expectedPlayerStage),
+            fromPlayer.meltSpec,
+        )
+
+        // 2. When playerHandoff has videoAspectRatio = null, active videoPool.state.value for the same song enriches it
+        playerSlot.register(
+            token = playerToken,
+            albumKey = albumKey,
+            frameBitmap = playerFallbackFrame,
+            edgeSample = playerEdge,
+            edgeMargins = playerMargins,
+            videoAspectRatio = null,
+            mediaUrl = mediaUrl,
+        )
+        val enrichedByDecoder = peekActiveDynamicSnapshotFromSlots(
+            song = song,
+            prefs = prefs,
+            playerHandoff = playerSlot,
+            liveHandoff = albumSlot,
+            decoderState = AnimatedArtworkDecoderState(
+                owner = AnimatedArtworkOwner.PLAYER,
+                requestKey = "$albumKey:player",
+                videoAspectRatio = 0.5625f,
+            ),
+            warmLookup = { warmEntry.copy(posterBitmap = null) },
+            viewportAspectRatio = fullWindowAspect,
+        )
+        assertNotNull(enrichedByDecoder)
+        assertEquals(0.5625f, enrichedByDecoder!!.videoAspectRatio!!, 1e-5f)
+
+        // 3. Token-safe unregister on playerHandoff -> falls back to AlbumDetail liveHandoff
+        playerSlot.unregister(Any()) // unrelated token must NOT clear
+        assertTrue(playerSlot.matchesAlbumOrMedia(albumKey))
+        playerSlot.unregister(playerToken)
+        assertFalse(playerSlot.matchesAlbumOrMedia(albumKey))
+
+        val fromAlbum = peekActiveDynamicSnapshotFromSlots(
+            song = song,
+            prefs = prefs,
+            playerHandoff = playerSlot,
+            liveHandoff = albumSlot,
+            decoderState = AnimatedArtworkDecoderState(),
+            warmLookup = { warmEntry },
+            viewportAspectRatio = fullWindowAspect,
+        )
+        assertNotNull(fromAlbum)
+        assertTrue("AlbumDetail liveHandoff must win after playerHandoff clears", fromAlbum!!.posterBitmap === albumDetailFrame)
+        assertEquals(1, albumFrameCaptureCalls)
+        assertEquals(0.74f, fromAlbum.videoAspectRatio!!, 1e-5f)
+        assertEquals(albumMargins, fromAlbum.edgeMargins)
+
+        // 4. Clearing AlbumDetail liveHandoff -> falls back to warmHit with persisted real decoded videoAspectRatio (0.752f > spec 1.0f)
+        albumSlot.clear()
+        val fromWarm = peekActiveDynamicSnapshotFromSlots(
+            song = song,
+            prefs = prefs,
+            playerHandoff = playerSlot,
+            liveHandoff = albumSlot,
+            decoderState = AnimatedArtworkDecoderState(),
+            warmLookup = { warmEntry },
+            viewportAspectRatio = fullWindowAspect,
+        )
+        assertNotNull(fromWarm)
+        assertTrue(fromWarm!!.posterBitmap === warmPosterFrame)
+        assertEquals("Persisted WarmCachedArtwork.videoAspectRatio must take precedence over spec.aspectRatio", 0.752f, fromWarm.videoAspectRatio!!, 1e-5f)
+        assertEquals(warmMargins, fromWarm.edgeMargins)
     }
 }

@@ -26,8 +26,10 @@
   - `DiagnosticsSource`（`@IntoSet`）与 `DiagnosticsCorrelationContext` — 可插拔诊断数据源，支持按源配置的脱敏策略与请求关联 ID。
 - **`:app` 宿主集成**：
   - 两个 `ContentProvider` 均注册在 `app/src/main/AndroidManifest.xml` 中，**Debug 与已签名正式 Release 构建均内置**且默认严格关闭：自动化总控 `WeiloDebugContentProvider`（Authority `${applicationId}.debug` -> `com.amplayer.navidrome.debug`）与插件开发热重载 `WeiloPluginDevContentProvider`（Authority `${applicationId}.plugins` -> `com.amplayer.navidrome.plugins`），均由 `AdbCallerGuard` 严格限定为非隔离进程的 `adb shell`（UID `2000`）并受会话/预授权门控。
-  - `AppAutomationStateProvider` 向 `/v1/state` 注入纯宿主壳实时观测字段：`serverKind`（`none` / `local_folder` / `plugin` / `legacy_subsonic`）、`pluginPackageId`、`pluginInstanceId`、`installedPluginCount`、`hasPendingLegacyMigration`、`supportsFullCatalogSync`、播放连接与队列状态、动态专辑封面遥测（`animatedArtworkOwner`/`State`/`ActiveDecoders`/`CacheHit`/`VisualActive`/`PauseReason`）、歌词翻译/注音能力与开关态（`lyricsShowTranslation`/`lyricsShowRomanization`/`lyricsHasTranslation`/`lyricsHasRomanization`/`lyricsHasFurigana`）以及当前 UI/艺人页样式变体。
-  - 各业务域贡献者（`ServersAndOnboardingAutomationContributor`、`SettingsAutomationContributor`、`PlayerAutomationContributor`、`LibraryAutomationContributor`、`PluginAutomationContributor`）经 `@IntoSet` 注册全部引导、音源管理、公开分享与多实例插件目标及导航边，消除不可达/不可观测死角。
+  - `AppAutomationStateProvider` 向 `/v1/state` 注入纯宿主壳实时观测字段：`serverKind`（`none` / `local_folder` / `plugin` / `legacy_subsonic`）、`pluginPackageId`、`pluginInstanceId`、`installedPluginCount`、`hasPendingLegacyMigration`、`supportsFullCatalogSync`、播放连接与队列状态、外观与动效只读基线（`themeMode`、`animatedArtworkEnabled`、`animatedArtworkWifiOnly`、`animatedArtworkExternalEnabled`、`effectiveReduceMotion`）、动态专辑封面遥测（`animatedArtworkOwner`/`State`/`ActiveDecoders`/`CacheHit`/`VisualActive`/`PauseReason`）、歌词翻译/注音能力与开关态（`lyricsShowTranslation`/`lyricsShowRomanization`/`lyricsHasTranslation`/`lyricsHasRomanization`/`lyricsHasFurigana`）以及当前 UI/艺人页样式变体。
+  - 各业务域贡献者（`ServersAndOnboardingAutomationContributor`、`SettingsAutomationContributor`、`PlayerAutomationContributor`、`LibraryAutomationContributor`、`PluginAutomationContributor`）经 `@IntoSet` 注册全部引导、音源管理、公开分享、外观主题（含 `settings.appearance -> settings.appearance.theme_mode` 导航边与跨页 `set_option`、`themeMode`/`isDarkTheme` 观测）与多实例插件目标及导航边；`AppUiAutomationAlbumZoomOpener` 结合 `library.albums` 有序索引解析器（同时适配 Room Paging3 与 Plugin `savedAlbums`）将视口外专辑先滚入安全视口再触发真实 Zoom 锚点展开并上报 `albumZoomUsed`，消除不可达/不可观测死角。
+  - `AppAutomationTouchInjector` 为全局 `ui.viewport` 及 `library.album.detail`/`player`/`player.controls` 提供 `UiNavActions.DRAG = "drag"` 120Hz `withFrameNanos` 步进单调 `MotionEvent` 注入（直接派发至 `Activity.dispatchTouchEvent`）；强制校验活跃会话、`ui_act`、前台/获焦/解锁/可交互态与 `!lifecycleGuard.state.value.isSensitiveScreenActive`（敏感屏返回 `sensitive_screen_active` 且 0 派发，异常或中断在 `finally` 补发 `ACTION_CANCEL`）。`MainActivity.dispatchTouchEvent` 仅在 `!automationLifecycleGuard.isFastPathIdle()` 慢路径检查 `!AppAutomationTouchInjector.isDispatchingSyntheticTouch`，保证空闲 0 开销且合成触摸不误触发自毁，真实人工触摸仍立即中断。
+  - `AnimatedArtworkTestFaultPolicy`（`:core:playback`，0 Compose / 0 Room）提供 `@Volatile` 零开销测试策略钩子（默认 `null`，生产态单次 volatile 空读、0 分配），配合 `:app` 独立 `@IntoSet AutomationToolContributor`（`AnimatedArtworkAutomationTools`，要求 `ui_act` + `diagnostics` 双 scope，不改动用户设置页 UI）暴露 `artwork.animated.clear_cache`（主线程有界释放解码器 + 清空 handoff / resolver / warmCache / diskCache，守卫 C7 零泄漏）与 `artwork.animated.fault_inject`（硬上限 `60_000ms` TTL 自动过期，并注册 `sessionManager.addRevocationListener` 在会话撤销/过期时自动归零）。
   - 设置入口位于 **设置 -> 系统 -> ADB 测试会话**（`SettingsSubPage.ADB_TEST_SESSION`），提供仅限人工操作的手动会话控制、可选的 ADB 自动启动预授权（时长 `15` / `30` / `60` / `120` 分钟；有效期 `1 天` / `7 天` / `30 天` / `永久`）、各项权限范围开关、开发白名单插件标签撤销，以及两项独立的撤销操作。
 
 ---
@@ -78,7 +80,7 @@
 `AutomationLifecycleGuard` 严格区分以下五类结果（`AutomationInterruptCategory`）：
 
 1. **`session_revoked`**：由手动撤销、TTL 过期或进程退出触发。清空所有权限范围、授权与 Token，并终止所有活跃自动化任务。
-2. **`navigation_interrupted`**：由真实用户触摸（`onUserTouchDown`）、退至后台、失去窗口焦点、锁屏或屏幕进入非交互态触发。仅中断当前活跃导航；绝不撤销会话，也绝不取消待用户确认的弹窗。
+2. **`navigation_interrupted`**：由真实用户触摸（`onUserTouchDown`；自动化 `drag` 仅在慢路径豁免 `isDispatchingSyntheticTouch` 自身派发，帧间与真实人工触摸仍立即中断并补发 `ACTION_CANCEL`）、退至后台、失去窗口焦点、锁屏或屏幕进入非交互态触发。仅中断当前活跃导航；绝不撤销会话，也绝不取消待用户确认的弹窗。
 3. **`visual_capture_interrupted`**：由退至后台、失去窗口焦点、锁屏、屏幕非交互态或进入敏感页面触发。仅阻断/停止视觉采集，不干扰其他无关状态。
 4. **`awaiting_user_confirmation`**：待人工审批的弹窗（如插件安装或权限确认对话框）在用户触摸和 `cancel` 调用期间均予以保留。
 5. **`committed_mutation_preserved`**：一旦状态变更已提交落盘/落远端，即便后续请求被取消或导航被中断，其脱敏结果摘要仍会完整保留。
@@ -135,7 +137,7 @@
 | 数据源 ID | 所属域 | 门控位 | 采样触发方式 | 采集遥测内容 |
 | :--- | :--- | :--- | :--- | :--- |
 | `nav.transition` | `navigation` | `BIT_NAVIGATION` | Choreographer + 步骤边界 | 路由、资料库滚动折叠度、标题叠层/行内/大标题透明度、标题缩放、专辑缩放、播放器抽屉进度、返回栈深度。 |
-| `ui.frame_timing` | `render` | `BIT_RENDER_METRICS` | `Window.OnFrameMetricsAvailableListener`（非 UI 线程 `HandlerThread`） | 屏幕刷新率 Hz、帧预算 ms、帧耗时拆解（layout/draw/sync/GPU）、卡顿帧计数、回调丢弃数。 |
+| `ui.frame_timing` | `render` | `BIT_RENDER_METRICS` | `Window.OnFrameMetricsAvailableListener`（非 UI 线程 `HandlerThread`） | 屏幕刷新率 Hz、帧预算 ms、帧耗时拆解（layout/draw/sync/GPU）、卡顿帧计数、回调丢弃数；`start(sink)` 含 `250ms` 主线程挂接屏障，`stop()` 按「有界反注册 -> `150ms` `metricsHandler` 排空栅栏 -> 停用并 `quitSafely`」有序退出，并对异常/早于锚点的 `VSYNC_TIMESTAMP` 做单调归一化，防止有效动作帧误归 `PRE_SESSION`。 |
 | `artwork.cover` | `artwork` | `BIT_ARTWORK_COVER` | 步骤边界（`CoverCacheDiagnosticsHook` + `ArtworkDiagnosticsBridge`） | 封面缓存 `requestGen`、层级、命中/未命中分类与计数、解码与首帧绘制耗时 ms、`deferColdLoad`、`animatedVideoCoverStatus`。 |
 | `artwork.fluid` | `artwork` | `BIT_ARTWORK_FLUID` | 步骤边界（`ArtworkDiagnosticsBridge`） | 流体背景乒乓缓冲 `activeSlot`、`incomingProgress`、`paletteRevision`、`seedArgb`、当前管线、`isAchromatic`。 |
 | `glass.backdrop` | `render` | `BIT_GLASS_BACKDROP` | 步骤边界（`LiquidGlassDiagnosticsBridge`） | 追踪背景数、总冻结次数、当前 `layer0DrawEpoch` / `lastBakedDrawEpoch`、冻结状态/时长、`blurRadiusPx`、`samplingScale`、亮度触发/色调。 |
@@ -155,19 +157,19 @@
 
 | 条目 | 压缩方式 | 内容说明 |
 | :--- | :--- | :--- |
-| `manifest.json` | `DEFLATED` | Schema 版本、`requestId`、`captureMode`、分离的 `navigationStatus` 与 `captureStatus`、时钟锚点（`t0MonoNanos`、`t0BootNanos`、`t0WallEpochMs`、`wallClockJumped`）、起止路由、计数、`hasVideo`、`videoRedactedDropped` 及文件清单。 |
-| `steps.jsonl` | `DEFLATED` | 每个导航步骤一行紧凑 JSON（`step`、`action`、`from`、`to`、`tStartMs`、`tEndMs`、`durationMs`、`ok`、`checkpoint`、`errorCode`）。 |
+| `manifest.json` | `DEFLATED` | Schema 版本、`requestId`、`captureMode`、分离的 `navigationStatus` 与 `captureStatus`、时钟锚点（`t0MonoNanos`、`t0BootNanos`、`t0WallEpochMs`、`wallClockJumped`）、起止路由、计数、`hasVideo`、显式主视频路径 `videoFile`（`"screen.mp4"` 或 `null`）与 `videoIndexFile`（`"video-index.jsonl"` 或 `null`）、`videoRedactedDropped` 及文件清单。 |
+| `steps.jsonl` | `DEFLATED` | 每个导航步骤一行紧凑 JSON（`step`、`action`、`from`、`to`、`tStartMs`、`tEndMs`、`durationMs`、`ok`、`checkpoint`、`errorCode`、`preRollMs`、`postRollMs`）。 |
 | `frames.jsonl` | `DEFLATED` | 字段级增量记录与周期性自愈关键帧（`seq`、`tMs`、`keyframe`、`gap`、`droppedFrames`、`stepIndex`、`janky`、`frameDurationMs`、`changed`、`removed`），覆盖 `library.title.overlay.alpha`、`library.title.inline.alpha`、`library.title.large.alpha`、`album.zoom.progress` 与 `frame.*` 指标。 |
 | `logs.jsonl` | `DEFLATED` | 会话期间实时产生的脱敏 `PluginDiagnosticLogger` 事件（按 `requestId` 关联），以及 `DiagnosticsSource` 起止快照与生命周期中止记录。 |
-| `summary.json` | `DEFLATED` | 基于规则生成的 `DiagnosticsSummary`，将实测 `observations` 与视觉推断 `inferences`（如带 `requiresPixelVerification = true` 的 `dual_title_overlap_suspect`、`jank_burst_suspect`、`telemetry_sampling_gap`）严格分离，并附带可选的 `suggestedNextCaptureMode`。 |
+| `summary.json` | `DEFLATED` | 基于规则生成的 `DiagnosticsSummary`：提供有效执行期帧耗时与掉帧指标（`timedFrameCount`、`missedVsyncFrames`、`telemetryDroppedFrames`、`uiDroppedFrames = missedVsyncFrames + telemetryDroppedFrames`、`p50FrameMs`、`p95FrameMs`、`p99FrameMs`、`maxFrameMs`、`maxFrameIntervalMs`）；单次 `trace` 模式将 `runStartedAtRelativeMs` 对齐至 `0L` 并配合 `waitForSettled` 前 2 帧 `withFrameNanos` 启动屏障与步骤边界对齐，稳定产出 `timedFrameCount > 0` 与 `actionMetrics`，同时保留 `video` 模式的 `preSessionMetrics` 隔离（排除 `prepare -> start` 噪音，不污染顶层 `jankyFrameCount` 与 `jank_burst_suspect`）及 `preRollMetrics`/`actionMetrics`/`postRollMetrics` 分阶段指标；严格分离实测 `observations` 与视觉推断 `inferences`（如带 `requiresPixelVerification = true` 的 `dual_title_overlap_suspect`、`jank_burst_suspect`、`telemetry_sampling_gap`）及可选 `suggestedNextCaptureMode`。 |
 | `shots/<node>_<checkpoint>.png` | `STORED` | `shots` 模式下采集并校验过的 PNG 截图，以预计算的 `CRC32` 与字节长度无压缩存储。 |
 | `shot-index.jsonl` | `DEFLATED` | 逐张截图元数据（`node`、`checkpoint`、`fileName`、`stepIndex`、`tRequestedMs`、`tCapturedMs`、`width`、`height`、`sizeBytes`、`crc32`、`alignmentUncertain`、`status`）。 |
-| `screen.mp4` | `STORED` | 一次性上传的 `screenrecord` MP4（`<= 100 MiB`，已校验 `ftyp` + `moov`），以预计算的 `CRC32` 与精确字节长度无压缩存储（零二次压缩）。若期间触发敏感页面则自动剔除并标记 `videoRedactedDropped = true`。 |
-| `video-index.jsonl` | `DEFLATED` | 零解码 `MediaExtractor` PTS 摘要（`frameCount`、`keyFrameCount`、`durationMs`、`avgFrameIntervalMs`）、逐步对齐记录（`stepIndex`、`action`、`tStartMs`、`tEndMs`、`frameRange`、`syncMethod`、`syncUncertain`、`syncErrorMs`）及逐帧采样时间戳（`ptsMs`、`frameIntervalMs`、`isKeyFrame`）。 |
+| `screen.mp4` | `STORED` | 一次性上传的 `screenrecord` MP4（`<= 100 MiB`，已校验 `ftyp` + `moov`），以预计算的 `CRC32` 与精确字节长度无压缩存储（零二次压缩），并在 `manifest.json.videoFile` 显式声明为 `"screen.mp4"`。若期间触发敏感页面则自动剔除并标记 `videoRedactedDropped = true`、`videoFile = null`。 |
+| `video-index.jsonl` | `DEFLATED` | 零解码 `MediaExtractor` PTS 摘要（`frameCount`、`keyFrameCount`、`durationMs`、`avgFrameIntervalMs`、`syncMethod`、`syncUncertain`、`syncErrorMs`、`syncFailureReason`）、逐步对齐记录（`stepIndex`、`action`、`tStartMs`、`tEndMs`、`frameRange`、`coverageStatus`=`covered\|partial\|out_of_range`、`frameCount`、`syncMethod`、`syncUncertain`、`syncErrorMs`；完全落于视频 PTS 区间外时 `frameRange = null`、`frameCount = 0`，绝不静默坍缩到末帧）及逐帧采样时间戳（`ptsMs`、`frameIntervalMs`、`isKeyFrame`）。 |
 
 #### 同步对齐诚实度声明（`coarse_window` vs. `syncMarker`）
-- **默认模式（`coarse_window`）**：零解码 PTS 扫描不会解码像素去寻找视觉起始标记，因此 `video-index.jsonl` 会如实上报 `syncMethod = "coarse_window"`、`syncUncertain = true` 以及反映窗口余量与帧量化的有界 `syncErrorMs`。
-- **可选 8x8 px 角落同步标记（`--extra syncMarker:s:true`）**：在 `video` 采集时显式启用后，`DiagnosticsSyncMarkerOverlay` 仅在采集运行期间于宿主壳上方渲染一个不可触摸的 8x8 px 高对比度角落圆点（位于液态玻璃背景源之外，未启用时零节点、零帧开销）。离线视觉工具或经校验的标记检测器可将圆点出现时刻对齐至 `t0`（`syncMethod = "sync_marker"`、`syncUncertain = false`）；在未经视觉标记核验前，索引始终如实保持为 `coarse_window`。
+- **默认模式（`coarse_window`）**：零解码 PTS 扫描不会解码像素去寻找视觉起始标记，按有效执行窗 `[runStartedAtRelativeMs, doneSignaledAtRelativeMs]` 计算有符号偏移（排除 `prepare -> start` 空等），并如实上报 `syncMethod = "coarse_window"`、`syncUncertain = true` 以及反映窗口余量与帧量化的有界 `syncErrorMs`。
+- **可选 16x16 px 角落同步标记（`--extra syncMarker:s:true`）**：在 `video` 采集时显式启用后，`DiagnosticsSyncMarkerOverlay` 仅在采集运行期间于宿主壳右上角内边距 `4 px` 处渲染 `16x16 px` 黑色边框 + `8x8 px` `#00FF00` 核心标记（抗 YUV420 色度子采样与 `--size` 缩放，位于液态玻璃背景源之外，未启用时零节点、零帧开销）。上传 `screen.mp4` 时由 Hilt 注入的 `AndroidSyncMarkerAlignmentVerifier`（基于 `MediaMetadataRetriever` 仅裁剪右上角 `32x32` ROI 并立即 `recycle()`）调用纯 JVM 算法 `SyncMarkerAlignmentAlgorithm` 执行粗扫 + 二分搜索定位上升/下降沿并校验脉宽，成功则以有符号偏移写入 `syncMethod = "sync_marker"`、`syncUncertain = false`；若检测失败则回退 `coarse_window` 并在摘要中写入结构化 `syncFailureReason`（`marker_never_detected` / `marker_always_on_no_edge` / `duration_mismatch` / `decode_failed`）。
 
 ---
 

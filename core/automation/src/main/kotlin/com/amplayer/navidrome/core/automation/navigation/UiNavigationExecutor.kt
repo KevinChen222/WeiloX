@@ -102,9 +102,11 @@ internal object UiNavigationExecutor {
                 entryId = resolvedEntryId ?: inspection.entryId,
                 menuOwner = inspection.menuOwner ?: initialSnapshot.openMenuOwner,
                 boundsDp = inspection.boundsDp,
+                albumZoomUsed = inspection.properties["albumZoomUsed"]?.toBooleanStrictOrNull(),
             ) to false
         }
 
+        val waitForSettled = parseBooleanExtra(extras["waitForSettled"], default = true)
         val settleTimeoutMs = extras["settleTimeoutMs"]?.trim()?.toLongOrNull()
             ?.coerceIn(50L, UiAutomationEngine.MAX_WAIT_TIMEOUT_MS)
             ?: UiAutomationHostBridge.DEFAULT_SETTLE_TIMEOUT_MS
@@ -117,7 +119,7 @@ internal object UiNavigationExecutor {
         var lastSettleReason: String? = null
 
         stepObserver?.onBeforeNavigation(requestId, targetId, initialSnapshot)
-        for (step in plan.steps) {
+        for ((stepIdx, step) in plan.steps.withIndex()) {
             val stepParams = LinkedHashMap(step.params)
             if (lastEntryId != null && "entryId" !in stepParams) stepParams["entryId"] = lastEntryId
             val startMs = clock.elapsedRealtimeMillis()
@@ -165,7 +167,12 @@ internal object UiNavigationExecutor {
                 ) to false
             }
 
-            val (stepSettled, stepSettleReason) = bridge.waitForSettledWithReason(settleTimeoutMs)
+            val isFinalStep = stepIdx == plan.steps.lastIndex
+            val (stepSettled, stepSettleReason) = if (!waitForSettled && isFinalStep) {
+                false to SETTLE_REASON_SKIPPED
+            } else {
+                bridge.waitForSettledWithReason(settleTimeoutMs)
+            }
             lastSettled = stepSettled
             lastSettleReason = stepSettleReason
             val stepRecord = UiNavStepRecord(
@@ -207,6 +214,7 @@ internal object UiNavigationExecutor {
             entryId = lastEntryId ?: inspection.entryId,
             menuOwner = inspection.menuOwner ?: lastMenuOwner ?: finalSnapshot.openMenuOwner,
             boundsDp = inspection.boundsDp ?: lastBoundsDp,
+            albumZoomUsed = inspection.properties["albumZoomUsed"]?.toBooleanStrictOrNull(),
         ) to false
     }
 
@@ -289,7 +297,12 @@ internal object UiNavigationExecutor {
             }
         }
 
-        val (settled, settleReason) = if (outcome.ok) bridge.waitForSettledWithReason() else (false to null)
+        val shouldSettle = parseBooleanExtra(extras["settle"] ?: extras["waitForSettled"], default = true)
+        val (settled, settleReason) = when {
+            !outcome.ok -> false to null
+            !shouldSettle -> false to SETTLE_REASON_SKIPPED
+            else -> bridge.waitForSettledWithReason()
+        }
         val finalSnapshot = bridge.currentSnapshot()
         return UiNavigationResult(
             requestId = requestId, ok = outcome.ok,
@@ -320,4 +333,14 @@ internal object UiNavigationExecutor {
         val handler = navigationRegistry.findStepHandler(step)
         return if (handler != null) handler.execute(step) else bridge.executeStep(step)
     }
+
+    internal fun parseBooleanExtra(raw: String?, default: Boolean): Boolean =
+        when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            null, "" -> default
+            "false", "0", "no" -> false
+            "true", "1", "yes" -> true
+            else -> default
+        }
+
+    private const val SETTLE_REASON_SKIPPED: String = "skipped_by_caller"
 }

@@ -10,6 +10,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.designsystem.theme.AlbumBackdropPalette
 import com.amplayer.navidrome.core.liquidglass.physics.resolveDualContrastGlassContourParams
+import com.amplayer.navidrome.ui.album.ALBUM_HERO_METADATA_MIN_HEIGHT
+import com.amplayer.navidrome.ui.album.ALBUM_HERO_METADATA_TOP_SPACING
+import com.amplayer.navidrome.ui.album.ALBUM_TRACK_DIVIDER_START_INDENT
+import com.amplayer.navidrome.ui.album.ALBUM_TRACK_NUMBER_SLOT_WIDTH
+import com.amplayer.navidrome.ui.album.resolveAlbumTrackDividerStartIndent
+import com.amplayer.navidrome.ui.album.resolveAlbumTrackNumberSlotWidth
+import com.amplayer.navidrome.ui.album.shouldReserveAlbumHeroMetadataSlot
 import com.amplayer.navidrome.ui.artwork.AlbumDetailCumulativeScrollTracker
 import com.amplayer.navidrome.ui.artwork.AlbumDetailObservedItemMetric
 import com.amplayer.navidrome.ui.artwork.computeAlbumDetailStageAccentVisibility
@@ -19,6 +26,7 @@ import com.amplayer.navidrome.ui.artwork.isAlbumDetailStageClearedOffScreen
 import com.amplayer.navidrome.ui.artwork.resolveAlbumDetailCornerGlassSpec
 import com.amplayer.navidrome.ui.artwork.resolveAlbumDetailInkPaletteForBlend
 import com.amplayer.navidrome.ui.artwork.resolveAlbumDetailTopBarTitleHorizontalClearance
+import com.amplayer.navidrome.ui.artwork.resolvePublishedDynamicArtworkBlend
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -350,12 +358,92 @@ class AlbumDetailTrackListStateTest {
         val narrowPhoneInnerWidth = 360.dp - DetailCornerChromeMetrics.HorizontalPadding * 2
         assertTrue("Centered title must keep positive width on 360dp phone", narrowPhoneInnerWidth - twoSlotClearance * 2 >= 90.dp)
 
-        // Frozen frame capture caps at <= 720px and preserves video aspect ratio without distortion
+        // Frozen frame capture caps at <= 540px and preserves video aspect ratio without distortion
         val (sqW, sqH) = computeFrozenFrameCaptureSize(1080, 1440, videoAspectRatio = 1.0f)
-        assertEquals(720, sqW)
-        assertEquals(720, sqH)
+        assertEquals(540, sqW)
+        assertEquals(540, sqH)
         val (tallW, tallH) = computeFrozenFrameCaptureSize(1080, 1440, videoAspectRatio = 0.75f)
-        assertEquals(540, tallW)
-        assertEquals(720, tallH)
+        assertEquals(405, tallW)
+        assertEquals(540, tallH)
+    }
+
+    @Test
+    fun stickyExitOffscreenStageForcesPublishedDynamicBlendToZero() {
+        // Once the hero stage clears off-screen, publishedBlend must be gated to 0f even for cached hits.
+        assertEquals(
+            0f,
+            resolvePublishedDynamicArtworkBlend(
+                stageClearedOffScreen = true,
+                isCachedHit = true,
+                hasRenderableDynamicFrame = true,
+                isOpening = false,
+                backgroundBlendProgress = 1f,
+            ),
+            1e-5f,
+        )
+        assertEquals(
+            0f,
+            resolvePublishedDynamicArtworkBlend(
+                stageClearedOffScreen = true,
+                isCachedHit = false,
+                hasRenderableDynamicFrame = true,
+                isOpening = false,
+                backgroundBlendProgress = 0.85f,
+            ),
+            1e-5f,
+        )
+        // While on-screen, normal cached / cold blend publishing is preserved.
+        assertEquals(
+            1f,
+            resolvePublishedDynamicArtworkBlend(
+                stageClearedOffScreen = false,
+                isCachedHit = true,
+                hasRenderableDynamicFrame = true,
+                isOpening = false,
+                backgroundBlendProgress = 0.4f,
+            ),
+            1e-5f,
+        )
+        assertEquals(
+            0f,
+            resolvePublishedDynamicArtworkBlend(
+                stageClearedOffScreen = false,
+                isCachedHit = false,
+                hasRenderableDynamicFrame = false,
+                isOpening = true,
+                backgroundBlendProgress = 0.5f,
+            ),
+            1e-5f,
+        )
+        assertEquals(
+            0.65f,
+            resolvePublishedDynamicArtworkBlend(
+                stageClearedOffScreen = false,
+                isCachedHit = false,
+                hasRenderableDynamicFrame = true,
+                isOpening = false,
+                backgroundBlendProgress = 0.65f,
+            ),
+            1e-5f,
+        )
+    }
+
+    @Test
+    fun albumHeroMetadataSlotReservesFixedHeightOnColdEntryAndTrackNumberSlotFitsTwoDigits() {
+        assertEquals(5.dp, ALBUM_HERO_METADATA_TOP_SPACING)
+        assertEquals(14.dp, ALBUM_HERO_METADATA_MIN_HEIGHT)
+        // Cold entry (songs empty) always reserves the metadata slot even before genre/year/quality arrive.
+        assertTrue(shouldReserveAlbumHeroMetadataSlot(hasSongs = false, hasGenre = false, hasYear = false, hasQualityBadges = false))
+        // Once songs arrive with metadata, slot stays reserved with 0dp vertical shift.
+        assertTrue(shouldReserveAlbumHeroMetadataSlot(hasSongs = true, hasGenre = false, hasYear = false, hasQualityBadges = true))
+        // Once songs arrive with genuinely no metadata, slot collapses cleanly.
+        assertFalse(shouldReserveAlbumHeroMetadataSlot(hasSongs = true, hasGenre = false, hasYear = false, hasQualityBadges = false))
+
+        // 2-digit track numbers (20-99) have 26dp slot width and auto-aligned 56dp divider indent.
+        assertEquals(26.dp, ALBUM_TRACK_NUMBER_SLOT_WIDTH)
+        assertEquals(26.dp, resolveAlbumTrackNumberSlotWidth(2))
+        assertEquals(56.dp, ALBUM_TRACK_DIVIDER_START_INDENT)
+        assertEquals(56.dp, resolveAlbumTrackDividerStartIndent(resolveAlbumTrackNumberSlotWidth(2)))
+        assertEquals(64.dp, resolveAlbumTrackDividerStartIndent(resolveAlbumTrackNumberSlotWidth(3)))
     }
 }

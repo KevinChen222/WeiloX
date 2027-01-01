@@ -74,6 +74,7 @@ internal fun resolveAlbumZoomFrameFor(
     closingFromMidOpen: Boolean,
     reversingFromTightClose: Boolean,
     memo: AlbumZoomFrameMemo,
+    isDynamicFullBleed: Boolean = false,
 ): JellyZoomFrame? {
     val fullRect = geometry.fullRect
     val dp = geometry.densityPxPerDp
@@ -115,6 +116,7 @@ internal fun resolveAlbumZoomFrameFor(
         isHandingOffToNavPush = handoff,
         isOpeningFromFloatingPreview = useOpeningOrigin,
         openingScrimAlpha = openingScrimAlpha,
+        isDynamicFullBleed = isDynamicFullBleed,
     ) {
         val rawFrame = JellyZoomTransitionMath.computeFrame(
             rawProgress = p,
@@ -133,6 +135,7 @@ internal fun resolveAlbumZoomFrameFor(
             closingFromScrolledHero = closingFromScrolledHero,
             closingFromMidOpen = closingFromMidOpen,
             reversingFromTightClose = reversingFromTightClose,
+            isDynamicFullBleed = isDynamicFullBleed,
         )
         refineZoomFrameForHost(
             baseFrame = rawFrame,
@@ -151,6 +154,7 @@ internal fun resolveAlbumZoomFrameFor(
             isHandingOffToNavPush = handoff,
             isOpeningFromFloatingPreview = useOpeningOrigin,
             openingScrimAlpha = openingScrimAlpha,
+            isDynamicFullBleed = isDynamicFullBleed,
         )
     }
 }
@@ -175,6 +179,7 @@ internal class AlbumZoomFrameMemo {
     private var lastHandingOffToNavPush: Boolean = false
     private var lastOpeningFromFloatingPreview: Boolean = false
     private var lastOpeningScrimAlpha: Float = Float.NaN
+    private var lastIsDynamicFullBleed: Boolean = false
     private var cached: JellyZoomFrame? = null
 
     fun clear() {
@@ -201,6 +206,7 @@ internal class AlbumZoomFrameMemo {
         isHandingOffToNavPush: Boolean,
         isOpeningFromFloatingPreview: Boolean,
         openingScrimAlpha: Float,
+        isDynamicFullBleed: Boolean = false,
         compute: () -> JellyZoomFrame,
     ): JellyZoomFrame {
         val prev = cached
@@ -224,7 +230,8 @@ internal class AlbumZoomFrameMemo {
             densityPxPerDp == lastDensityPxPerDp &&
             isHandingOffToNavPush == lastHandingOffToNavPush &&
             isOpeningFromFloatingPreview == lastOpeningFromFloatingPreview &&
-            openingScrimAlpha == lastOpeningScrimAlpha
+            openingScrimAlpha == lastOpeningScrimAlpha &&
+            isDynamicFullBleed == lastIsDynamicFullBleed
         ) {
             return prev
         }
@@ -248,6 +255,7 @@ internal class AlbumZoomFrameMemo {
         lastHandingOffToNavPush = isHandingOffToNavPush
         lastOpeningFromFloatingPreview = isOpeningFromFloatingPreview
         lastOpeningScrimAlpha = openingScrimAlpha
+        lastIsDynamicFullBleed = isDynamicFullBleed
         cached = next
         return next
     }

@@ -99,4 +99,10 @@ abstract class AppDiagnosticsSourcesModule {
     @Binds
     @IntoSet
     abstract fun bindPluginHttpCacheDiagnosticsSource(impl: PluginHttpCacheDiagnosticsSource): DiagnosticsSource
+
+    @Binds
+    @javax.inject.Singleton
+    abstract fun bindSyncMarkerAlignmentVerifier(
+        impl: com.amplayer.navidrome.automation.diagnostics.AndroidSyncMarkerAlignmentVerifier,
+    ): com.amplayer.navidrome.core.automation.capture.SyncMarkerAlignmentVerifier
 }

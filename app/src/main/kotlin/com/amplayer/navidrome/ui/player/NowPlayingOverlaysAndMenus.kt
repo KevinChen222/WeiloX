@@ -39,7 +39,6 @@ import com.amplayer.navidrome.ui.showNotice
 import com.amplayer.navidrome.ui.showSongMenu
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal class NowPlayingMenuHandlers(
@@ -80,11 +79,13 @@ internal fun rememberNowPlayingMenuHandlers(
         }
     }
 
-    // Two-phase Go-To transition:
-    // 1. At t=0ms, warm ONLY the destination route's isolated detail cache (never mutating the
-    //    outgoing Album/Artist screen underneath) and start collapsing Now Playing immediately.
-    // 2. After the collapse overlap delay (or on collapse unmount if earlier), commit the single
-    //    route push so IosParallaxNavHost slides cleanly once from outgoing -> prewarmed target.
+    // Single-handoff Go-To transition:
+    // 1. When full-screen Now Playing is opaque over Layer 0 (normal expanded state), prepare AND
+    //    commit the destination route silently underneath first (no horizontal slide-in; reuses
+    //    identical already-open album), wait 1 frame for Frame-0 mount, then collapse once so the
+    //    collapse reveals the target screen directly with zero Home-screen flash.
+    // 2. When reduceMotion / animatorScale=0 is active, commit & collapse immediately.
+    // 3. Fallback (partially collapsed sheet): collapse first and flush via DisposableEffect / safety timer.
     val navigateAndCollapseGracefully: (ServerId, () -> Unit, () -> Unit) -> Unit =
         { targetServerId, prepareDestination, commitDestination ->
             contextMenu?.dismissImmediately()
@@ -104,49 +105,33 @@ internal fun rememberNowPlayingMenuHandlers(
                 systemAnimatorScale = sysAnimScale,
                 slowMotionFactor = motionConfig.slowMotionFactor,
             )
-            val token = goToTransitionGate.schedule(
+            val prewarmCoverId = contextState.currentSong?.coverArtId
+            val isOled = colors.isOled
+            val isDark = colors.isDark
+            pendingGoToJob = executeGoToCollapseTransition(
+                scope = navigationCollapseScope,
+                gate = goToTransitionGate,
                 targetServerId = targetServerId,
-                prepare = prepareDestination,
-                commit = commitDestination,
-            )
-            if (plan.commitImmediately) {
-                goToTransitionGate.commitIfPending(
-                    token = token,
-                    activeServerId = targetServerId,
-                )
-                callbacks.onCollapse()
-            } else {
-                // Pre-warm destination ambient bitmap, HCT palette, and DETAIL_640 cover on
-                // background threads while the player sheet collapses cleanly without contention.
-                val prewarmCoverId = contextState.currentSong?.coverArtId
-                val isOled = colors.isOled
-                val isDark = colors.isDark
-                navigationCollapseScope.launch {
-                    prewarmAmbientArtwork(
-                        context = context,
-                        serverId = targetServerId,
-                        coverArtId = prewarmCoverId,
-                        isOledMode = isOled,
-                        isDarkTheme = isDark,
-                    )
-                }
-                callbacks.onCollapse()
-                pendingGoToJob = navigationCollapseScope.launch {
-                    // Normal path: DisposableEffect.onDispose fires at the exact frame
-                    // UnifiedMiniPlayerHost completes finalizeCollapseHandoff() (after the cushion
-                    // rebound!) and flushes goToTransitionGate with zero contention.
-                    // Safety fallback only fires if the sheet stayed mounted after settling collapsed
-                    // (never firing if the user caught & re-expanded the sheet mid-collapse).
-                    val safetyTimeoutMs = (plan.routePushDelayMs + 480L).coerceIn(680L, 1800L)
-                    delay(safetyTimeoutMs)
-                    if (expandProgress() <= 0.02f) {
-                        goToTransitionGate.commitIfPending(
-                            token = token,
-                            activeServerId = latestSongServerId,
+                latestActiveServerId = { latestSongServerId },
+                expandProgress = expandProgress,
+                plan = plan,
+                prepareDestination = prepareDestination,
+                commitDestination = commitDestination,
+                onCollapse = callbacks.onCollapse,
+                onBeforeAsyncCollapse = {
+                    // Pre-warm destination ambient bitmap, HCT palette, and DETAIL_640 cover on
+                    // background threads while the destination mounts and player sheet collapses.
+                    navigationCollapseScope.launch {
+                        prewarmAmbientArtwork(
+                            context = context,
+                            serverId = targetServerId,
+                            coverArtId = prewarmCoverId,
+                            isOledMode = isOled,
+                            isDarkTheme = isDark,
                         )
                     }
-                }
-            }
+                },
+            )
         }
 
     val openCurrentSongMenu: (Rect, String) -> Unit = { anchorBounds, anchorId ->

@@ -53,8 +53,10 @@ import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
+import com.amplayer.navidrome.ui.navigation.AlbumZoomPredictiveBackHandler
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTarget
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTransitionHost
+import com.amplayer.navidrome.ui.navigation.AlbumZoomUnderlayBlurOverlay
 import com.amplayer.navidrome.ui.navigation.AnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.AnchorCardTransitionSpec
 import com.amplayer.navidrome.ui.navigation.AnchorPredictiveBackState
@@ -75,10 +77,11 @@ import com.amplayer.navidrome.ui.navigation.MochiCardPredictiveBackState
 import com.amplayer.navidrome.ui.navigation.NavStackEntry
 import com.amplayer.navidrome.ui.navigation.PredictiveBackPolicy
 import com.amplayer.navidrome.ui.navigation.anchorCardKeyForBrowseRoute
-import com.amplayer.navidrome.ui.navigation.computeAlbumZoomUnderlayBlurDp
 import com.amplayer.navidrome.ui.navigation.computeAlbumZoomUnderlayScale
 import com.amplayer.navidrome.ui.navigation.mochiCardExpandKeyForBrowseRoute
+import com.amplayer.navidrome.ui.navigation.shouldHideOccludedBrowseUnderlayOnCloseLaunch
 import com.amplayer.navidrome.ui.navigation.shouldFreezeBrowseBackdropDuringCloseTail
+import com.amplayer.navidrome.ui.navigation.shouldFreezeBrowseBackdropForAlbumZoom
 import com.amplayer.navidrome.ui.navigation.shouldFreezeBrowseBackdropForMochiCardExpand
 import com.amplayer.navidrome.ui.navigation.rememberBrowseDetailScrollStates
 import com.amplayer.navidrome.ui.navigation.rememberBrowseNavigator
@@ -103,11 +106,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import ui.feice.mochi.anim.mochiReduceMotion
-import ui.feice.mochi.effect.content.mochiBlur
 import ui.feice.mochi.navigation.LocalMochiPredictiveBack
 
 private class BrowseAnchorRegistryHolder {
     var registry: AnchorCardRegistry? by mutableStateOf(null)
+    var isLayer0UserScrolling: Boolean by mutableStateOf(false)
 }
 
 /**
@@ -136,9 +139,8 @@ internal fun AppShellBrowseHost(
     val anchorRegistryHolder = remember { BrowseAnchorRegistryHolder() }
     val mochiCardExpandRegistry = LocalMochiCardExpandRegistry.current
     val isSessionReady by serverSessionViewModel.isSessionReady.collectAsStateWithLifecycle()
-    var isLayer0UserScrolling by remember { mutableStateOf(false) }
 
-    val browseNestedScrollConnection = remember(scrollSignal, browseScope, nestedScrollKey) {
+    val browseNestedScrollConnection = remember(scrollSignal, browseScope, nestedScrollKey, anchorRegistryHolder) {
         var idleWatcherJob: Job? = null
         var lastScrollNanos = 0L
         var markedActive = false
@@ -147,7 +149,7 @@ internal fun AppShellBrowseHost(
             lastScrollNanos = System.nanoTime()
             if (!markedActive) {
                 markedActive = true
-                isLayer0UserScrolling = true
+                anchorRegistryHolder.isLayer0UserScrolling = true
                 scrollSignal?.setSourceScrolling(nestedScrollKey, true)
             }
             if (idleWatcherJob?.isActive != true) {
@@ -159,7 +161,7 @@ internal fun AppShellBrowseHost(
                         delay(remainingMs.coerceAtLeast(16L))
                     }
                     markedActive = false
-                    isLayer0UserScrolling = false
+                    anchorRegistryHolder.isLayer0UserScrolling = false
                     scrollSignal?.setSourceScrolling(nestedScrollKey, false)
                     idleWatcherJob = null
                 }
@@ -189,7 +191,7 @@ internal fun AppShellBrowseHost(
                 idleWatcherJob = null
                 if (markedActive) {
                     markedActive = false
-                    isLayer0UserScrolling = false
+                    anchorRegistryHolder.isLayer0UserScrolling = false
                     scrollSignal?.setSourceScrolling(nestedScrollKey, false)
                 }
                 return Velocity.Zero
@@ -197,9 +199,9 @@ internal fun AppShellBrowseHost(
         }
     }
 
-    DisposableEffect(scrollSignal, nestedScrollKey) {
+    DisposableEffect(scrollSignal, nestedScrollKey, anchorRegistryHolder) {
         onDispose {
-            isLayer0UserScrolling = false
+            anchorRegistryHolder.isLayer0UserScrolling = false
             scrollSignal?.clearSource(nestedScrollKey)
         }
     }
@@ -215,30 +217,25 @@ internal fun AppShellBrowseHost(
         {
             if (contextMenuState.isOverlayActive) {
                 true
-            } else if (isLayer0UserScrolling) {
+            } else if (anchorRegistryHolder.isLayer0UserScrolling) {
                 false
             } else {
-                val isAlbumClosing = albumZoomController.phase == JellyZoomPhase.CLOSING &&
-                    albumZoomController.retiringFlights.isEmpty()
-                val freezeForAlbum = if (isAlbumClosing) {
-                    val anchor = albumZoomController.activeAnchor
-                    val targetBottomInHostPx = if (anchor != null) {
-                        albumZoomController.resolvedAnchorBoundsInRoot(anchor).bottom -
-                            albumZoomController.hostOriginInRoot.y
-                    } else {
-                        Float.NaN
-                    }
-                    shouldFreezeBrowseBackdropDuringCloseTail(
-                        isClosing = true,
-                        closeProgress = albumZoomController.effectiveVisualProgress,
-                        isUserScrolling = false,
-                        targetBottomInHostPx = targetBottomInHostPx,
-                        viewportHeightPx = albumZoomController.hostViewportSize.height,
-                        dockExclusionHeightPx = dockExclusionHeightPx,
-                    )
-                } else {
-                    false
-                }
+                val targetBottomInHostPx = if (albumZoomController.phase == JellyZoomPhase.CLOSING) {
+                    albumZoomController.activeAnchor?.let {
+                        albumZoomController.resolvedAnchorBoundsInRoot(it).bottom - albumZoomController.hostOriginInRoot.y
+                    } ?: Float.NaN
+                } else Float.NaN
+                val freezeForAlbum = shouldFreezeBrowseBackdropForAlbumZoom(
+                    phase = albumZoomController.phase, hasRetiringFlights = albumZoomController.retiringFlights.isNotEmpty(),
+                    isHandingOffToNavPush = albumZoomController.isHandingOffToNavPush,
+                    activeDetailIdleDynamicAtTop = albumZoomController.activeDetailIdleDynamicAtTop,
+                    pendingDynamicCloseDismiss = albumZoomController.pendingDynamicCloseDismiss || albumZoomController.hasPredictiveBackPreCapturedFrame,
+                    hasDynamicClosingCard = albumZoomController.hasActiveDynamicClosingCard,
+                    isOffscreenDissolving = albumZoomController.isOffscreenDissolving,
+                    closeProgress = albumZoomController.effectiveVisualProgress, isUserScrolling = false,
+                    targetBottomInHostPx = targetBottomInHostPx, viewportHeightPx = albumZoomController.hostViewportSize.height,
+                    dockExclusionHeightPx = dockExclusionHeightPx,
+                )
                 if (freezeForAlbum) {
                     true
                 } else {
@@ -655,14 +652,17 @@ private fun SignedInBrowseHost(
             //   hit-stop so active Layer 0 scrolls are never cancelled when the closing overlay finishes).
             // - During zoomed Album -> Artist push handoff: elevates to zIndex = 2f with transparent
             //   outer background so incoming ArtistDetail slides directly over the live AlbumDetail.
-            Box(
+            AlbumZoomUnderlayBlurOverlay(
+                albumZoomController = albumZoomController,
+                reduceMotion = reduceMotion,
+                isUserScrollingProvider = { anchorRegistryHolder.isLayer0UserScrolling },
+                contentKey = navTransitionKey to AmTheme.colors.isDark,
                 modifier = Modifier
                     .fillMaxSize()
                     .zIndex(if (isZoomPushHandoff) 2f else 0f)
                     .graphicsLayer {
                         val albumScale = computeAlbumZoomUnderlayScale(
-                            isActive = albumZoomController.isActive,
-                            phase = albumZoomController.phase,
+                            isActive = albumZoomController.isActive, phase = albumZoomController.phase,
                             isHandingOffToNavPush = albumZoomController.isHandingOffToNavPush,
                             progress = albumZoomController.effectiveVisualProgress,
                             dissolveAlpha = albumZoomController.dissolveAlpha,
@@ -670,19 +670,14 @@ private fun SignedInBrowseHost(
                             retiringUnderlayFactor = albumZoomController.maxRetiringUnderlayFactor,
                         )
                         albumZoomController.currentUnderlayScale = albumScale
-                        scaleX = albumScale
-                        scaleY = albumScale
-                    }
-                    .mochiBlur(continuous = true, overflow = 16.dp, minDownsample = 4) {
-                        computeAlbumZoomUnderlayBlurDp(
-                            isActive = albumZoomController.isActive,
-                            phase = albumZoomController.phase,
-                            isHandingOffToNavPush = albumZoomController.isHandingOffToNavPush,
-                            progress = albumZoomController.effectiveVisualProgress,
-                            dissolveAlpha = albumZoomController.dissolveAlpha,
-                            reduceMotion = reduceMotion,
-                            retiringUnderlayFactor = albumZoomController.maxRetiringUnderlayFactor,
-                        ).dp
+                        scaleX = albumScale; scaleY = albumScale
+                        alpha = if (shouldHideOccludedBrowseUnderlayOnCloseLaunch(
+                                albumZoomController.isActive, albumZoomController.phase, albumZoomController.hasActiveDynamicClosingCard,
+                                albumZoomController.isHandingOffToNavPush, albumZoomController.isOffscreenDissolving,
+                                anchorRegistryHolder.isLayer0UserScrolling, albumZoomController.effectiveVisualProgress,
+                                albumZoomController.dissolveAlpha, albumZoomController.maxRetiringUnderlayFactor, albumZoomController.offsetPx,
+                            )
+                        ) 0f else 1f
                     },
             ) {
                 IosParallaxNavHost(
@@ -962,7 +957,11 @@ private fun SignedInBrowseHost(
                     }
                 }
             }
-            BackHandler(enabled = albumZoomController.isBlockingBackNavigation && !navState.isModalOpen && !contextMenuState.isVisible && !playerSheetState.isExpanded) { albumZoomController.dismissWithSpring() }
+            AlbumZoomPredictiveBackHandler(
+                albumZoomController = albumZoomController,
+                enabled = albumZoomController.isBlockingBackNavigation && !navState.isModalOpen && !contextMenuState.isVisible && !playerSheetState.isExpanded,
+                reduceMotion = reduceMotion,
+            )
         }
 
         if (signedInServer.isPlugin || pluginAuthLauncher.visible) {
@@ -991,19 +990,9 @@ private fun SignedInBrowseBackHandler(
 ) {
     val isSearchRoot = navState.selectedTab == AmTabDestination.SEARCH && !navState.canPopBrowseRoute
     BackHandler(
-        enabled = (
-            albumZoomController.isBlockingBackNavigation ||
-                navState.canPopBrowseRoute ||
-                isSearchRoot
-            ) &&
-            !navState.isModalOpen &&
-            !contextMenuState.isVisible &&
-            !playerSheetState.isExpanded &&
-            !(
-                excludePredictiveAnchorBack &&
-                    navState.canPopBrowseRoute &&
-                    !albumZoomController.isBlockingBackNavigation
-                ),
+        enabled = (albumZoomController.isBlockingBackNavigation || navState.canPopBrowseRoute || isSearchRoot) &&
+            !navState.isModalOpen && !contextMenuState.isVisible && !playerSheetState.isExpanded &&
+            !(excludePredictiveAnchorBack && navState.canPopBrowseRoute && !albumZoomController.isBlockingBackNavigation),
         onBack = {
             when {
                 albumZoomController.isBlockingBackNavigation -> albumZoomController.dismissWithSpring()

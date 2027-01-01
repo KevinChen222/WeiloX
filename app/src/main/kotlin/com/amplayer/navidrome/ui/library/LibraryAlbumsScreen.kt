@@ -24,9 +24,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.AppUiAutomationAlbumZoomOpener
 import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
+import com.amplayer.navidrome.automation.ui.RegisterLibraryAlbumsGridIndexResolver
+import com.amplayer.navidrome.ui.local.LocalFolderBrowserLogic
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
@@ -137,58 +141,49 @@ internal fun LibraryAlbumsScreen(
 
     val gridState = gridStateOverride ?: scrollStates.albumsGridState
     val scrollAnchor = scrollAnchorOverride ?: scrollStates.albumsScrollAnchor
-    BindDockScrollMinimization(
-        gridState = gridState, onScrollMinimizedChanged = onScrollMinimizedChanged, allowUpwardExpand = true,
-    )
+    BindDockScrollMinimization(gridState = gridState, onScrollMinimizedChanged = onScrollMinimizedChanged, allowUpwardExpand = true)
     RequestDockBackdropResampleOnChange(selectedAlbumSortOrder, albumViewMode, localTechFilter)
-    val albumItemCountHint = if (usePluginSavedAlbums) {
-        scopedPluginLibrary?.savedAlbums?.size ?: 0
-    } else pagedAlbums?.itemCount ?: 0
-    BindBrowseScrollAnchor(
-        gridState = gridState,
-        anchor = scrollAnchor,
-        itemCountHint = albumItemCountHint,
-    )
+    val albumItemCountHint = if (usePluginSavedAlbums) scopedPluginLibrary?.savedAlbums?.size ?: 0 else pagedAlbums?.itemCount ?: 0
+    BindBrowseScrollAnchor(gridState = gridState, anchor = scrollAnchor, itemCountHint = albumItemCountHint)
     val openAlbumPreservingScroll: (Album) -> Unit = remember(onOpenAlbum, gridState, scrollAnchor) {
         { album ->
-            scrollAnchor.captureBeforeNavigation(
-                firstVisibleItemIndex = gridState.firstVisibleItemIndex,
-                firstVisibleItemScrollOffset = gridState.firstVisibleItemScrollOffset,
-            )
+            scrollAnchor.captureBeforeNavigation(gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset)
             onOpenAlbum(album)
         }
     }
-    val openAlbumWithAnchorPreservingScroll: ((Album, AlbumZoomAnchor) -> Unit)? = remember(
-        onOpenAlbumWithAnchor,
-        gridState,
-        scrollAnchor,
-    ) {
+    val openAlbumWithAnchorPreservingScroll: ((Album, AlbumZoomAnchor) -> Unit)? = remember(onOpenAlbumWithAnchor, gridState, scrollAnchor) {
         onOpenAlbumWithAnchor?.let { delegate ->
             { album, anchor ->
-                scrollAnchor.captureBeforeNavigation(
-                    firstVisibleItemIndex = gridState.firstVisibleItemIndex,
-                    firstVisibleItemScrollOffset = gridState.firstVisibleItemScrollOffset,
-                )
+                scrollAnchor.captureBeforeNavigation(gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset)
                 delegate(album, anchor)
             }
         }
     }
     val collapseState = rememberLargeTitleCollapseState(gridState)
-    RegisterAutomationScrollContainer(
-        "library.albums", gridState = gridState, scrollAnchor = scrollAnchor, collapseState = collapseState)
+    RegisterAutomationScrollContainer("library.albums", gridState = gridState, scrollAnchor = scrollAnchor, collapseState = collapseState)
+    RegisterLibraryAlbumsGridIndexResolver(
+        gridState = gridState,
+        resolver = { albumId ->
+            AppUiAutomationAlbumZoomOpener.resolveLibraryAlbumGridItemIndex(
+                albumId = albumId, usePluginSavedAlbums = usePluginSavedAlbums,
+                pluginSavedAlbums = scopedPluginLibrary?.savedAlbums.orEmpty(),
+                pagedAlbumSnapshot = pagedAlbums?.itemSnapshotList,
+                isLocalServer = activeServer?.isLocalFolder == true,
+                isLocalTechFilterActive = LocalFolderBrowserLogic.isFilterActive(localTechFilter),
+            )
+        },
+        isLoadingMore = {
+            if (usePluginSavedAlbums) scopedPluginLibrary?.isLoadingAlbums == true
+            else pagedAlbums?.loadState?.let { it.append is LoadState.Loading || it.refresh is LoadState.Loading } == true
+        },
+    )
 
     LaunchedEffect(
-        gridState,
-        usePluginSavedAlbums,
-        scopedPluginLibrary?.isLoggedIn,
-        scopedPluginLibrary?.savedAlbums?.size,
-        scopedPluginLibrary?.albumsEnd,
-        scopedPluginLibrary?.isLoadingAlbums,
+        gridState, usePluginSavedAlbums, scopedPluginLibrary?.isLoggedIn,
+        scopedPluginLibrary?.savedAlbums?.size, scopedPluginLibrary?.albumsEnd, scopedPluginLibrary?.isLoadingAlbums,
     ) {
         if (!usePluginSavedAlbums || scopedPluginLibrary == null) return@LaunchedEffect
-        if (!scopedPluginLibrary.isLoggedIn || scopedPluginLibrary.albumsEnd || scopedPluginLibrary.isLoadingAlbums) {
-            return@LaunchedEffect
-        }
+        if (!scopedPluginLibrary.isLoggedIn || scopedPluginLibrary.albumsEnd || scopedPluginLibrary.isLoadingAlbums) return@LaunchedEffect
         snapshotFlow {
             val info = gridState.layoutInfo
             val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0

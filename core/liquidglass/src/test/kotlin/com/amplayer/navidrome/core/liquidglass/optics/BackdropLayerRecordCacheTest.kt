@@ -352,4 +352,157 @@ class BackdropLayerRecordCacheTest {
         assertTrue(starDrawnEpochs == listOf(6L))
         assertTrue(moreDrawnEpochs == listOf(6L, 7L))
     }
+
+    @Test
+    fun `shouldUseHalfResLiquidBackdrop requires API 33+, allowHalfResBackdrop, and zero kyant0 overrides`() {
+        // DetailCornerGlassControls fast path: allowHalfResBackdrop = true, all kyant0 overrides null
+        assertTrue(
+            shouldUseHalfResLiquidBackdrop(
+                allowHalfResBackdrop = true,
+                sdkInt = 33,
+                hasHighlight = false,
+                hasShadow = false,
+                hasInnerShadow = false,
+                hasLayerBlock = false,
+            ),
+        )
+        assertFalse(shouldUseHalfResLiquidBackdrop(false, 33, false, false, false, false))
+        assertFalse(shouldUseHalfResLiquidBackdrop(true, 32, false, false, false, false))
+        assertFalse(shouldUseHalfResLiquidBackdrop(true, 33, true, false, false, false))
+        assertFalse(shouldUseHalfResLiquidBackdrop(true, 33, false, true, false, false))
+        assertFalse(shouldUseHalfResLiquidBackdrop(true, 33, false, false, true, false))
+        assertFalse(shouldUseHalfResLiquidBackdrop(true, 33, false, false, false, true))
+    }
+
+    @Test
+    fun `shouldRefreshStandaloneBackdropOnPreDraw skips frozen 24fps frames while keeping scroll and epoch refreshes live`() {
+        val t0 = 100_000_000_000L
+        val activeUntil = t0 + LAYER0_SCROLL_ACTIVITY_GRACE_NS
+
+        // Idle 24fps AlbumDetail (frozen, same epoch, inside warmup/scroll grace) -> false (0 blur/AGSL)
+        assertFalse(
+            shouldRefreshStandaloneBackdropOnPreDraw(
+                isAttached = true,
+                registeredInSharedStrip = false,
+                canSampleStandalone = true,
+                hasRecorded = true,
+                layerW = 128,
+                layerH = 128,
+                isRecordingSource = false,
+                canSampleSource = true,
+                layer0DrawEpoch = 5L,
+                lastBakedDrawEpoch = 5L,
+                nowNs = t0 + 16_000_000L,
+                layer0ActiveUntilNs = activeUntil,
+                isLayer0Frozen = true,
+            ),
+        )
+
+        // Active LazyColumn scroll (unfrozen, inside scroll grace) -> true (120Hz live blur)
+        assertTrue(
+            shouldRefreshStandaloneBackdropOnPreDraw(
+                isAttached = true,
+                registeredInSharedStrip = false,
+                canSampleStandalone = true,
+                hasRecorded = true,
+                layerW = 128,
+                layerH = 128,
+                isRecordingSource = false,
+                canSampleSource = true,
+                layer0DrawEpoch = 5L,
+                lastBakedDrawEpoch = 5L,
+                nowNs = t0 + 16_000_000L,
+                layer0ActiveUntilNs = activeUntil,
+                isLayer0Frozen = false,
+            ),
+        )
+
+        // TC-2 top-bar rebound / invalidationEpoch bump while frozen -> true
+        assertTrue(
+            shouldRefreshStandaloneBackdropOnPreDraw(
+                isAttached = true,
+                registeredInSharedStrip = false,
+                canSampleStandalone = true,
+                hasRecorded = true,
+                layerW = 128,
+                layerH = 128,
+                isRecordingSource = false,
+                canSampleSource = true,
+                layer0DrawEpoch = 6L,
+                lastBakedDrawEpoch = 5L,
+                nowNs = t0 + 16_000_000L,
+                layer0ActiveUntilNs = activeUntil,
+                isLayer0Frozen = true,
+            ),
+        )
+
+        // Static idle past grace window -> false (0Hz idle)
+        assertFalse(
+            shouldRefreshStandaloneBackdropOnPreDraw(
+                isAttached = true,
+                registeredInSharedStrip = false,
+                canSampleStandalone = true,
+                hasRecorded = true,
+                layerW = 128,
+                layerH = 128,
+                isRecordingSource = false,
+                canSampleSource = true,
+                layer0DrawEpoch = 5L,
+                lastBakedDrawEpoch = 5L,
+                nowNs = activeUntil + 1L,
+                layer0ActiveUntilNs = activeUntil,
+                isLayer0Frozen = false,
+            ),
+        )
+
+        // Shared-strip dock capsule never triggers standalone pre-draw refresh
+        assertFalse(
+            shouldRefreshStandaloneBackdropOnPreDraw(
+                isAttached = true,
+                registeredInSharedStrip = true,
+                canSampleStandalone = true,
+                hasRecorded = true,
+                layerW = 128,
+                layerH = 128,
+                isRecordingSource = false,
+                canSampleSource = true,
+                layer0DrawEpoch = 6L,
+                lastBakedDrawEpoch = 5L,
+                nowNs = t0 + 16_000_000L,
+                layer0ActiveUntilNs = activeUntil,
+                isLayer0Frozen = false,
+            ),
+        )
+
+        // alreadyRefreshedThisFrame prevents duplicate draw-phase re-record when geometry/effect unchanged
+        assertFalse(
+            shouldRerecordStandaloneBackdropLayer(
+                hasRecorded = true,
+                sameLayerHandles = true,
+                sameBackdropToken = true,
+                layer0DrawEpoch = 6L,
+                lastLayer0DrawEpoch = 6L,
+                isLayer0Frozen = false,
+                nowNs = t0 + 16_000_000L,
+                layer0ActiveUntilNs = activeUntil,
+                geometryOrEffectChanged = false,
+                alreadyRefreshedThisFrame = true,
+            ),
+        )
+        // Geometry/effect change (e.g. press deformation or theme crossfade) still re-records
+        assertTrue(
+            shouldRerecordStandaloneBackdropLayer(
+                hasRecorded = true,
+                sameLayerHandles = true,
+                sameBackdropToken = true,
+                layer0DrawEpoch = 6L,
+                lastLayer0DrawEpoch = 6L,
+                isLayer0Frozen = false,
+                nowNs = t0 + 16_000_000L,
+                layer0ActiveUntilNs = activeUntil,
+                geometryOrEffectChanged = true,
+                alreadyRefreshedThisFrame = true,
+            ),
+        )
+    }
 }

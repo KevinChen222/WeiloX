@@ -137,7 +137,7 @@ class AnimatedArtworkEdgeSamplerTest {
         val solidStop = albumSpec.centerStops[albumSpec.centerStops.lastIndex - 1]
         assertEquals(0.60f * 0.62f, clearStop.fraction, 1e-4f)
         assertEquals(0f, clearStop.color.alpha, 1e-4f)
-        assertEquals(0.60f * 1.02f, solidStop.fraction, 1e-4f)
+        assertEquals(0.60f * 0.995f, solidStop.fraction, 1e-4f)
         assertEquals(1f, solidStop.color.alpha, 1e-4f)
         assertFalse(albumSpec.isLightBackdrop)
         assertEquals(Color.White, albumSpec.primaryInk)
@@ -296,9 +296,17 @@ class AnimatedArtworkEdgeSamplerTest {
         val stops60 = AnimatedArtworkEdgeSampler.buildAlbumStops(skyBlue, stageFraction = 0.60f)
 
         assertEquals(0.50f * 0.62f, stops50[1].fraction, 1e-4f)
-        assertEquals(0.50f * 1.02f, stops50[stops50.lastIndex - 1].fraction, 1e-4f)
+        assertEquals(0.50f * 0.995f, stops50[stops50.lastIndex - 1].fraction, 1e-4f)
         assertEquals(0.60f * 0.62f, stops60[1].fraction, 1e-4f)
-        assertEquals(0.60f * 1.02f, stops60[stops60.lastIndex - 1].fraction, 1e-4f)
+        assertEquals(0.60f * 0.995f, stops60[stops60.lastIndex - 1].fraction, 1e-4f)
+        for (stage in listOf(0.35f, 0.45f, 0.50f, 0.60f, 0.72f, 0.85f)) {
+            val stops = AnimatedArtworkEdgeSampler.buildAlbumStops(skyBlue, stageFraction = stage)
+            val s4 = stops[stops.lastIndex - 2]
+            val s5 = stops[stops.lastIndex - 1]
+            assertEquals("s5 must anchor at stage * 0.995f for stage=$stage", stage * 0.995f, s5.fraction, 1e-4f)
+            assertTrue("s5 (${s5.fraction}) must melt 100% opaque strictly inside stage ($stage)", s5.fraction < stage && s5.fraction > s4.fraction)
+            assertEquals(1f, s5.color.alpha, 1e-5f)
+        }
         for (i in 1 until stops50.size) {
             assertTrue(stops50[i].fraction >= stops50[i - 1].fraction)
             assertTrue(stops50[i].color.alpha >= stops50[i - 1].color.alpha)
@@ -321,5 +329,22 @@ class AnimatedArtworkEdgeSamplerTest {
             assertTrue("NowPlaying stop fractions must increase", spec70.centerStops[i].fraction >= spec70.centerStops[i - 1].fraction)
             assertTrue("NowPlaying stop alphas must be non-decreasing", spec70.centerStops[i].color.alpha >= spec70.centerStops[i - 1].color.alpha)
         }
+    }
+
+    @Test
+    fun `buildInverseFeatherBackingStopColors matches 1 minus FEATHER_STOP_ALPHAS and preserves backing RGB`() {
+        val backingRgb = 0x1E2F4A
+        val backingArgb = (0xFF shl 24) or backingRgb
+        val stops = AnimatedArtworkEdgeSampler.buildInverseFeatherBackingStopColors(backingArgb)
+        val alphas = AnimatedArtworkEdgeSampler.FEATHER_STOP_ALPHAS
+        assertEquals(alphas.size, stops.size)
+        for (i in alphas.indices) {
+            val expectedAlpha = ((1f - alphas[i]) * 255f + 0.5f).toInt().coerceIn(0, 255)
+            assertEquals("Inverse alpha mismatch at index $i", expectedAlpha, (stops[i] ushr 24) and 0xFF)
+            assertEquals("RGB mismatch at index $i", backingRgb, stops[i] and 0x00FFFFFF)
+        }
+        assertEquals(0, (stops.first() ushr 24) and 0xFF)
+        assertEquals(255, (stops[stops.lastIndex - 1] ushr 24) and 0xFF)
+        assertEquals(255, (stops.last() ushr 24) and 0xFF)
     }
 }

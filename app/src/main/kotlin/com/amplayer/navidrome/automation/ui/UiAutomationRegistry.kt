@@ -168,27 +168,18 @@ class UiAutomationRegistry @Inject constructor() {
     internal var bindings: AppShellAutomationBindings? = null
         private set
 
-    @Volatile
-    internal var openSourceLicenseItems: List<AutomationLicenseEntry> = emptyList()
-
-    @Volatile
-    internal var lyricsTelemetry: AutomationLyricsTelemetry = AutomationLyricsTelemetry()
+    @Volatile internal var openSourceLicenseItems: List<AutomationLicenseEntry> = emptyList()
+    @Volatile internal var lyricsTelemetry: AutomationLyricsTelemetry = AutomationLyricsTelemetry()
+    @Volatile internal var effectiveReduceMotion: Boolean? = null
 
     fun activeOverlayOrNull(): String? = bindings?.let { resolveActiveOverlayId(it, this) } ?: topLocalOverlay()?.overlayId
 
-    val currentRevision: Long
-        get() = revisionCounter.get()
-
-    val currentRevisionTag: String
-        get() = "r${revisionCounter.get()}"
-
-    val isAttached: Boolean
-        get() = bindings != null
+    val currentRevision: Long get() = revisionCounter.get()
+    val currentRevisionTag: String get() = "r${revisionCounter.get()}"
+    val isAttached: Boolean get() = bindings != null
 
     fun currentRouteOrNull(): String? = bindings?.let { resolveHostPage(it).currentPage }
-
     fun currentArtistPageStyleOrNull(): String? = bindings?.uiSettingsViewModel?.artistPageStyle?.value?.wireKey
-
     fun bumpRevision(): Long = revisionCounter.incrementAndGet()
 
     internal fun bindShell(newBindings: AppShellAutomationBindings) {
@@ -199,6 +190,7 @@ class UiAutomationRegistry @Inject constructor() {
     internal fun unbindShell(expected: AppShellAutomationBindings) {
         if (bindings === expected) {
             bindings = null
+            effectiveReduceMotion = null
             bumpRevision()
         }
     }
@@ -263,6 +255,7 @@ class UiAutomationRegistry @Inject constructor() {
         localOverlays.clear()
         openSourceLicenseItems = emptyList()
         lyricsTelemetry = AutomationLyricsTelemetry()
+        effectiveReduceMotion = null
         revisionCounter.set(1L)
     }
 }

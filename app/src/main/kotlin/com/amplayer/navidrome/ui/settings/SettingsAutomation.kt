@@ -355,6 +355,11 @@ class SettingsAutomationContributor @Inject constructor() :
                 entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
             ),
             NavigationNodeEdge(
+                nodeId = TARGET_THEME_MODE,
+                parentId = "settings.appearance",
+                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+            ),
+            NavigationNodeEdge(
                 nodeId = TARGET_ANIMATED_ARTWORK_ENABLED,
                 parentId = "settings.appearance",
                 entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
@@ -469,6 +474,7 @@ class SettingsAutomationContributor @Inject constructor() :
     )
 
     companion object {
+        const val TARGET_THEME_MODE: String = "settings.appearance.theme_mode"
         const val TARGET_USB_EXCLUSIVE_TOGGLE: String = "settings.audio_output.usb_exclusive_toggle"
         const val TARGET_USB_DEVICE_PICKER: String = "settings.audio_output.usb_device_picker"
         const val TARGET_USB_RELEASE: String = "settings.audio_output.usb_release"

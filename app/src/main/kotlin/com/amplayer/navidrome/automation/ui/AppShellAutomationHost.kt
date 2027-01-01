@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -27,6 +28,7 @@ import com.amplayer.navidrome.ui.PlayerSheetState
 import com.amplayer.navidrome.ui.ServerSessionViewModel
 import com.amplayer.navidrome.ui.UiSettingsViewModel
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
+import com.amplayer.navidrome.ui.navigation.AlbumZoomTarget
 import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
 import com.amplayer.navidrome.ui.navigation.BrowseNavigator
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
@@ -41,6 +43,7 @@ import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import ui.feice.mochi.anim.mochiReduceMotion
 
 @EntryPoint
 @InstallIn(SingletonComponent::class)
@@ -74,6 +77,8 @@ private data class AutomationRevisionSignal(
     val settingsSubPageName: String,
     val serversSubPageKey: String,
     val openMenuAnchorId: String?,
+    val isAlbumZoomBlockingBack: Boolean,
+    val albumZoomTargetKey: String?,
 )
 
 @Composable
@@ -102,6 +107,7 @@ internal fun AppShellAutomationHost(
     val bottomChromeClearance: Dp = LocalAmBottomChromePadding.current
     val mochiCardExpandRegistry = LocalMochiCardExpandRegistry.current
     val albumZoomController = LocalAlbumZoomController.current
+    val effectiveReduceMotion = mochiReduceMotion()
 
     val currentDensity by rememberUpdatedState(density)
     val currentView by rememberUpdatedState(view)
@@ -151,7 +157,12 @@ internal fun AppShellAutomationHost(
             )
         }
 
+        SideEffect {
+            registry.effectiveReduceMotion = effectiveReduceMotion
+        }
+
         DisposableEffect(registry, bindings) {
+            registry.effectiveReduceMotion = effectiveReduceMotion
             registry.bindShell(bindings)
             onDispose { registry.unbindShell(bindings) }
         }
@@ -185,10 +196,16 @@ internal fun AppShellAutomationHost(
             settingsSheetController,
             serversController,
             contextMenuState,
+            albumZoomController,
         ) {
             snapshotFlow {
                 val activeMenuAnchor = contextMenuState.activeAnchorId
                     ?: settingsSheetController.settingsContextMenuState.activeAnchorId
+                val zoomTargetKey = when (val target = albumZoomController?.activeTarget) {
+                    is AlbumZoomTarget.AlbumTarget -> "album:${target.album.serverId.value}:${target.album.id}"
+                    is AlbumZoomTarget.PodcastTarget -> "podcast:${target.podcast.serverId?.value.orEmpty()}:${target.podcast.id}"
+                    null -> null
+                }
                 AutomationRevisionSignal(
                     selectedTabName = navState.selectedTab.name,
                     currentEntryId = navState.currentEntry.id,
@@ -199,6 +216,8 @@ internal fun AppShellAutomationHost(
                     settingsSubPageName = settingsSheetController.activeSubPage.name,
                     serversSubPageKey = serversController.currentSubPageRouteKey,
                     openMenuAnchorId = activeMenuAnchor,
+                    isAlbumZoomBlockingBack = albumZoomController?.isBlockingBackNavigation == true,
+                    albumZoomTargetKey = zoomTargetKey,
                 )
             }
                 .distinctUntilChanged()

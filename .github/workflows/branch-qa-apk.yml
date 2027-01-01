@@ -1,0 +1,172 @@
+name: Branch QA Signed Release APK
+
+on:
+  push:
+    branches:
+      - 'fix/**'
+      - 'feat/**'
+      - 'perf/**'
+      - 'refactor/**'
+  workflow_dispatch:
+
+concurrency:
+  group: branch-qa-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build_signed_qa_apk:
+    name: Build Signed QA Release APK (No Release/Tag)
+    if: ${{ github.ref != 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x ./gradlew
+
+      - name: Build Release APKs
+        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Verify arm64-v8a Release APK size (< 30 MB)
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-arm64-v8a-release.apk"
+          MAX_BYTES=31457280
+          if [ ! -f "${APK}" ]; then
+            echo "ERROR: Expected arm64-v8a Release APK missing: ${APK}" >&2
+            exit 1
+          fi
+          ACTUAL_BYTES="$(wc -c < "${APK}" | tr -d '[:space:]')"
+          ACTUAL_MB="$(awk "BEGIN { printf \"%.2f\", ${ACTUAL_BYTES} / 1048576 }")"
+          echo "arm64-v8a Release APK size: ${ACTUAL_BYTES} bytes (${ACTUAL_MB} MB / limit 30.00 MB)"
+          if [ "${ACTUAL_BYTES}" -ge "${MAX_BYTES}" ]; then
+            echo "ERROR: arm64-v8a Release APK (${ACTUAL_BYTES} bytes) reached or exceeded 30 MB limit." >&2
+            exit 1
+          fi
+
+      - name: Re-sign and verify Release APKs with repository keystore
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          EXPECTED_RELEASE_CERT_SHA256: ${{ secrets.EXPECTED_RELEASE_CERT_SHA256 || vars.EXPECTED_RELEASE_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          normalize_sha256() {
+            printf '%s' "$1" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]'
+          }
+          extract_apk_signer_sha256s() {
+            printf '%s\n' "$1" | sed -nE \
+              '/^((V[0-9]+(\.[0-9]+)?[[:space:]]+(Hybrid[[:space:]]+(Classical|PQC)[[:space:]]+)?)?Signer([[:space:]]+#[0-9]+)?:?([[:space:]]+\(minSdkVersion=[^)]*(\(dev release=true\)[^)]*)?\))?)[[:space:]]+certificate SHA-256 digest:[[:space:]]*[0-9A-Fa-f:]+[[:space:]]*$/s/.*certificate SHA-256 digest:[[:space:]]*([0-9A-Fa-f:]+)[[:space:]]*$/\1/p'
+          }
+
+          if [ -z "${SIGNING_KEYSTORE_BASE64}" ] || \
+             [ -z "${SIGNING_KEYSTORE_PASSWORD}" ] || \
+             [ -z "${SIGNING_KEY_ALIAS}" ] || \
+             [ -z "${SIGNING_KEY_PASSWORD}" ]; then
+            echo "ERROR: Repository signing secrets are missing; refusing to upload debug-signed APK." >&2
+            exit 1
+          fi
+
+          KEYSTORE_FILE="${RUNNER_TEMP}/release.keystore"
+          trap 'rm -f "${KEYSTORE_FILE}"' EXIT
+          umask 077
+          printf '%s' "${SIGNING_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
+
+          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -n 1)"
+          if [ -z "${APKSIGNER}" ]; then
+            echo "ERROR: apksigner not found under ${ANDROID_HOME}/build-tools" >&2
+            exit 1
+          fi
+
+          KEYSTORE_SHA256_RAW="$(keytool -list -v \
+            -keystore "${KEYSTORE_FILE}" \
+            -alias "${SIGNING_KEY_ALIAS}" \
+            -storepass:env SIGNING_KEYSTORE_PASSWORD \
+            | sed -nE 's/^[[:space:]]*SHA256:[[:space:]]*([0-9A-Fa-f:]+).*/\1/p' | awk 'NR==1')"
+          KEYSTORE_SHA256="$(normalize_sha256 "${KEYSTORE_SHA256_RAW}")"
+
+          if [ -n "${EXPECTED_RELEASE_CERT_SHA256}" ]; then
+            EXPECTED_NORM="$(normalize_sha256 "${EXPECTED_RELEASE_CERT_SHA256}")"
+            if [ "${KEYSTORE_SHA256}" != "${EXPECTED_NORM}" ]; then
+              echo "ERROR: Keystore SHA-256 (${KEYSTORE_SHA256}) does not match EXPECTED_RELEASE_CERT_SHA256 (${EXPECTED_NORM})." >&2
+              exit 1
+            fi
+          fi
+
+          for apk in app/build/outputs/apk/release/app-arm64-v8a-release.apk app/build/outputs/apk/release/app-x86_64-release.apk; do
+            "${APKSIGNER}" sign \
+              --ks "${KEYSTORE_FILE}" \
+              --ks-key-alias "${SIGNING_KEY_ALIAS}" \
+              --ks-pass "env:SIGNING_KEYSTORE_PASSWORD" \
+              --key-pass "env:SIGNING_KEY_PASSWORD" \
+              --out "${apk}.signed" \
+              "${apk}"
+            mv -f "${apk}.signed" "${apk}"
+
+            VERIFY_OUT="$("${APKSIGNER}" verify --verbose --print-certs "${apk}")"
+            if printf '%s\n' "${VERIFY_OUT}" | grep -qi "CN=Android Debug"; then
+              echo "ERROR: ${apk} is still signed with Android Debug certificate!" >&2
+              exit 1
+            fi
+            APK_SHA256_LIST=()
+            while IFS= read -r raw_digest; do
+              [ -n "${raw_digest}" ] || continue
+              APK_SHA256_LIST+=("$(normalize_sha256 "${raw_digest}")")
+            done < <(extract_apk_signer_sha256s "${VERIFY_OUT}")
+            for apk_sha256 in "${APK_SHA256_LIST[@]}"; do
+              if [ "${apk_sha256}" != "${KEYSTORE_SHA256}" ]; then
+                echo "ERROR: ${apk} cert SHA-256 mismatch." >&2
+                exit 1
+              fi
+            done
+            echo "Verified ${apk} formal release signature: ${KEYSTORE_SHA256}"
+          done
+
+      - name: Stage signed QA APKs & checksums
+        id: stage
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA::7}"
+          echo "short_sha=${SHORT_SHA}" >> "${GITHUB_OUTPUT}"
+          mkdir -p dist/qa-arm64 dist/qa-x86_64
+          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "dist/qa-arm64/WeiloX-qa-${SHORT_SHA}-arm64-v8a-release.apk"
+          cp app/build/outputs/apk/release/app-x86_64-release.apk "dist/qa-x86_64/WeiloX-qa-${SHORT_SHA}-x86_64-release.apk"
+          (cd dist/qa-arm64 && sha256sum *.apk > SHA256SUMS.txt)
+          (cd dist/qa-x86_64 && sha256sum *.apk > SHA256SUMS.txt)
+          ls -lh dist/qa-arm64 dist/qa-x86_64
+
+      - name: Upload signed arm64-v8a QA APK (phone)
+        uses: actions/upload-artifact@v4
+        with:
+          name: weilox-qa-${{ steps.stage.outputs.short_sha }}-arm64-v8a-signed
+          path: dist/qa-arm64/
+          retention-days: 7
+
+      - name: Upload signed x86_64 QA APK (emulator)
+        uses: actions/upload-artifact@v4
+        with:
+          name: weilox-qa-${{ steps.stage.outputs.short_sha }}-x86_64-signed
+          path: dist/qa-x86_64/
+          retention-days: 7

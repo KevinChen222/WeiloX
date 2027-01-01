@@ -300,6 +300,18 @@ class AutomationRequestRegistry private constructor(
         entries[requestId]?.toSummary()
     }
 
+    /**
+     * Releases a terminal entry that never committed a mutation so read-only diagnostics sessions
+     * can safely clean up and re-prepare an aborted or finalized `requestId`.
+     */
+    fun releaseNonCommittedTerminal(requestId: String): Boolean = synchronized(lock) {
+        evictExpiredLocked(clock.elapsedRealtimeMillis())
+        val entry = entries[requestId] ?: return@synchronized true
+        if (!entry.state.isTerminal || entry.isCommitted()) return@synchronized false
+        entries.remove(requestId)
+        true
+    }
+
     fun listRequests(limit: Int = DEFAULT_LIST_LIMIT): List<AutomationRequestSummary> {
         val boundedLimit = limit.coerceIn(1, maxEntries)
         return synchronized(lock) {

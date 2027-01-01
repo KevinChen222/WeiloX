@@ -44,6 +44,23 @@ internal object UiTargetCatalogExtendedTargets {
         UiTargetParamSpec("mode", "enum", false, "Dismiss mode", listOf("scrim", "back", "button")),
     )
 
+    private val DRAG_PARAMS = listOf(
+        UiTargetParamSpec("startXFrac", "float", true, "Normalized drag start X in [0.0, 1.0]", min = 0.0, max = 1.0),
+        UiTargetParamSpec("startYFrac", "float", true, "Normalized drag start Y in [0.0, 1.0]", min = 0.0, max = 1.0),
+        UiTargetParamSpec("endXFrac", "float", true, "Normalized drag end X in [0.0, 1.0]", min = 0.0, max = 1.0),
+        UiTargetParamSpec("endYFrac", "float", true, "Normalized drag end Y in [0.0, 1.0]", min = 0.0, max = 1.0),
+        UiTargetParamSpec("durationMs", "int", false, "Drag sweep duration in ms [30, 3000]", min = 30.0, max = 3000.0),
+        UiTargetParamSpec("holdMs", "int", false, "Optional endpoint hold duration in ms [0, 1500]", min = 0.0, max = 1500.0),
+        UiTargetParamSpec("releaseMode", "enum", false, "Release mode ('up'|'cancel' for drag; 'commit'|'cancel' for edge_back)", listOf("up", "cancel", "commit")),
+        UiTargetParamSpec("delayBeforeMs", "int", false, "Optional delay before gesture start in ms [0, 5000]", min = 0.0, max = 5000.0),
+        UiTargetParamSpec("settle", "bool", false, "Wait for UI settle after gesture completes (default true)"),
+    )
+
+    private val EDGE_BACK_EXTRA_PARAMS = listOf(
+        UiTargetParamSpec("edge", "enum", false, "Predictive back swipe edge (default 'left')", listOf("left", "right")),
+        UiTargetParamSpec("peakProgress", "float", false, "Peak predictive back progress in (0.0, 1.0] (default 0.45)", min = 0.01, max = 1.0),
+    )
+
     private fun t(
         id: String,
         category: String,
@@ -118,10 +135,16 @@ internal object UiTargetCatalogExtendedTargets {
         t("player.lyrics_button", "player", "Full-screen player lyrics mode toggle button", actions = ACT_READ_CLICK, via = listOf("player")),
         t("player.queue_button", "player", "Full-screen player Up Next queue mode toggle button", actions = ACT_READ_CLICK, via = listOf("player")),
 
+        // P0 Sub-view compact header (canonical IDs; legacy aliases: player.queue.current / player.lyrics.more)
+        t("player.subview.header.current", "player", "Compact Now Playing header track card returning to controls",
+            params = ALIGN_PARAMS, actions = listOf("read", UiNavActions.CLICK, UiNavActions.SCROLL), via = listOf("player", "player.queue", "player.lyrics")),
+        t("player.subview.header.more", "player", "Compact Now Playing header more menu trigger",
+            actions = ACT_READ_CLICK, via = listOf("player", "player.queue", "player.lyrics")),
+
         // P0 Lyrics & LyricsControlsSheet
         t("player.lyrics.canvas", "player", "Live lyrics viewport (click toggles immersive chrome; scroll browses)",
             actions = ACT_CLICK_SCROLL, via = listOf("player", "player.lyrics"), type = "custom"),
-        t("player.lyrics.more", "player", "More menu trigger inside lyrics view", actions = ACT_CLICK, via = listOf("player", "player.lyrics")),
+        t("player.lyrics.more", "player", "Legacy alias for player.subview.header.more inside lyrics view", actions = ACT_CLICK, via = listOf("player", "player.lyrics")),
         t("player.lyrics.controls_sheet", "player", "Lyrics controls modal sheet overlay",
             params = DISMISS_PARAMS, actions = ACT_OVERLAY, via = listOf("player", "player.lyrics"), type = "dialog"),
         t("player.lyrics.offset_minus", "player", "Decrease lyrics timing offset (-0.1s)", actions = ACT_CLICK, via = listOf("player.lyrics.controls_sheet")),
@@ -301,6 +324,10 @@ internal object UiTargetCatalogExtendedTargets {
                 UiTargetParamSpec("title", "string", false, "Displayed source title"),
             ),
             actions = ACT_READ_CLICK, via = listOf("servers.quick_switcher.panel")),
+
+        // Global viewport touch gesture & predictive edge-back surface
+        t("ui.viewport", "navigation", "Global active window viewport for normalized continuous touch drag and predictive edge-back gestures",
+            params = DRAG_PARAMS + EDGE_BACK_EXTRA_PARAMS, actions = listOf("read", UiNavActions.DRAG, UiNavActions.EDGE_BACK), type = "custom"),
     )
 
     val COVERAGE: List<UiFeatureCoverageEntry> = listOf(
@@ -315,6 +342,9 @@ internal object UiTargetCatalogExtendedTargets {
         cov("nowplaying.lyrics.toggle_translation", "player.lyrics.toggle_translation", "Lyrics floating/bottom translation toggle"),
         cov("nowplaying.lyrics.toggle_romanization", "player.lyrics.toggle_romanization", "Lyrics floating/bottom romanization toggle"),
         cov("nowplaying.lyrics.share.sheet", "player.lyrics.share.sheet", "Lyrics share card modal overlay and controls"),
+        cov("nowplaying.subview.header.current", "player.subview.header.current", "Compact sub-view header track card returning to controls"),
+        cov("nowplaying.subview.header.more", "player.subview.header.more", "Compact sub-view header more menu trigger"),
+        cov("shell.viewport", "ui.viewport", "Global active viewport for continuous touch drag gestures"),
     )
 
     fun resolveUnreachableReason(

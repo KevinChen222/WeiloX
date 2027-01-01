@@ -21,7 +21,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -45,11 +45,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.amplayer.navidrome.R
-import com.amplayer.navidrome.automation.ui.AutomationLyricsTelemetry
-import com.amplayer.navidrome.automation.ui.LocalUiAutomationRegistry
 import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
+import com.amplayer.navidrome.core.designsystem.components.AnimatedArtworkTransitionMath
 import com.amplayer.navidrome.core.designsystem.fluid.FluidArtworkBackground
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
@@ -60,6 +59,7 @@ import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.amplayer.navidrome.core.designsystem.theme.toLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.components.onArtworkGlassPill
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.backdropEpoch
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassEnvironment
@@ -71,6 +71,7 @@ import com.amplayer.navidrome.core.lyrics.ui.LyricsControlsSheet
 import com.amplayer.navidrome.core.lyrics.ui.LyricsUiState
 import com.amplayer.navidrome.core.lyrics.ui.NowPlayingLyricsSlot
 import com.amplayer.navidrome.core.lyrics.ui.PositionProvider
+import com.amplayer.navidrome.core.lyrics.ui.ProvideNowPlayingLyricsSessionCache
 import com.amplayer.navidrome.core.lyrics.ui.appleMusicLyricsControlsFadeSpring
 import com.amplayer.navidrome.core.lyrics.ui.rememberLyricsControlsAutoHideState
 import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerContentRevealProvider
@@ -86,6 +87,7 @@ import com.amplayer.navidrome.ui.AmbientArtworkState
 import com.amplayer.navidrome.ui.PlayerSheetMotionMath
 import com.amplayer.navidrome.ui.PrewarmQueueArtwork
 import com.amplayer.navidrome.ui.artwork.LocalNowPlayingAnimatedHandoffProgress
+import com.amplayer.navidrome.ui.artwork.LocalNowPlayingSheetMotionState
 import com.amplayer.navidrome.ui.artwork.NowPlayingAnimatedArtworkBackdropLayer
 import com.amplayer.navidrome.ui.artwork.NowPlayingAnimatedSubViewMorphOverlay
 import com.amplayer.navidrome.ui.artwork.rememberNowPlayingAnimatedArtworkState
@@ -147,14 +149,10 @@ fun NowPlayingFullScreen(
     morphCallbacks: NowPlayingMorphCallbacks = NowPlayingMorphCallbacks(),
     sleepTimerState: SleepTimerState = SleepTimerState(),
     hasActiveSleepTimer: Boolean = sleepTimerState.isActive,
-    sleepTimerSource: SleepTimerSource? = null,
-    eqState: EqualizerState = EqualizerState(),
-    downloadedSongIds: ImmutableSet<String> = persistentSetOf(),
-    positionSource: PlaybackPositionSource? = null,
-    openQueueRequestEpoch: Int = 0,
-    nowPlayingBadgeMode: NowPlayingBadgeMode = NowPlayingBadgeMode.Default,
-    canSyncRemotePlayQueue: Boolean = false,
-    isSyncingRemotePlayQueue: Boolean = false,
+    sleepTimerSource: SleepTimerSource? = null, eqState: EqualizerState = EqualizerState(),
+    downloadedSongIds: ImmutableSet<String> = persistentSetOf(), positionSource: PlaybackPositionSource? = null,
+    openQueueRequestEpoch: Int = 0, nowPlayingBadgeMode: NowPlayingBadgeMode = NowPlayingBadgeMode.Default,
+    canSyncRemotePlayQueue: Boolean = false, isSyncingRemotePlayQueue: Boolean = false,
     remotePlayQueuePrompt: RemotePlayQueuePrompt? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -277,13 +275,12 @@ fun NowPlayingFullScreen(
             showLyricsControlsSheet = uiController.showLyricsControlsSheet,
         )
     val lyricsControlsShown = !isPortraitLyricsActive || lyricsControlsState.controlsVisible
-    val lyricsTrack = lyricsState.track
-    LocalUiAutomationRegistry.current?.lyricsTelemetry = AutomationLyricsTelemetry(
-        offsetMs = lyricsState.userOffsetMs, blurEnabled = lyricsState.inactiveLineBlurEnabled,
-        immersive = isPortraitLyricsActive && !lyricsControlsShown,
-        showTranslation = lyricsState.showTranslation, showRomanization = lyricsState.showRomanization,
-        hasTranslation = lyricsTrack?.hasTranslation == true, hasRomanization = lyricsTrack?.hasRomanization == true,
-        hasFurigana = lyricsTrack?.lines?.any { it.hasInlineRuby || it.backgroundLines.any { bg -> bg.hasInlineRuby } } == true,
+    NowPlayingAutomationStateSync(
+        uiController = uiController, lyricsState = lyricsState, lyricsControlsState = lyricsControlsState,
+        isWideLayout = isWideLayout, isPortraitLyricsActive = isPortraitLyricsActive,
+        lyricsControlsShown = lyricsControlsShown, detailProgress = detailProgress,
+        detailPanelProgress = detailPanelProgress, widePanelProgress = widePanelProgress,
+        onLyricsControlsInteraction = { lyricsControlsInteractionEpoch += 1 },
     )
     val controlsFadeShiftState = animateFloatAsState(
         targetValue = if (lyricsControlsShown) LyricsControlsAutoHideMath.CONTROLS_FADE_SHIFT_SHOWN else LyricsControlsAutoHideMath.CONTROLS_FADE_SHIFT_HIDDEN,
@@ -302,8 +299,8 @@ fun NowPlayingFullScreen(
         }
     }
 
-    LaunchedEffect(isLyricsPanelVisible) {
-        currentOnLyricsPanelVisibleChanged?.invoke(isLyricsPanelVisible)
+    LaunchedEffect(isLyricsPanelVisible, isMorphSettled) {
+        if (!isLyricsPanelVisible || isMorphSettled) currentOnLyricsPanelVisibleChanged?.invoke(isLyricsPanelVisible)
     }
 
     DisposableEffect(Unit) {
@@ -316,9 +313,7 @@ fun NowPlayingFullScreen(
     }
 
     LaunchedEffect(uiController.subView, isExpanded) {
-        if (uiController.subView == NowPlayingSubView.LYRICS || !isExpanded) {
-            lyricsControlsState.onEnterLyrics()
-        }
+        if (uiController.subView == NowPlayingSubView.LYRICS || !isExpanded) lyricsControlsState.onEnterLyrics()
         if (!isExpanded) {
             uiController.dismissSubOverlays()
         }
@@ -384,7 +379,7 @@ fun NowPlayingFullScreen(
     LyricsControlsAutoHideEffect(
         state = lyricsControlsState,
         isExpanded = isExpanded,
-        isLyricsActive = isPortraitLyricsActive,
+        isLyricsActive = isPortraitLyricsActive && isMorphSettled,
         isPlaying = playbackState.isPlaying,
         isAutoHideBlocked = isLyricsAutoHideBlocked,
         interactionResetKey = lyricsControlsInteractionEpoch,
@@ -506,8 +501,6 @@ fun NowPlayingFullScreen(
         isAnchoredOverlayMounted = isAnchoredOverlayMounted,
         showLyricsControlsSheet = uiController.showLyricsControlsSheet, isLyricsControlsOverlayMounted = uiController.isLyricsControlsOverlayMounted,
     )
-    val isInternalBackdropNeeded = isMorphSettled &&
-        (uiController.subView != NowPlayingSubView.CONTROLS || isWideLayout || playbackState.errorMessage != null)
     val allowLyricsBackdropThrottleStatic = isExpanded && isMorphSettled && !isWideLayout &&
         uiController.subView == NowPlayingSubView.LYRICS && !uiController.showLyricsControlsSheet &&
         !uiController.isLyricsControlsOverlayMounted && !isLyricsAutoHideBlocked && !isAnchoredOverlayMounted &&
@@ -525,20 +518,26 @@ fun NowPlayingFullScreen(
         ),
     )
     val baseGlassEnv = LocalLiquidGlassEnvironment.current
-    val nowPlayingGlassEnv = remember(baseGlassEnv) {
-        resolveNowPlayingLiquidGlassEnvironment(baseGlassEnv)
-    }
+    val nowPlayingGlassEnv = remember(baseGlassEnv) { resolveNowPlayingLiquidGlassEnvironment(baseGlassEnv) }
+    val sheetMotion = LocalNowPlayingSheetMotionState.current
+    val isDynamicSubViewBlocking = rememberDynamicSubViewPauseBlocking(isPortraitSubViewActive, detailProgress)
     val animatedArtwork = rememberNowPlayingAnimatedArtworkState(
         currentSong = currentSong, staticBitmap = ambient.bitmap?.bitmap, isExpanded = isExpanded,
-        isMorphSettled = isMorphSettled, isAudioPlaying = playbackState.isPlaying,
-        isSubViewBlocking = isPortraitSubViewActive, isWideLayout = isWideLayout, detailProgress = detailProgress,
+        isMorphSettled = isMorphSettled, isAudioPlaying = playbackState.isPlaying, isSubViewBlocking = isDynamicSubViewBlocking,
+        isWideLayout = isWideLayout, detailProgress = detailProgress, isSheetDragging = sheetMotion.isDragging,
+        lastExpandOriginWasDragCancel = sheetMotion.lastExpandOriginWasDragCancel, isSheetCollapsing = sheetMotion.isCollapsing,
+    )
+    val isInternalBackdropNeeded = rememberInternalBackdropEnabled(
+        isMorphSettled, isWideLayout, playbackState.errorMessage != null,
+        uiController.subView == NowPlayingSubView.CONTROLS, detailProgress,
+        remember(animatedArtwork.pageState.handoffProgressProvider) { { animatedArtwork.pageState.handoffProgressProvider() > AnimatedArtworkTransitionMath.VISIBLE_THRESHOLD } },
     )
     val stageMediaState = NowPlayingStageMediaState(currentSong, playbackState, playbackSettings, lyricsState, mediaInfo, ambient)
-    CompositionLocalProvider(
-        LocalLiquidGlassEnvironment provides nowPlayingGlassEnv,
-        LocalLiquidGlassPalette provides glassPalette,
-        LocalNowPlayingAnimatedHandoffProgress provides animatedArtwork.pageState.handoffProgressProvider,
-    ) {
+    ProvideNowPlayingLyricsSessionCache(currentSongKey) {
+        CompositionLocalProvider(
+            LocalLiquidGlassEnvironment provides nowPlayingGlassEnv, LocalLiquidGlassPalette provides glassPalette,
+            LocalNowPlayingAnimatedHandoffProgress provides animatedArtwork.pageState.handoffProgressProvider,
+        ) {
         ProvideWeiloMochiBackdrop(nowPlayingMenuBackdrop) {
             Box(modifier = modifier.fillMaxSize().onGloballyPositioned { fullScreenRootCoords = it }.testTag("now_playing_console")) {
                 Box(
@@ -558,18 +557,20 @@ fun NowPlayingFullScreen(
                             modifier = Modifier.fillMaxSize().liquidGlassSource(
                                 backdrop = activeNowPlayingBackdrop, enabled = isInternalBackdropNeeded,
                                 invalidationEpoch = lyricsBackdropInvalidationEpoch, syncStandaloneConsumers = true,
+                                onDrawOverlay = rememberLyricsBackdropRemainderOverlay(detailProgress, isWideLayout, uiController.subView != NowPlayingSubView.CONTROLS),
                                 freezeRecording = {
                                     shouldFreezeLyricsBackdropRecording(
                                         isPortraitLyricsFocusFrozen, allowLyricsBackdropThrottleStatic,
-                                        detailProgress.isRunning, detailProgress.value,
-                                        System.nanoTime() - lyricsBackdropEpochTracker.epochNanos,
+                                        detailProgress.isRunning, detailProgress.value, System.nanoTime() - lyricsBackdropEpochTracker.epochNanos,
+                                        hasRecordedBackdrop = activeNowPlayingBackdrop.backdropEpoch() > 0L,
                                     )
                                 },
                             ).testTag("fluid_artwork_background"),
                         )
                         NowPlayingAnimatedArtworkBackdropLayer(
-                            animatedArtwork, isWideLayout, playbackState.isPlaying, isPortraitSubViewActive,
-                            { detailProgress.value }, { compactHeaderArtRect != null }, Modifier.fillMaxSize(), isMorphSettled,
+                            animatedArtwork, isWideLayout, playbackState.isPlaying, isDynamicSubViewBlocking,
+                            { detailProgress.value }, { compactHeaderArtRect != null }, Modifier.fillMaxSize(),
+                            isMorphSettled, sheetMotion.isDragging, sheetMotion.isCollapsing,
                         )
                     }
                     // Z3 behind Column(.statusBarsPadding()) so drag handle, controls, compact
@@ -579,7 +580,7 @@ fun NowPlayingFullScreen(
                         isTargetControls = uiController.subView == NowPlayingSubView.CONTROLS,
                         isWideLayout = isWideLayout, detailProgress = detailProgress,
                         expandProgress = expandProgress, rootCoordinatesProvider = { fullScreenRootCoords },
-                        compactHeaderArtRect = compactHeaderArtRect,
+                        compactHeaderArtRect = compactHeaderArtRect, isMorphSettled = isMorphSettled,
                     )
 
                     CompositionLocalProvider(LocalLiquidBackdrop provides activeNowPlayingBackdrop) {
@@ -878,6 +879,7 @@ fun NowPlayingFullScreen(
                 )
             }
         }
+        }
     }
 }
 
@@ -895,27 +897,23 @@ private fun NowPlayingBackdropLayer(
     cacheFramesAcrossHighRefresh: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val darkenBoost by remember(isWideLayout, detailProgressProvider) {
-        derivedStateOf {
-            if (isWideLayout) {
-                0.14f
-            } else {
-                val raw = detailProgressProvider().coerceIn(0f, 1f)
-                val snapped = when {
-                    raw <= 0.005f -> 0f
-                    raw >= 0.995f -> 1f
-                    else -> (raw * 16f + 0.5f).toInt() / 16f
-                }
-                0.25f * snapped
-            }
+    Box(modifier = modifier) {
+        FluidArtworkBackground(
+            palette = ambient.palette, coverArtId = coverArtId, isPlaying = isPlaying, isExpanded = isExpanded,
+            isDarkTheme = isDarkTheme, isOledMode = isOledMode, darkenBoost = if (isWideLayout) 0.14f else 0f,
+            isPausedByModal = isPausedByModal, artworkBitmap = ambient.bitmap,
+            cacheFramesAcrossHighRefresh = cacheFramesAcrossHighRefresh, modifier = Modifier.fillMaxSize(),
+        )
+        if (!isWideLayout) {
+            Box(
+                modifier = Modifier.fillMaxSize().drawBehind {
+                    val p = detailProgressProvider()
+                    val alpha = if (p.isFinite()) 0.25f * p.coerceIn(0f, 1f) else 0f
+                    if (alpha > 0.002f) drawRect(Color.Black.copy(alpha = alpha))
+                },
+            )
         }
     }
-    FluidArtworkBackground(
-        palette = ambient.palette, coverArtId = coverArtId, isPlaying = isPlaying, isExpanded = isExpanded,
-        isDarkTheme = isDarkTheme, isOledMode = isOledMode, darkenBoost = darkenBoost,
-        isPausedByModal = isPausedByModal, artworkBitmap = ambient.bitmap,
-        cacheFramesAcrossHighRefresh = cacheFramesAcrossHighRefresh, modifier = modifier,
-    )
 }
 
 internal const val SUBVIEW_TRANSITION_DAMPING: Float = 0.92f

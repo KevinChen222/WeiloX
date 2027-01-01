@@ -17,6 +17,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
@@ -121,6 +122,7 @@ internal fun sharedBackdropRectsOverlap(
 class SharedBlurredBackdrop internal constructor() {
     internal var sourceBackdrop: LiquidBackdrop? = null
     internal var blurredLayer: GraphicsLayer? = null
+    internal var frozenBakedBitmap: ImageBitmap? by mutableStateOf(null)
     internal var stripCoordinates: LayoutCoordinates? by mutableStateOf(null)
     internal var stripSize: Size = Size.Zero
     internal var samplingScale: Float = 1f
@@ -374,6 +376,21 @@ internal fun shouldUnregisterCapsuleFromSharedStrip(
     hasStripRecorded: Boolean,
 ): Boolean = !registeredInSharedStrip && isSourceEnabled && hasStripRecorded
 
+internal fun shouldSkipFrozenSharedBackdropRedraw(
+    hasRecorded: Boolean,
+    pendingSlotRebake: Boolean,
+    isLayer0Frozen: Boolean,
+    layer0DrawEpoch: Long,
+    lastBakedDrawEpoch: Long,
+): Boolean = hasRecorded && !pendingSlotRebake && isLayer0Frozen && layer0DrawEpoch == lastBakedDrawEpoch
+
+internal fun shouldInvalidateSharedBackdropOnLayer0Invalidation(
+    isAttached: Boolean,
+    hasRecorded: Boolean,
+    lastBakedDrawEpoch: Long,
+    layer0DrawEpoch: Long,
+): Boolean = isAttached && hasRecorded && lastBakedDrawEpoch != layer0DrawEpoch
+
 /**
  * Records a single shared `0.5x` blurred + multi-capsule refracted backdrop strip covering this
  * container's bounds plus [extraMargin] on every side (accommodating press swell and
@@ -417,14 +434,10 @@ private class SharedBlurredBackdropElement(
     )
 
     override fun update(node: SharedBlurredBackdropNode) {
-        val changed = node.sharedBackdrop !== sharedBackdrop ||
-            node.sourceBackdrop !== sourceBackdrop ||
-            node.blurRadius != blurRadius ||
-            node.extraMargin != extraMargin
-        if (node.sharedBackdrop !== sharedBackdrop) {
-            node.rebindSharedBackdrop(sharedBackdrop)
-        }
-        node.sourceBackdrop = sourceBackdrop
+        val sourceChanged = node.sourceBackdrop !== sourceBackdrop
+        val changed = node.sharedBackdrop !== sharedBackdrop || sourceChanged || node.blurRadius != blurRadius || node.extraMargin != extraMargin
+        if (node.sharedBackdrop !== sharedBackdrop) node.rebindSharedBackdrop(sharedBackdrop)
+        if (sourceChanged) node.rebindSourceBackdrop(sourceBackdrop)
         node.blurRadius = blurRadius
         node.extraMargin = extraMargin
         node.canSampleBackdrop = canSampleBackdrop
@@ -464,10 +477,8 @@ private class SharedBlurredBackdropNode(
     var blurRadius: Dp,
     var extraMargin: Dp,
     var canSampleBackdrop: (() -> Boolean)?,
-) : Modifier.Node(),
-    DrawModifierNode,
-    GlobalPositionAwareModifierNode,
-    CompositionLocalConsumerModifierNode {
+) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode,
+    CompositionLocalConsumerModifierNode, Layer0BackdropConsumer {
 
     private var halfBlurSourceLayer: GraphicsLayer? = null
     private var blurSourceLayer: GraphicsLayer? = null
@@ -503,120 +514,98 @@ private class SharedBlurredBackdropNode(
     private var cachedPreRefractEffect: RenderEffect? = null
     private var cachedHalfLayerActive: Boolean = false
     private var cachedEffectValid: Boolean = false
+    private val frozenBitmapCache = FrozenBackdropBitmapCache()
+    private var slotGeneration: Long = 0L
     private val slotEffectKeyBuf: IntArray = IntArray(5 + MAX_SHARED_BACKDROP_CAPSULES * 26)
     private val cachedSlotEffectKey: IntArray = IntArray(5 + MAX_SHARED_BACKDROP_CAPSULES * 26)
 
-    private val slotsChangedCallback: () -> Unit = {
-        if (isDrawingChildren) {
-            slotsChangedDuringDraw = true
-        } else {
-            syncMultiCapsuleEffectAndRebake()
-        }
+    private fun clearFrozenSnapshot() {
+        frozenBitmapCache.invalidate { if (sharedBackdrop.frozenBakedBitmap != null) sharedBackdrop.frozenBakedBitmap = null }
     }
 
-    /**
-     * Re-marks [bakedBlurredLayer] dirty right before `performDraw()` on frames where the window
-     * actually draws (e.g., vertical/horizontal scroll frames whose child `LazyColumn`/`LazyRow`
-     * already flushed `rawSource` during Layer 0's `prepareTreeImpl`). Calling `GraphicsLayer.record`
-     * updates only this `RenderNode`'s DisplayList without invalidating the host `View`, so idle
-     * frames stay at 0Hz while active scroll frames update the single shared `VkImage` exactly once.
-     */
+    private fun maybeCaptureFrozenSnapshot(baked: GraphicsLayer, rawSource: FreezableLayerBackdrop) {
+        if (!rawSource.isRecordingFrozen) { clearFrozenSnapshot(); return }
+        val epoch = rawSource.layer0DrawEpoch; val slotGen = slotGeneration; val size = lastLayerSize
+        frozenBitmapCache.requestCaptureIfNeeded(
+            scope = coroutineScope, isAttached = isAttached, isLayer0Frozen = rawSource.isRecordingFrozen,
+            hasRecorded = sharedBackdrop.hasRecorded, pendingFullRecord = pendingFullRecord, pendingSlotRebake = pendingSlotRebake,
+            bakedLayer = baked, epoch = epoch, slotGen = slotGen, size = size,
+            density = requireDensity(), layoutDirection = requireLayoutDirection(),
+            isStillValid = { isAttached && sourceBackdrop.raw.isRecordingFrozen && sourceBackdrop.raw.layer0DrawEpoch == epoch && slotGeneration == slotGen && lastLayerSize == size && !pendingFullRecord && !pendingSlotRebake },
+            onCaptured = { bitmap -> sharedBackdrop.frozenBakedBitmap = bitmap },
+        )
+    }
+
+    private val slotsChangedCallback: () -> Unit = {
+        slotGeneration += 1L
+        clearFrozenSnapshot()
+        if (isDrawingChildren) slotsChangedDuringDraw = true else syncMultiCapsuleEffectAndRebake()
+    }
+
     private val preDrawListener = ViewTreeObserver.OnPreDrawListener {
         didBakeOnCurrentPreDraw = false
         if (
-            isAttached &&
-            !pendingFullRecord &&
-            sharedBackdrop.hasRecorded &&
-            lastLayerSize.width > 0 &&
-            lastLayerSize.height > 0 &&
+            isAttached && !pendingFullRecord && sharedBackdrop.hasRecorded &&
+            lastLayerSize.width > 0 && lastLayerSize.height > 0 &&
             (canSampleBackdrop?.invoke() != false) &&
             !LiquidBackdropRecordingGuard.isRecording(sourceBackdrop.recordingToken)
         ) {
-            val baked = bakedBlurredLayer
-            val blurSrc = blurSourceLayer
-            val halfBlurSrc = halfBlurSourceLayer
-            val rawSource = sourceBackdrop.raw
+            val baked = bakedBlurredLayer; val blurSrc = blurSourceLayer; val halfBlurSrc = halfBlurSourceLayer; val rawSource = sourceBackdrop.raw
             if (
-                baked != null &&
-                !baked.isReleased &&
-                blurSrc != null &&
-                !blurSrc.isReleased &&
-                halfBlurSrc != null &&
-                !halfBlurSrc.isReleased &&
-                canSampleFreezableBackdrop(
-                    isSourceEnabled = rawSource.isSourceEnabled,
-                    hasRecorded = rawSource.hasRecorded,
-                    isReleased = rawSource.graphicsLayer.isReleased,
-                ) &&
-                shouldRefreshSharedBackdropOnPreDraw(
-                    layer0DrawEpoch = rawSource.layer0DrawEpoch,
-                    lastBakedDrawEpoch = lastBakedLayer0DrawEpoch,
-                    nowNs = System.nanoTime(),
-                    layer0ActiveUntilNs = rawSource.layer0ActiveUntilNs,
-                    pendingSlotRebake = pendingSlotRebake,
-                )
+                baked != null && !baked.isReleased && blurSrc != null && !blurSrc.isReleased && halfBlurSrc != null && !halfBlurSrc.isReleased &&
+                canSampleFreezableBackdrop(rawSource.isSourceEnabled, rawSource.hasRecorded, rawSource.graphicsLayer.isReleased)
             ) {
-                if (pendingSlotRebake) {
-                    applyComposedStripEffects(
-                        halfBlurSrc = halfBlurSrc,
-                        blurSrc = blurSrc,
-                        scaledBlur = lastScaledBlur,
-                        blurScale = lastBlurScale,
-                        layerW = lastLayerSize.width,
-                        layerH = lastLayerSize.height,
-                        halfW = lastHalfLayerSize.width,
-                        halfH = lastHalfLayerSize.height,
-                    )
+                if (shouldRefreshSharedBackdropOnPreDraw(rawSource.layer0DrawEpoch, lastBakedLayer0DrawEpoch, System.nanoTime(), rawSource.layer0ActiveUntilNs, pendingSlotRebake, rawSource.isRecordingFrozen)) {
+                    clearFrozenSnapshot()
+                    if (pendingSlotRebake) applyComposedStripEffects(halfBlurSrc, blurSrc, lastScaledBlur, lastBlurScale, lastLayerSize.width, lastLayerSize.height, lastHalfLayerSize.width, lastHalfLayerSize.height)
+                    baked.record(density = requireDensity(), layoutDirection = requireLayoutDirection(), size = lastLayerSize) { drawLayer(blurSrc) }
+                    lastBakedLayer0DrawEpoch = rawSource.layer0DrawEpoch; pendingSlotRebake = false; didBakeOnCurrentPreDraw = true
+                } else {
+                    maybeCaptureFrozenSnapshot(baked, rawSource)
                 }
-                baked.record(
-                    density = requireDensity(),
-                    layoutDirection = requireLayoutDirection(),
-                    size = lastLayerSize,
-                ) {
-                    drawLayer(blurSrc)
-                }
-                lastBakedLayer0DrawEpoch = rawSource.layer0DrawEpoch
-                pendingSlotRebake = false
-                didBakeOnCurrentPreDraw = true
             }
         }
         true
     }
 
     internal fun rebindSharedBackdrop(next: SharedBlurredBackdrop) {
-        if (sharedBackdrop.onSlotsChanged === slotsChangedCallback) {
-            sharedBackdrop.onSlotsChanged = null
-        }
+        clearFrozenSnapshot()
+        if (sharedBackdrop.onSlotsChanged === slotsChangedCallback) sharedBackdrop.onSlotsChanged = null
         sharedBackdrop = next
         if (isAttached) {
-            sharedBackdrop.blurredLayer = bakedBlurredLayer
-            sharedBackdrop.sourceBackdrop = sourceBackdrop
-            sharedBackdrop.onSlotsChanged = slotsChangedCallback
-            cachedEffectValid = false
+            sharedBackdrop.blurredLayer = bakedBlurredLayer; sharedBackdrop.sourceBackdrop = sourceBackdrop
+            sharedBackdrop.onSlotsChanged = slotsChangedCallback; cachedEffectValid = false
         }
     }
 
-    internal fun markPendingFullRecord() {
-        pendingFullRecord = true
+    internal fun rebindSourceBackdrop(next: LiquidBackdrop) {
+        clearFrozenSnapshot()
+        if (isAttached) sourceBackdrop.raw.consumerRegistry.unregister(this)
+        sourceBackdrop = next
+        if (isAttached) { sharedBackdrop.sourceBackdrop = next; next.raw.consumerRegistry.register(this) }
     }
+
+    override fun onLayer0Draw(layer0DrawEpoch: Long) = Unit
+
+    override fun onLayer0Invalidated() {
+        clearFrozenSnapshot()
+        if (shouldInvalidateSharedBackdropOnLayer0Invalidation(isAttached, sharedBackdrop.hasRecorded, lastBakedLayer0DrawEpoch, sourceBackdrop.raw.layer0DrawEpoch)) invalidateDraw()
+    }
+
+    internal fun markPendingFullRecord() { pendingFullRecord = true; clearFrozenSnapshot() }
 
     override fun onAttach() {
         val graphicsContext = requireGraphicsContext()
-        val halfBlurSrc = graphicsContext.createGraphicsLayer().apply {
-            compositingStrategy = LayerCompositingStrategy.Auto
-        }
-        val blurSrc = graphicsContext.createGraphicsLayer().apply {
-            compositingStrategy = LayerCompositingStrategy.Auto
-        }
-        val baked = graphicsContext.createGraphicsLayer().apply {
-            compositingStrategy = LayerCompositingStrategy.Offscreen
-        }
+        val halfBlurSrc = graphicsContext.createGraphicsLayer().apply { compositingStrategy = LayerCompositingStrategy.Auto }
+        val blurSrc = graphicsContext.createGraphicsLayer().apply { compositingStrategy = LayerCompositingStrategy.Auto }
+        val baked = graphicsContext.createGraphicsLayer().apply { compositingStrategy = LayerCompositingStrategy.Offscreen }
         halfBlurSourceLayer = halfBlurSrc
         blurSourceLayer = blurSrc
         bakedBlurredLayer = baked
         sharedBackdrop.blurredLayer = baked
         sharedBackdrop.sourceBackdrop = sourceBackdrop
         sharedBackdrop.onSlotsChanged = slotsChangedCallback
+        sourceBackdrop.raw.consumerRegistry.register(this)
         pendingFullRecord = true
         pendingSlotRebake = false
         didBakeOnCurrentPreDraw = false
@@ -626,26 +615,20 @@ private class SharedBlurredBackdropNode(
         val view = runCatching { currentValueOf(LocalView) }.getOrNull()
         attachedView = view
         val vto = view?.viewTreeObserver
-        if (vto != null && vto.isAlive) {
-            vto.addOnPreDrawListener(preDrawListener)
-        }
+        if (vto != null && vto.isAlive) vto.addOnPreDrawListener(preDrawListener)
     }
 
     override fun onDetach() {
+        frozenBitmapCache.release { if (sharedBackdrop.frozenBakedBitmap != null) sharedBackdrop.frozenBakedBitmap = null }
+        sourceBackdrop.raw.consumerRegistry.unregister(this)
         val vto = attachedView?.viewTreeObserver
-        if (vto != null && vto.isAlive) {
-            vto.removeOnPreDrawListener(preDrawListener)
-        }
+        if (vto != null && vto.isAlive) vto.removeOnPreDrawListener(preDrawListener)
         attachedView = null
-        if (sharedBackdrop.onSlotsChanged === slotsChangedCallback) {
-            sharedBackdrop.onSlotsChanged = null
-        }
+        if (sharedBackdrop.onSlotsChanged === slotsChangedCallback) sharedBackdrop.onSlotsChanged = null
         sharedBackdrop.hasRecorded = false
         sharedBackdrop.stripCoordinates = null
         sharedBackdrop.clearSlots()
-        if (sharedBackdrop.blurredLayer === bakedBlurredLayer) {
-            sharedBackdrop.blurredLayer = null
-        }
+        if (sharedBackdrop.blurredLayer === bakedBlurredLayer) sharedBackdrop.blurredLayer = null
         val graphicsContext = requireGraphicsContext()
         bakedBlurredLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
         blurSourceLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
@@ -696,10 +679,7 @@ private class SharedBlurredBackdropNode(
         val pos = coordinates.positionInWindow()
         val sz = coordinates.size
         if (pos != lastPosInWindow || sz != lastCoordSize) {
-            lastPosInWindow = pos
-            lastCoordSize = sz
-            pendingFullRecord = true
-            invalidateDraw()
+            lastPosInWindow = pos; lastCoordSize = sz; pendingFullRecord = true; clearFrozenSnapshot(); invalidateDraw()
         }
     }
 
@@ -728,11 +708,7 @@ private class SharedBlurredBackdropNode(
             targetCoords.isAttached &&
             sourceCoords != null &&
             sourceCoords.isAttached &&
-            canSampleFreezableBackdrop(
-                isSourceEnabled = rawSource.isSourceEnabled,
-                hasRecorded = rawSource.hasRecorded,
-                isReleased = rawSource.graphicsLayer.isReleased,
-            ) &&
+            canSampleFreezableBackdrop(rawSource.isSourceEnabled, rawSource.hasRecorded, rawSource.graphicsLayer.isReleased) &&
             !LiquidBackdropRecordingGuard.isRecording(sourceBackdrop.recordingToken) &&
             width.isFinite() && height.isFinite() && width >= 4f && height >= 4f &&
             (canSampleBackdrop?.invoke() != false)
@@ -751,7 +727,8 @@ private class SharedBlurredBackdropNode(
             val halfH = ceil(layerH * blurScale).toInt().coerceAtLeast(1)
             val halfLayerSize = IntSize(halfW, halfH)
 
-            val alreadyBakedThisFrame = didBakeOnCurrentPreDraw &&
+            val alreadyBakedThisFrame =
+                (didBakeOnCurrentPreDraw || shouldSkipFrozenSharedBackdropRedraw(sharedBackdrop.hasRecorded, pendingSlotRebake, rawSource.isRecordingFrozen, rawSource.layer0DrawEpoch, lastBakedLayer0DrawEpoch)) &&
                 !pendingFullRecord &&
                 lastLayerSize == layerSize &&
                 lastHalfLayerSize == halfLayerSize &&
@@ -835,6 +812,7 @@ private class SharedBlurredBackdropNode(
                 pendingFullRecord = false
                 pendingSlotRebake = false
             }
+            if ((didBakeOnCurrentPreDraw || !alreadyBakedThisFrame) && DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_GLASS_BACKDROP)) LiquidGlassDiagnosticsBridge.recordSharedBake(LiquidGlassDiagnosticsBridge.backdropIdFor(rawSource.recordingToken), lastBakedLayer0DrawEpoch, blurPx, samplingScale)
             didBakeOnCurrentPreDraw = false
             sharedBackdrop.sourceBackdrop = sourceBackdrop
             sharedBackdrop.blurredLayer = baked
@@ -844,13 +822,12 @@ private class SharedBlurredBackdropNode(
             sharedBackdrop.extraMarginPx = marginPx
             sharedBackdrop.scaledPadPx = scaledPad
             sharedBackdrop.hasRecorded = true
-            if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_GLASS_BACKDROP)) LiquidGlassDiagnosticsBridge.recordSharedBake(LiquidGlassDiagnosticsBridge.backdropIdFor(rawSource.recordingToken), lastBakedLayer0DrawEpoch, blurPx, samplingScale)
+            if (!alreadyBakedThisFrame) clearFrozenSnapshot()
+            maybeCaptureFrozenSnapshot(baked, rawSource)
         } else {
-            lastLayerSize = IntSize.Zero
-            lastHalfLayerSize = IntSize.Zero
-            pendingFullRecord = false
-            didBakeOnCurrentPreDraw = false
-            sharedBackdrop.hasRecorded = false
+            lastLayerSize = IntSize.Zero; lastHalfLayerSize = IntSize.Zero
+            pendingFullRecord = false; didBakeOnCurrentPreDraw = false
+            sharedBackdrop.hasRecorded = false; clearFrozenSnapshot()
         }
 
         isDrawingChildren = true

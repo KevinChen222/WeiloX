@@ -10,6 +10,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
+import kotlin.math.abs
 
 internal enum class NowPlayingSubView {
     CONTROLS,
@@ -23,6 +24,44 @@ internal fun NowPlayingSubView.toDetailPanel(): NowPlayingDetailSwitchMath.Panel
     } else {
         NowPlayingDetailSwitchMath.Panel.LYRICS
     }
+
+internal const val SUBVIEW_TRANSITION_SETTLE_TOLERANCE: Float = 0.005f
+
+internal data class NowPlayingSubViewTransitionSnapshot(
+    val isWideLayout: Boolean,
+    val detailProgress: Float,
+    val isDetailRunning: Boolean,
+    val detailPanelProgress: Float,
+    val isDetailPanelRunning: Boolean,
+    val widePanelProgress: Float,
+    val isWidePanelRunning: Boolean,
+)
+
+internal fun isSubViewTransitionInProgress(
+    subView: NowPlayingSubView,
+    activeDetailSubView: NowPlayingSubView,
+    wideRightPanel: NowPlayingSubView,
+    snapshot: NowPlayingSubViewTransitionSnapshot,
+): Boolean {
+    if (snapshot.isWideLayout) {
+        val wideTarget = NowPlayingDetailSwitchMath.targetProgressFor(wideRightPanel.toDetailPanel())
+        val wideP = if (snapshot.widePanelProgress.isFinite()) snapshot.widePanelProgress else wideTarget
+        return snapshot.isWidePanelRunning || abs(wideP - wideTarget) > SUBVIEW_TRANSITION_SETTLE_TOLERANCE
+    }
+    val detailTarget = if (subView == NowPlayingSubView.CONTROLS) 0f else 1f
+    val detailP = if (snapshot.detailProgress.isFinite()) snapshot.detailProgress else detailTarget
+    if (snapshot.isDetailRunning || abs(detailP - detailTarget) > SUBVIEW_TRANSITION_SETTLE_TOLERANCE) {
+        return true
+    }
+    if (subView != NowPlayingSubView.CONTROLS) {
+        val panelTarget = NowPlayingDetailSwitchMath.targetProgressFor(activeDetailSubView.toDetailPanel())
+        val panelP = if (snapshot.detailPanelProgress.isFinite()) snapshot.detailPanelProgress else panelTarget
+        if (snapshot.isDetailPanelRunning || abs(panelP - panelTarget) > SUBVIEW_TRANSITION_SETTLE_TOLERANCE) {
+            return true
+        }
+    }
+    return false
+}
 
 @Stable
 internal class NowPlayingUiController(
@@ -59,12 +98,34 @@ internal class NowPlayingUiController(
     var isHifiDspOverlayMounted: Boolean by mutableStateOf(false)
     var isShareOverlayMounted: Boolean by mutableStateOf(false)
     var isLyricsControlsOverlayMounted: Boolean by mutableStateOf(false)
+    var isLyricsControlsShown: Boolean by mutableStateOf(true)
+
+    @Volatile
+    internal var lyricsControlsWakeHandler: (() -> Unit)? = null
+
+    @Volatile
+    internal var subViewTransitionProbe: (() -> NowPlayingSubViewTransitionSnapshot)? = null
 
     private var trackedSongKey: String? = null
     private var hasTrackedSongKey: Boolean = false
 
     val activeDetailSubView: NowPlayingSubView
         get() = if (subView != NowPlayingSubView.CONTROLS) subView else lastDetailSubView
+
+    val isSubViewTransitioning: Boolean
+        get() {
+            val snapshot = subViewTransitionProbe?.invoke() ?: return false
+            return isSubViewTransitionInProgress(
+                subView = subView,
+                activeDetailSubView = activeDetailSubView,
+                wideRightPanel = wideRightPanel,
+                snapshot = snapshot,
+            )
+        }
+
+    fun wakeLyricsControls() {
+        lyricsControlsWakeHandler?.invoke()
+    }
 
     val hasAnyModalOverlayOpen: Boolean
         get() = (showGoToSheet && !isNavigatingGoToCollapse) ||

@@ -9,7 +9,6 @@ import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsLogLine
 import com.amplayer.navidrome.core.automation.diagnostics.DiagnosticsShotCheckpoints
 import com.amplayer.navidrome.core.automation.navigation.UiAutomationEngine
 import com.amplayer.navidrome.core.automation.navigation.UiNavigationResult
-import com.amplayer.navidrome.core.automation.protocol.AutomationErrorCodes
 import com.amplayer.navidrome.core.automation.protocol.AutomationRequestRegistry
 import com.amplayer.navidrome.core.automation.protocol.CaptureStatus
 import com.amplayer.navidrome.core.automation.session.AdbAutomationSessionManager
@@ -45,41 +44,30 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 @Singleton
 class DiagnosticsSessionCoordinator private constructor(
-    private val sessionManager: AdbAutomationSessionManager,
-    private val lifecycleGuard: AutomationLifecycleGuard,
-    private val requestRegistry: AutomationRequestRegistry,
-    private val uiEngine: UiAutomationEngine,
-    private val diagnosticsCatalog: AutomationDiagnosticsCatalog,
-    private val hostStateProvider: AutomationHostStateProvider,
-    private val frameSamplers: Set<DiagnosticsFrameSourceSampler>,
-    private val zipPackager: StreamingDiagnosticsZipPackager,
-    private val pluginDiagnosticLogger: PluginDiagnosticLogger?,
-    private val clock: MonotonicClock,
-    private val clockSource: DiagnosticsClockSource,
-    private val videoDependencies: VideoCaptureDependencies,
-    private val defaultPreRollMs: Long,
-    private val defaultPostRollMs: Long,
-    private val defaultVideoPreRollMs: Long,
-    private val defaultVideoPostRollMs: Long,
+    private val sessionManager: AdbAutomationSessionManager, private val lifecycleGuard: AutomationLifecycleGuard,
+    private val requestRegistry: AutomationRequestRegistry, private val uiEngine: UiAutomationEngine,
+    private val diagnosticsCatalog: AutomationDiagnosticsCatalog, private val hostStateProvider: AutomationHostStateProvider,
+    private val frameSamplers: Set<DiagnosticsFrameSourceSampler>, private val zipPackager: StreamingDiagnosticsZipPackager,
+    private val pluginDiagnosticLogger: PluginDiagnosticLogger?, private val clock: MonotonicClock,
+    private val clockSource: DiagnosticsClockSource, private val videoDependencies: VideoCaptureDependencies,
+    private val defaultPreRollMs: Long, private val defaultPostRollMs: Long,
+    private val defaultVideoPreRollMs: Long, private val defaultVideoPostRollMs: Long,
     private val shotUploadTimeoutMs: Long,
 ) {
     @Inject
     constructor(
-        sessionManager: AdbAutomationSessionManager,
-        lifecycleGuard: AutomationLifecycleGuard,
-        requestRegistry: AutomationRequestRegistry,
-        uiEngine: UiAutomationEngine,
-        diagnosticsCatalog: AutomationDiagnosticsCatalog,
-        optionalHostStateProvider: Optional<AutomationHostStateProvider>,
-        frameSamplers: Set<@JvmSuppressWildcards DiagnosticsFrameSourceSampler>,
-        zipPackager: StreamingDiagnosticsZipPackager,
+        sessionManager: AdbAutomationSessionManager, lifecycleGuard: AutomationLifecycleGuard,
+        requestRegistry: AutomationRequestRegistry, uiEngine: UiAutomationEngine,
+        diagnosticsCatalog: AutomationDiagnosticsCatalog, optionalHostStateProvider: Optional<AutomationHostStateProvider>,
+        frameSamplers: Set<@JvmSuppressWildcards DiagnosticsFrameSourceSampler>, zipPackager: StreamingDiagnosticsZipPackager,
         optionalPluginDiagnosticLogger: Optional<PluginDiagnosticLogger>,
-        clock: MonotonicClock,
+        optionalSyncMarkerVerifier: Optional<SyncMarkerAlignmentVerifier>, clock: MonotonicClock,
     ) : this(
         sessionManager, lifecycleGuard, requestRegistry, uiEngine, diagnosticsCatalog,
         optionalHostStateProvider.orElse(EmptyAutomationHostStateProvider),
         frameSamplers, zipPackager, optionalPluginDiagnosticLogger.orElse(null),
-        clock, DiagnosticsClockSource.SystemDefault, VideoCaptureDependencies.SystemDefault,
+        clock, DiagnosticsClockSource.SystemDefault,
+        VideoCaptureDependencies(syncMarkerVerifier = optionalSyncMarkerVerifier.orElse(VideoCaptureDependencies.SystemDefault.syncMarkerVerifier)),
         DEFAULT_PRE_ROLL_MS, DEFAULT_POST_ROLL_MS,
         VideoCaptureCoordinator.DEFAULT_VIDEO_PRE_ROLL_MS, VideoCaptureCoordinator.DEFAULT_VIDEO_POST_ROLL_MS,
         ShotCaptureCoordinator.DEFAULT_SHOT_UPLOAD_TIMEOUT_MS,
@@ -90,12 +78,9 @@ class DiagnosticsSessionCoordinator private constructor(
     private val unavailableReasons = LinkedHashMap<String, String>()
     private val requestSeq = AtomicLong(0L)
     private val _syncMarkerActive = MutableStateFlow(false)
-
     val syncMarkerActive: StateFlow<Boolean> = _syncMarkerActive.asStateFlow()
 
-    init {
-        lifecycleGuard.addListener(::onLifecycleEvent)
-    }
+    init { lifecycleGuard.addListener(::onLifecycleEvent) }
 
     suspend fun prepare(
         targetId: String?,
@@ -111,14 +96,13 @@ class DiagnosticsSessionCoordinator private constructor(
         if (validated is DiagnosticsSessionExecution.PrepareValidationResult.Blocked) return validated.outcome
         val valid = validated as DiagnosticsSessionExecution.PrepareValidationResult.Valid
 
-        synchronized(lock) {
-            if (DiagnosticsSessionExecution.isDuplicateRequest(valid.requestId, sessions, requestRegistry)) {
-                return DiagnosticsPrepareOutcome.Denied(
-                    DebugProviderResponses.HTTP_CONFLICT, AutomationErrorCodes.REQUEST_CONFLICT,
-                    "Duplicate requestId '${valid.requestId}'", valid.requestId,
-                )
-            }
+        val conflict = synchronized(lock) {
+            DiagnosticsSessionExecution.resolvePrepareConflictOrCleanup(
+                valid.requestId, sessions, unavailableReasons, requestRegistry,
+            )
         }
+        conflict.denied?.let { return it }
+        conflict.staleStagingDirToDelete?.let(zipPackager::cleanupTempSessionDir)
 
         val session = DiagnosticsSessionExecution.createSession(
             valid, extras, clock, clockSource, sessionManager, diagnosticsCatalog,
@@ -158,48 +142,39 @@ class DiagnosticsSessionCoordinator private constructor(
     }
 
     suspend fun start(
-        requestId: String,
-        targetIdOverride: String? = null,
-        extrasOverride: Map<String, String> = emptyMap(),
+        requestId: String, targetIdOverride: String? = null, extrasOverride: Map<String, String> = emptyMap(),
+    ): DiagnosticsStartOutcome = startInternal(requestId, targetIdOverride, extrasOverride, oneShot = false)
+
+    private suspend fun startInternal(
+        requestId: String, targetIdOverride: String?, extrasOverride: Map<String, String>, oneShot: Boolean,
     ): DiagnosticsStartOutcome {
         val session = synchronized(lock) {
-            val found = sessions[requestId] ?: return DiagnosticsStartOutcome.Denied(
-                DebugProviderResponses.HTTP_NOT_FOUND, DiagnosticsErrorCodes.SESSION_NOT_FOUND,
-                "No prepared diagnostics session found for '$requestId'", requestId,
-            )
-            if (found.stage != DiagnosticsSessionStage.PREPARED) {
-                return DiagnosticsStartOutcome.Denied(
-                    DebugProviderResponses.HTTP_CONFLICT, DiagnosticsErrorCodes.SESSION_ALREADY_STARTED,
-                    "Diagnostics session '$requestId' has already started", requestId,
-                )
-            }
-            found.stage = DiagnosticsSessionStage.RUNNING
+            val found = sessions[requestId]
+            DiagnosticsSessionExecution.resolveStartDenied(requestId, found)?.let { return it }
+            val ready = requireNotNull(found)
+            DiagnosticsSessionExecution.markSessionStarted(ready)
+            // One-shot trace has no host prepare->start gap; keep runStartedAtRelativeMs anchored at 0ms.
+            if (oneShot && ready.captureMode == DiagnosticsCaptureMode.TRACE) ready.runStartedAtRelativeMs = 0L
             refreshSyncMarkerLocked()
-            found
+            ready
         }
         val effectiveTarget = targetIdOverride?.trim()?.takeIf { it.isNotEmpty() } ?: session.targetId
         return executeActiveSession(session, effectiveTarget, session.extras + extrasOverride)
     }
 
-    suspend fun runOneShotGoto(targetId: String, extras: Map<String, String>): DiagnosticsStartOutcome =
-        runOneShot(targetId, extras)
+    suspend fun runOneShotGoto(targetId: String, extras: Map<String, String>): DiagnosticsStartOutcome = runOneShot(targetId, extras)
 
     suspend fun runOneShotAct(targetId: String, action: String, extras: Map<String, String>): DiagnosticsStartOutcome = runOneShot(
         targetId, extras + mapOf(DiagnosticsActExecution.EXTRA_METHOD to DiagnosticsActExecution.METHOD_ACT, DiagnosticsActExecution.EXTRA_ACTION to action),
     )
 
-    private suspend fun runOneShot(targetId: String, extras: Map<String, String>): DiagnosticsStartOutcome =
-        when (val prepared = prepare(targetId, extras)) {
-            is DiagnosticsPrepareOutcome.Denied -> DiagnosticsStartOutcome.Denied(
-                prepared.statusCode, prepared.errorCode, prepared.message, prepared.requestId,
-            )
-            is DiagnosticsPrepareOutcome.Unavailable -> DiagnosticsStartOutcome.Denied(
-                prepared.statusCode, prepared.errorCode,
-                prepared.response.readyReason ?: DiagnosticsErrorCodes.SCREENRECORD_UNAVAILABLE,
-                prepared.response.requestId,
-            )
-            is DiagnosticsPrepareOutcome.Ready -> start(prepared.response.requestId, targetId, extras)
-        }
+    private suspend fun runOneShot(targetId: String, extras: Map<String, String>): DiagnosticsStartOutcome = when (val p = prepare(targetId, extras)) {
+        is DiagnosticsPrepareOutcome.Denied -> DiagnosticsStartOutcome.Denied(p.statusCode, p.errorCode, p.message, p.requestId)
+        is DiagnosticsPrepareOutcome.Unavailable -> DiagnosticsStartOutcome.Denied(
+            p.statusCode, p.errorCode, p.response.readyReason ?: DiagnosticsErrorCodes.SCREENRECORD_UNAVAILABLE, p.response.requestId,
+        )
+        is DiagnosticsPrepareOutcome.Ready -> startInternal(p.response.requestId, targetId, extras, oneShot = true)
+    }
 
     suspend fun awaitNextShotLine(requestId: String): Pair<Boolean, String> {
         val coordinator = synchronized(lock) { sessions[requestId] }?.shotCoordinator
@@ -244,9 +219,9 @@ class DiagnosticsSessionCoordinator private constructor(
         )
         return coordinator.ingestRecordingStream(
             inputStream = inputStream,
-            stepsProvider = {
+            alignmentProvider = {
                 withTimeoutOrNull(INFLIGHT_AWAIT_TIMEOUT_MS) { session.finalizationDeferred.await() }
-                synchronized(lock) { session.steps.toList() to session.sessionDurationMs }
+                synchronized(lock) { DiagnosticsSessionExecution.buildVideoAlignmentWindow(session) }
             },
             onFinalized = { outcome ->
                 withTimeoutOrNull(INFLIGHT_AWAIT_TIMEOUT_MS) { session.finalizationDeferred.await() }
@@ -361,6 +336,7 @@ class DiagnosticsSessionCoordinator private constructor(
             val navSucceeded = navResult?.ok ?: true
             if (navSucceeded) DiagnosticsActExecution.runPostRoll(session, postRollMs, lock) { sampleAllSamplersNow(session, it) }
             if (navSucceeded && synchronized(lock) { session.abortStatus == null }) {
+                synchronized(lock) { session.doneSignaledAtRelativeMs = session.clockAnchor.relativeMs() }
                 session.videoCoordinator?.markCompleted()
             }
             session.shotCoordinator?.awaitInFlightUploads(INFLIGHT_AWAIT_TIMEOUT_MS)
@@ -378,7 +354,9 @@ class DiagnosticsSessionCoordinator private constructor(
             }
             if (endVisual) lifecycleGuard.endVisualCapture(requestId)
             synchronized(lock) {
+                DiagnosticsSessionExecution.markSessionEnded(session)
                 session.ringBuffer.drainAll(session.deltaEncoder) { rec -> session.frames += rec }
+                alignStepWindowsLocked(session)
                 session.stage = DiagnosticsSessionStage.FINALIZED
                 refreshDiagnosticsGateLocked()
                 refreshSyncMarkerLocked()
@@ -388,6 +366,27 @@ class DiagnosticsSessionCoordinator private constructor(
         return DiagnosticsSessionSupport.finalizeAndCommitBundle(
             session, targetId, navResult, lock, clock, hostStateProvider, zipPackager, requestRegistry,
         )
+    }
+
+    private fun alignStepWindowsLocked(session: ActiveDiagnosticsSession) {
+        val actionSteps = session.steps.filter { it.action != "pre_roll" && it.action != "post_roll" }
+        if (actionSteps.isEmpty()) return
+        val firstActionStart = actionSteps.minOf { it.tStartMs }
+        val lastActionEnd = actionSteps.maxOf { it.tEndMs }
+        for (i in session.steps.indices) {
+            val step = session.steps[i]
+            if (step.action == "pre_roll" && step.tEndMs >= firstActionStart && step.tStartMs < firstActionStart) {
+                session.steps[i] = step.copy(tEndMs = firstActionStart - 1L)
+            } else if (step.action == "post_roll" && step.tStartMs <= lastActionEnd && step.tEndMs > lastActionEnd) {
+                session.steps[i] = step.copy(tStartMs = lastActionEnd + 1L)
+            }
+        }
+        if (session.captureMode == DiagnosticsCaptureMode.TRACE) {
+            val runStart = session.runStartedAtRelativeMs
+            if (runStart != null && runStart > firstActionStart) {
+                session.runStartedAtRelativeMs = firstActionStart
+            }
+        }
     }
 
     private fun refreshDiagnosticsGateLocked() {
@@ -433,8 +432,7 @@ class DiagnosticsSessionCoordinator private constructor(
         val purgeSensitive = status == DiagnosticsCaptureStatuses.ABORTED_SENSITIVE
         val targets = synchronized(lock) {
             sessions.values.filter { s ->
-                val pendingVideoPurge = purgeSensitive && s.videoCoordinator != null &&
-                    s.videoCoordinator.snapshotStoredVideo() == null
+                val pendingVideoPurge = purgeSensitive && s.videoCoordinator != null && s.videoCoordinator.snapshotStoredVideo() == null
                 (s.stage != DiagnosticsSessionStage.FINALIZED || pendingVideoPurge) &&
                     (event.affectedRequestIds.isEmpty() || s.requestId in event.affectedRequestIds)
             }
@@ -445,17 +443,15 @@ class DiagnosticsSessionCoordinator private constructor(
     private fun abortSession(session: ActiveDiagnosticsSession, status: String, purgeSensitive: Boolean, reason: String?) {
         val shouldEndVisual = synchronized(lock) {
             if (session.abortStatus == null) session.abortStatus = status
+            val abortRelMs = DiagnosticsSessionExecution.markSessionEnded(session)
             val wasVisual = session.visualCaptureRegistered
             session.visualCaptureRegistered = false
             session.logs += DiagnosticsLogLine(
-                seq = session.logSeq++, tMs = session.clockAnchor.relativeMs(),
-                source = "diagnostics.lifecycle", level = "warn", correlationId = session.requestId,
-                message = "capture_aborted:$status",
+                seq = session.logSeq++, tMs = abortRelMs, source = "diagnostics.lifecycle", level = "warn",
+                correlationId = session.requestId, message = "capture_aborted:$status",
                 fields = if (reason != null) mapOf("reason" to reason) else emptyMap(),
             )
-            refreshDiagnosticsGateLocked()
-            refreshSyncMarkerLocked()
-            wasVisual
+            refreshDiagnosticsGateLocked(); refreshSyncMarkerLocked(); wasVisual
         }
         if (shouldEndVisual) lifecycleGuard.endVisualCapture(session.requestId)
         DiagnosticsSessionSupport.detachPluginLogTap(session, lock)
@@ -471,24 +467,19 @@ class DiagnosticsSessionCoordinator private constructor(
         const val INFLIGHT_AWAIT_TIMEOUT_MS: Long = 15_000L
 
         fun createForTesting(
-            sessionManager: AdbAutomationSessionManager,
-            lifecycleGuard: AutomationLifecycleGuard,
-            requestRegistry: AutomationRequestRegistry,
-            uiEngine: UiAutomationEngine,
+            sessionManager: AdbAutomationSessionManager, lifecycleGuard: AutomationLifecycleGuard,
+            requestRegistry: AutomationRequestRegistry, uiEngine: UiAutomationEngine,
             diagnosticsCatalog: AutomationDiagnosticsCatalog = object : AutomationDiagnosticsCatalog {
                 override fun listSources() = emptyList<DiagnosticsSource>()
             },
             hostStateProvider: AutomationHostStateProvider = EmptyAutomationHostStateProvider,
             frameSamplers: Set<DiagnosticsFrameSourceSampler> = emptySet(),
-            zipPackager: StreamingDiagnosticsZipPackager,
-            clock: MonotonicClock,
+            zipPackager: StreamingDiagnosticsZipPackager, clock: MonotonicClock,
             pluginDiagnosticLogger: PluginDiagnosticLogger? = null,
             clockSource: DiagnosticsClockSource = DiagnosticsClockSource.SystemDefault,
             videoDependencies: VideoCaptureDependencies = VideoCaptureDependencies.SystemDefault,
-            defaultPreRollMs: Long = 0L,
-            defaultPostRollMs: Long = 0L,
-            defaultVideoPreRollMs: Long = 0L,
-            defaultVideoPostRollMs: Long = 0L,
+            defaultPreRollMs: Long = 0L, defaultPostRollMs: Long = 0L,
+            defaultVideoPreRollMs: Long = 0L, defaultVideoPostRollMs: Long = 0L,
             shotUploadTimeoutMs: Long = ShotCaptureCoordinator.DEFAULT_SHOT_UPLOAD_TIMEOUT_MS,
         ): DiagnosticsSessionCoordinator = DiagnosticsSessionCoordinator(
             sessionManager, lifecycleGuard, requestRegistry, uiEngine, diagnosticsCatalog, hostStateProvider,
