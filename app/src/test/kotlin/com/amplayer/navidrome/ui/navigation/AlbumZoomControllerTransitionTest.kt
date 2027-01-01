@@ -3463,4 +3463,64 @@ class AlbumZoomControllerTransitionTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `shouldResetClosingDetailLayerCapture and shouldRecordClosingDetailLayer preserve transparent predictive-back pre-warm across Commit Frame 0 and clear on cancel`() {
+        // 1. Reset gate preserves capture across predictive-back lead-in & CLOSING, clears on cancel/idle/open
+        assertFalse(shouldResetClosingDetailLayerCapture(isClosing = false, isPredictiveBackPreWarm = true))
+        assertFalse(shouldResetClosingDetailLayerCapture(isClosing = true, isPredictiveBackPreWarm = false))
+        assertTrue(
+            "Canceling predictive back (SETTLED, !isPredictiveBackPreWarm) must clear capture immediately",
+            shouldResetClosingDetailLayerCapture(isClosing = false, isPredictiveBackPreWarm = false),
+        )
+
+        val vp = IntSize(1080, 2340)
+        // 2. Predictive-back lead-in pre-warm captures once (recordedWithSuppressedBacking = true)
+        assertTrue(
+            shouldRecordClosingDetailLayer(
+                widthPx = 1080, heightPx = 2340, hasRecorded = false,
+                recordedSize = IntSize.Zero, currentSize = vp,
+                recordedWithSuppressedBacking = false, suppressNow = true,
+            ),
+        )
+        // 3. Commit Frame 0 dynamic close (suppressNow = true) reuses warm capture with ZERO second record!
+        assertFalse(
+            "Commit Frame 0 must skip duplicate closingDetailLayer.record() when predictive-back pre-warm matched size and suppressed backing",
+            shouldRecordClosingDetailLayer(
+                widthPx = 1080, heightPx = 2340, hasRecorded = true,
+                recordedSize = vp, currentSize = vp,
+                recordedWithSuppressedBacking = true, suppressNow = true,
+            ),
+        )
+        // 4. Scrolled-hero close (suppressNow = false) detects mismatch with transparent pre-warm and re-records opaque backing
+        assertTrue(
+            shouldRecordClosingDetailLayer(
+                widthPx = 1080, heightPx = 2340, hasRecorded = true,
+                recordedSize = vp, currentSize = vp,
+                recordedWithSuppressedBacking = true, suppressNow = false,
+            ),
+        )
+        // 5. Viewport resize or non-predictive `<` close (hasRecorded = false) records normally; zero size skips safely
+        assertTrue(
+            shouldRecordClosingDetailLayer(
+                widthPx = 1080, heightPx = 2400, hasRecorded = true,
+                recordedSize = vp, currentSize = IntSize(1080, 2400),
+                recordedWithSuppressedBacking = true, suppressNow = true,
+            ),
+        )
+        assertTrue(
+            shouldRecordClosingDetailLayer(
+                widthPx = 1080, heightPx = 2340, hasRecorded = false,
+                recordedSize = IntSize.Zero, currentSize = vp,
+                recordedWithSuppressedBacking = false, suppressNow = false,
+            ),
+        )
+        assertFalse(
+            shouldRecordClosingDetailLayer(
+                widthPx = 0, heightPx = 2340, hasRecorded = false,
+                recordedSize = IntSize.Zero, currentSize = IntSize(0, 2340),
+                recordedWithSuppressedBacking = false, suppressNow = true,
+            ),
+        )
+    }
 }
