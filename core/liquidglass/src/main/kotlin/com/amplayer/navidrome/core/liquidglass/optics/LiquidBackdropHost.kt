@@ -229,14 +229,11 @@ internal class FreezableLayerBackdropElement(
             previousBackdrop.layerCoordinates = null
         }
         if (backdropChanged) node.lastRecordedInvalidationEpoch = Long.MIN_VALUE
-        node.backdrop = backdrop
-        node.enabled = enabled
-        node.freezeRecording = freezeRecording
-        node.onDrawOverlay = onDrawOverlay
-        node.maxRecordHeightPxProvider = maxRecordHeightPxProvider
-        node.invalidationEpoch = invalidationEpoch
-        node.syncStandaloneConsumers = syncStandaloneConsumers
+        node.backdrop = backdrop; node.enabled = enabled; node.freezeRecording = freezeRecording
+        node.onDrawOverlay = onDrawOverlay; node.maxRecordHeightPxProvider = maxRecordHeightPxProvider
+        node.invalidationEpoch = invalidationEpoch; node.syncStandaloneConsumers = syncStandaloneConsumers
         if (!enabled || !unfroze || backdropChanged) node.lastFreezeState = nextFrozen
+        node.pendingReenableInvalidation = enabled && (enabledChanged || backdropChanged || node.pendingReenableInvalidation)
         if (backdrop != null) {
             if (backdrop.isSourceEnabled != enabled) backdrop.isSourceEnabled = enabled
             backdrop.isRecordingFrozen = nextFrozen
@@ -246,13 +243,9 @@ internal class FreezableLayerBackdropElement(
             if (enabled && (enabledChanged || backdropChanged || unfroze || heightCapChanged || invalidationEpochChanged)) {
                 backdrop.markLayer0Active(LAYER0_DRAW_ACTIVITY_GRACE_NS)
             }
-            if (enabled && (unfroze || invalidationEpochChanged)) {
-                backdrop.invalidateConsumers()
-            }
+            if (enabled && (unfroze || invalidationEpochChanged)) backdrop.invalidateConsumers()
         }
-        if (backdropChanged || enabledChanged || unfroze || heightCapChanged || invalidationEpochChanged) {
-            node.invalidateDraw()
-        }
+        if (backdropChanged || enabledChanged || unfroze || heightCapChanged || invalidationEpochChanged) node.invalidateDraw()
     }
 
     override fun InspectorInfo.inspectableProperties() {
@@ -300,6 +293,7 @@ internal class FreezableLayerBackdropNode(
     internal var latestCoordinates: LayoutCoordinates? = null
     internal var lastFreezeState: Boolean = false
     internal var lastRecordedInvalidationEpoch: Long = Long.MIN_VALUE
+    internal var pendingReenableInvalidation: Boolean = false
 
     /**
      * Pure passive scroll/fling observer on Layer 0: never consumes scroll deltas or velocity,
@@ -407,10 +401,11 @@ internal class FreezableLayerBackdropNode(
                     drawContext.density = prevDensity
                 }
             }
+            val reenabled = pendingReenableInvalidation; pendingReenableInvalidation = false
             lastRecordedInvalidationEpoch = invalidationEpoch.toLong()
             if (!activeBackdrop.hasRecorded) activeBackdrop.hasRecorded = true
             activeBackdrop.markLayer0Draw()
-            if (unfroze || epochDirty) activeBackdrop.invalidateConsumers()
+            if (shouldNotifyConsumersAfterLayer0Record(unfroze, epochDirty, reenabled)) activeBackdrop.invalidateConsumers()
             drawLayer(activeBackdrop.graphicsLayer)
             return
         }
@@ -433,10 +428,11 @@ internal class FreezableLayerBackdropNode(
                 drawContext.density = prevDensity
             }
         }
+        val reenabled = pendingReenableInvalidation; pendingReenableInvalidation = false
         lastRecordedInvalidationEpoch = invalidationEpoch.toLong()
         if (!activeBackdrop.hasRecorded) activeBackdrop.hasRecorded = true
         activeBackdrop.markLayer0Draw()
-        if (unfroze || epochDirty) activeBackdrop.invalidateConsumers()
+        if (shouldNotifyConsumersAfterLayer0Record(unfroze, epochDirty, reenabled)) activeBackdrop.invalidateConsumers()
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
@@ -454,6 +450,7 @@ internal class FreezableLayerBackdropNode(
         }
         latestCoordinates = null
         lastRecordedInvalidationEpoch = Long.MIN_VALUE
+        pendingReenableInvalidation = false
     }
 }
 

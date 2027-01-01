@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.liquidglass.tokens.DynamicGlassTint
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -164,6 +165,7 @@ internal class HalfResLiquidBackdropNode(
     private var registeredInSharedStripOnLastDraw: Boolean = false
     private var lastDrawCanSampleStandalone: Boolean = false
     private var didRefreshStandaloneOnPreDraw: Boolean = false
+    private val sharedSlotBakedCallback: () -> Unit = { if (isAttached) invalidateDraw() }
     private var targetCoordinates: LayoutCoordinates? = null
     private var lastPosInWindow: Offset = Offset.Unspecified
     private var lastCoordSize: IntSize = IntSize.Zero
@@ -341,23 +343,26 @@ internal class HalfResLiquidBackdropNode(
         val rawBackdrop = backdrop.raw
         val sourceCoords = rawBackdrop.layerCoordinates
         val targetCoords = targetCoordinates
-        val canSample = !LiquidBackdropRecordingGuard.isRecording(backdrop.recordingToken) &&
-            canSampleFreezableBackdrop(rawBackdrop.isSourceEnabled, rawBackdrop.hasRecorded, rawBackdrop.graphicsLayer.isReleased) &&
-            sourceCoords != null &&
-            sourceCoords.isAttached &&
-            targetCoords != null &&
-            targetCoords.isAttached &&
-            (canSampleBackdrop?.invoke(this) ?: true)
-
-        val alpha = if (canSample) {
+        val isRecordingSelf = LiquidBackdropRecordingGuard.isRecording(backdrop.recordingToken)
+        val callerAllowsSampling = canSampleBackdrop?.invoke(this) ?: true
+        val isBackdropReady = canSampleFreezableBackdrop(rawBackdrop.isSourceEnabled, rawBackdrop.hasRecorded, rawBackdrop.graphicsLayer.isReleased) &&
+            sourceCoords != null && sourceCoords.isAttached && targetCoords != null && targetCoords.isAttached
+        val canSample = !isRecordingSelf && isBackdropReady && callerAllowsSampling
+        val rawAlpha = if (!isRecordingSelf && callerAllowsSampling) {
             (backdropAlpha?.invoke(this) ?: 1f).let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
         } else {
             0f
         }
+        val alpha = if (canSample) rawAlpha else 0f
 
         clipPath(activeClipPath) {
             var registeredInSharedStrip = false
+            var keepSlotRegistered = false
             var sampledStandalone = false
+            if (shouldDrawUnreadyBackdropFallbackFill(callerAllowsSampling, isRecordingSelf, isBackdropReady, rawAlpha)) {
+                val fill = DynamicGlassTint.resolveStaticFallbackFill(defaultIsDark, defaultIsOled)
+                drawRect(color = fill.copy(alpha = (fill.alpha * rawAlpha).coerceIn(0f, 1f)))
+            }
             if (canSample && alpha > 0.001f) {
                 val safeSourceCoords = sourceCoords
                 val safeTargetCoords = targetCoords
@@ -459,29 +464,22 @@ internal class HalfResLiquidBackdropNode(
                                 val outerAmt = safeOuterAmt * combinedScale
                                 val outerBandPx = (1.dp.toPx() * combinedScale).coerceAtLeast(0.5f)
                                 val edgeBand = resolveEdgeClearBlurBand(min(slotW, slotH), density)
-                                val registered = shared.registerOrUpdateCapsule(
+                                val registration = shared.registerOrUpdateCapsuleForDraw(
                                     owner = this@HalfResLiquidBackdropNode,
-                                    rectLeft = slotLeft,
-                                    rectTop = slotTop,
-                                    rectWidth = slotW,
-                                    rectHeight = slotH,
-                                    c0 = cornerRadiiBuf[0] * combinedScale,
-                                    c1 = cornerRadiiBuf[1] * combinedScale,
-                                    c2 = cornerRadiiBuf[2] * combinedScale,
-                                    c3 = cornerRadiiBuf[3] * combinedScale,
-                                    refrH = refrH,
-                                    refrAmtSigned = refrAmtSigned,
+                                    rectLeft = slotLeft, rectTop = slotTop, rectWidth = slotW, rectHeight = slotH,
+                                    c0 = cornerRadiiBuf[0] * combinedScale, c1 = cornerRadiiBuf[1] * combinedScale,
+                                    c2 = cornerRadiiBuf[2] * combinedScale, c3 = cornerRadiiBuf[3] * combinedScale,
+                                    refrH = refrH, refrAmtSigned = refrAmtSigned,
                                     depthEffect = if (fx.depthEffect) 1f else 0f,
                                     applyVibrancy = if (fx.applyVibrancy) 1f else 0f,
-                                    outerRefrH = outerH,
-                                    outerRefrAmt = outerAmt,
-                                    outerOpacity = safeOuterOpacity,
-                                    outerBandPx = outerBandPx,
+                                    outerRefrH = outerH, outerRefrAmt = outerAmt,
+                                    outerOpacity = safeOuterOpacity, outerBandPx = outerBandPx,
                                     faceRecipe = resolvedFace,
-                                    edgeClearPx = edgeBand.clearRimPx,
-                                    edgeFadeEndPx = edgeBand.fadeEndPx,
+                                    edgeClearPx = edgeBand.clearRimPx, edgeFadeEndPx = edgeBand.fadeEndPx,
+                                    onSlotBaked = sharedSlotBakedCallback,
                                 )
-                                if (registered) {
+                                keepSlotRegistered = registration != SharedCapsuleRegistrationStatus.REJECTED
+                                if (registration == SharedCapsuleRegistrationStatus.READY_TO_BLIT) {
                                     // Direct zero-layer blit from the shared pre-blurred + pre-refracted
                                     // VkImage onto the main canvas (zero per-capsule GraphicsLayer or RenderEffect).
                                     val drawScaleX = 1f / (samplingScale * relScaleX)
@@ -629,14 +627,7 @@ internal class HalfResLiquidBackdropNode(
             if (!sampledStandalone) standaloneFrozen.invalidate()
             didRefreshStandaloneOnPreDraw = false
             val sharedStrip = sharedBlurredBackdrop
-            if (
-                sharedStrip != null &&
-                shouldUnregisterCapsuleFromSharedStrip(
-                    registeredInSharedStrip = registeredInSharedStrip,
-                    isSourceEnabled = rawBackdrop.isSourceEnabled,
-                    hasStripRecorded = sharedStrip.hasRecorded,
-                )
-            ) {
+            if (sharedStrip != null && shouldUnregisterCapsuleFromSharedStrip(keepSlotRegistered, rawBackdrop.isSourceEnabled, sharedStrip.hasRecorded)) {
                 sharedStrip.unregisterCapsule(this@HalfResLiquidBackdropNode)
             }
             onDrawSurface?.invoke(this)

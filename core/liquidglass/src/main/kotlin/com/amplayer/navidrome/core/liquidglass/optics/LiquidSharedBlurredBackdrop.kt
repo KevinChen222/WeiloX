@@ -80,6 +80,12 @@ internal class SharedBackdropCapsuleSlot {
     var faceFillG: Float = 1f
     var faceFillB: Float = 1f
     var faceFillA: Float = 0.20f
+    var bakedInStrip: Boolean = false
+    var bakedLeft: Float = 0f
+    var bakedTop: Float = 0f
+    var bakedWidth: Float = 0f
+    var bakedHeight: Float = 0f
+    var onSlotBaked: (() -> Unit)? = null
 }
 
 /**
@@ -130,6 +136,7 @@ class SharedBlurredBackdrop internal constructor() {
     internal var extraMarginPx: Float = 0f
     internal var scaledPadPx: Int = 0
     internal var hasRecorded: Boolean = false
+    internal var lastBakedDrawEpoch: Long = -1L
     internal var multiCapsuleShaderAvailable: Boolean = true
 
     /** `true` while this shared strip has a live recorded backdrop available for zero-layer blits. */
@@ -166,7 +173,35 @@ class SharedBlurredBackdrop internal constructor() {
         faceRecipe: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe.LightRegular,
         edgeClearPx: Float = 2f,
         edgeFadeEndPx: Float = 16f,
-    ): Boolean {
+    ): Boolean = registerOrUpdateCapsuleForDraw(
+        owner, rectLeft, rectTop, rectWidth, rectHeight, c0, c1, c2, c3, refrH, refrAmtSigned,
+        depthEffect, applyVibrancy, outerRefrH, outerRefrAmt, outerOpacity, outerBandPx,
+        faceRecipe, edgeClearPx, edgeFadeEndPx, onSlotBaked = null,
+    ) != SharedCapsuleRegistrationStatus.REJECTED
+
+    internal fun registerOrUpdateCapsuleForDraw(
+        owner: Any,
+        rectLeft: Float,
+        rectTop: Float,
+        rectWidth: Float,
+        rectHeight: Float,
+        c0: Float,
+        c1: Float,
+        c2: Float,
+        c3: Float,
+        refrH: Float,
+        refrAmtSigned: Float,
+        depthEffect: Float,
+        applyVibrancy: Float,
+        outerRefrH: Float = 0f,
+        outerRefrAmt: Float = 0f,
+        outerOpacity: Float = 0f,
+        outerBandPx: Float = 1f,
+        faceRecipe: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe.LightRegular,
+        edgeClearPx: Float = 2f,
+        edgeFadeEndPx: Float = 16f,
+        onSlotBaked: (() -> Unit)? = null,
+    ): SharedCapsuleRegistrationStatus {
         if (
             !multiCapsuleShaderAvailable ||
             !rectLeft.isFinite() || !rectTop.isFinite() ||
@@ -174,7 +209,7 @@ class SharedBlurredBackdrop internal constructor() {
             rectWidth <= 1f || rectHeight <= 1f
         ) {
             unregisterCapsule(owner)
-            return false
+            return SharedCapsuleRegistrationStatus.REJECTED
         }
 
         var existingIdx = -1
@@ -184,20 +219,9 @@ class SharedBlurredBackdrop internal constructor() {
             if (slot.active && slot.owner === owner) {
                 existingIdx = i
             } else if (slot.active) {
-                if (
-                    sharedBackdropRectsOverlap(
-                        leftA = rectLeft,
-                        topA = rectTop,
-                        widthA = rectWidth,
-                        heightA = rectHeight,
-                        leftB = slot.rectLeft,
-                        topB = slot.rectTop,
-                        widthB = slot.rectWidth,
-                        heightB = slot.rectHeight,
-                    )
-                ) {
+                if (sharedBackdropRectsOverlap(rectLeft, rectTop, rectWidth, rectHeight, slot.rectLeft, slot.rectTop, slot.rectWidth, slot.rectHeight)) {
                     unregisterCapsule(owner)
-                    return false
+                    return SharedCapsuleRegistrationStatus.REJECTED
                 }
             } else if (freeIdx == -1) {
                 freeIdx = i
@@ -205,14 +229,25 @@ class SharedBlurredBackdrop internal constructor() {
         }
 
         val targetIdx = if (existingIdx != -1) existingIdx else freeIdx
-        if (targetIdx == -1) {
-            return false
-        }
+        if (targetIdx == -1) return SharedCapsuleRegistrationStatus.REJECTED
 
         val slot = slots[targetIdx]
+        val wasPreviouslyActive = slot.active && slot.owner === owner
+        val readyToBlit = isSharedCapsuleSlotBakedForRect(
+            wasPreviouslyActive = wasPreviouslyActive,
+            bakedInStrip = slot.bakedInStrip,
+            bakedLeft = slot.bakedLeft,
+            bakedTop = slot.bakedTop,
+            bakedWidth = slot.bakedWidth,
+            bakedHeight = slot.bakedHeight,
+            rectLeft = rectLeft,
+            rectTop = rectTop,
+            rectWidth = rectWidth,
+            rectHeight = rectHeight,
+            stripBakedDrawEpoch = lastBakedDrawEpoch,
+        )
         val effectiveApplyFace = if (applyVibrancy > 0.5f && faceRecipe.enabled) 1f else 0f
-        val changed = !slot.active ||
-            slot.owner !== owner ||
+        val changed = !wasPreviouslyActive ||
             quantizeQuarterPx(slot.rectLeft) != quantizeQuarterPx(rectLeft) ||
             quantizeQuarterPx(slot.rectTop) != quantizeQuarterPx(rectTop) ||
             quantizeQuarterPx(slot.rectWidth) != quantizeQuarterPx(rectWidth) ||
@@ -240,39 +275,53 @@ class SharedBlurredBackdrop internal constructor() {
             quantizeRecipeUnit(slot.faceFillB) != quantizeRecipeUnit(faceRecipe.faceFillBlue) ||
             quantizeRecipeUnit(slot.faceFillA) != quantizeRecipeUnit(faceRecipe.faceFillAlpha)
 
-        slot.owner = owner
-        slot.active = true
-        slot.rectLeft = rectLeft
-        slot.rectTop = rectTop
-        slot.rectWidth = rectWidth
-        slot.rectHeight = rectHeight
-        slot.c0 = c0
-        slot.c1 = c1
-        slot.c2 = c2
-        slot.c3 = c3
-        slot.refrH = refrH
-        slot.refrAmtSigned = refrAmtSigned
-        slot.depthEffect = depthEffect
-        slot.applyVibrancy = effectiveApplyFace
-        slot.outerRefrH = outerRefrH
-        slot.outerRefrAmt = outerRefrAmt
-        slot.outerOpacity = outerOpacity
+        slot.owner = owner; slot.active = true
+        slot.rectLeft = rectLeft; slot.rectTop = rectTop; slot.rectWidth = rectWidth; slot.rectHeight = rectHeight
+        slot.c0 = c0; slot.c1 = c1; slot.c2 = c2; slot.c3 = c3
+        slot.refrH = refrH; slot.refrAmtSigned = refrAmtSigned; slot.depthEffect = depthEffect; slot.applyVibrancy = effectiveApplyFace
+        slot.outerRefrH = outerRefrH; slot.outerRefrAmt = outerRefrAmt; slot.outerOpacity = outerOpacity
         slot.outerBandPx = outerBandPx.coerceAtLeast(0.5f)
         slot.edgeClearPx = edgeClearPx.coerceAtLeast(0.5f)
         slot.edgeFadeEndPx = edgeFadeEndPx.coerceAtLeast(slot.edgeClearPx + 1f)
-        slot.faceSat = faceRecipe.saturation
-        slot.faceBlack = faceRecipe.black
-        slot.faceWhite = faceRecipe.white
+        slot.faceSat = faceRecipe.saturation; slot.faceBlack = faceRecipe.black; slot.faceWhite = faceRecipe.white
         slot.faceRollOff = faceRecipe.lumaRollOff
-        slot.faceFillR = faceRecipe.faceFillRed
-        slot.faceFillG = faceRecipe.faceFillGreen
-        slot.faceFillB = faceRecipe.faceFillBlue
-        slot.faceFillA = faceRecipe.faceFillAlpha
-
-        if (changed) {
-            onSlotsChanged?.invoke()
+        slot.faceFillR = faceRecipe.faceFillRed; slot.faceFillG = faceRecipe.faceFillGreen
+        slot.faceFillB = faceRecipe.faceFillBlue; slot.faceFillA = faceRecipe.faceFillAlpha
+        if (!readyToBlit) {
+            slot.bakedInStrip = false
+            slot.onSlotBaked = onSlotBaked
+        } else {
+            slot.onSlotBaked = null
         }
-        return true
+
+        if (changed) onSlotsChanged?.invoke()
+        return if (readyToBlit) SharedCapsuleRegistrationStatus.READY_TO_BLIT else SharedCapsuleRegistrationStatus.REGISTERED_PENDING_BAKE
+    }
+
+    internal fun markCurrentSlotsBaked(bakedDrawEpoch: Long) {
+        lastBakedDrawEpoch = bakedDrawEpoch
+        for (i in 0 until MAX_SHARED_BACKDROP_CAPSULES) {
+            val slot = slots[i]
+            if (slot.active) {
+                slot.bakedInStrip = true
+                slot.bakedLeft = slot.rectLeft; slot.bakedTop = slot.rectTop
+                slot.bakedWidth = slot.rectWidth; slot.bakedHeight = slot.rectHeight
+                val cb = slot.onSlotBaked
+                if (cb != null) {
+                    slot.onSlotBaked = null
+                    cb.invoke()
+                }
+            } else {
+                slot.bakedInStrip = false; slot.onSlotBaked = null
+            }
+        }
+    }
+
+    internal fun invalidateBakedSlots() {
+        lastBakedDrawEpoch = -1L
+        for (i in 0 until MAX_SHARED_BACKDROP_CAPSULES) {
+            slots[i].bakedInStrip = false
+        }
     }
 
     internal fun unregisterCapsule(owner: Any) {
@@ -280,20 +329,17 @@ class SharedBlurredBackdrop internal constructor() {
         for (i in 0 until MAX_SHARED_BACKDROP_CAPSULES) {
             val slot = slots[i]
             if (slot.active && slot.owner === owner) {
-                slot.active = false
-                slot.owner = null
+                slot.active = false; slot.owner = null; slot.bakedInStrip = false; slot.onSlotBaked = null
                 removed = true
             }
         }
-        if (removed) {
-            onSlotsChanged?.invoke()
-        }
+        if (removed) onSlotsChanged?.invoke()
     }
 
     internal fun clearSlots() {
+        lastBakedDrawEpoch = -1L
         for (i in 0 until MAX_SHARED_BACKDROP_CAPSULES) {
-            slots[i].active = false
-            slots[i].owner = null
+            slots[i].active = false; slots[i].owner = null; slots[i].bakedInStrip = false; slots[i].onSlotBaked = null
         }
     }
 }
@@ -375,21 +421,6 @@ internal fun shouldUnregisterCapsuleFromSharedStrip(
     isSourceEnabled: Boolean,
     hasStripRecorded: Boolean,
 ): Boolean = !registeredInSharedStrip && isSourceEnabled && hasStripRecorded
-
-internal fun shouldSkipFrozenSharedBackdropRedraw(
-    hasRecorded: Boolean,
-    pendingSlotRebake: Boolean,
-    isLayer0Frozen: Boolean,
-    layer0DrawEpoch: Long,
-    lastBakedDrawEpoch: Long,
-): Boolean = hasRecorded && !pendingSlotRebake && isLayer0Frozen && layer0DrawEpoch == lastBakedDrawEpoch
-
-internal fun shouldInvalidateSharedBackdropOnLayer0Invalidation(
-    isAttached: Boolean,
-    hasRecorded: Boolean,
-    lastBakedDrawEpoch: Long,
-    layer0DrawEpoch: Long,
-): Boolean = isAttached && hasRecorded && lastBakedDrawEpoch != layer0DrawEpoch
 
 /**
  * Records a single shared `0.5x` blurred + multi-capsule refracted backdrop strip covering this
@@ -560,6 +591,8 @@ private class SharedBlurredBackdropNode(
                     if (pendingSlotRebake) applyComposedStripEffects(halfBlurSrc, blurSrc, lastScaledBlur, lastBlurScale, lastLayerSize.width, lastLayerSize.height, lastHalfLayerSize.width, lastHalfLayerSize.height)
                     baked.record(density = requireDensity(), layoutDirection = requireLayoutDirection(), size = lastLayerSize) { drawLayer(blurSrc) }
                     lastBakedLayer0DrawEpoch = rawSource.layer0DrawEpoch; pendingSlotRebake = false; didBakeOnCurrentPreDraw = true
+                    sharedBackdrop.markCurrentSlotsBaked(lastBakedLayer0DrawEpoch)
+                    if (DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_GLASS_BACKDROP)) LiquidGlassDiagnosticsBridge.recordSharedBake(LiquidGlassDiagnosticsBridge.backdropIdFor(rawSource.recordingToken), lastBakedLayer0DrawEpoch, sharedBackdrop.blurRadiusPx, sharedBackdrop.samplingScale)
                 } else {
                     maybeCaptureFrozenSnapshot(baked, rawSource)
                 }
@@ -727,16 +760,22 @@ private class SharedBlurredBackdropNode(
             val halfH = ceil(layerH * blurScale).toInt().coerceAtLeast(1)
             val halfLayerSize = IntSize(halfW, halfH)
 
-            val alreadyBakedThisFrame =
-                (didBakeOnCurrentPreDraw || shouldSkipFrozenSharedBackdropRedraw(sharedBackdrop.hasRecorded, pendingSlotRebake, rawSource.isRecordingFrozen, rawSource.layer0DrawEpoch, lastBakedLayer0DrawEpoch)) &&
-                !pendingFullRecord &&
-                lastLayerSize == layerSize &&
-                lastHalfLayerSize == halfLayerSize &&
-                lastBlurScale == blurScale &&
-                lastRecordedWidth == width &&
-                lastRecordedHeight == height &&
-                lastRecordedBlurPx == blurPx &&
-                lastRecordedMarginPx == marginPx
+            val alreadyBakedThisFrame = shouldSkipSharedBackdropHostRedraw(
+                didBakeOnCurrentPreDraw = didBakeOnCurrentPreDraw,
+                hasRecorded = sharedBackdrop.hasRecorded,
+                pendingFullRecord = pendingFullRecord,
+                pendingSlotRebake = pendingSlotRebake,
+                isLayer0Frozen = rawSource.isRecordingFrozen,
+                layer0DrawEpoch = rawSource.layer0DrawEpoch,
+                lastBakedDrawEpoch = lastBakedLayer0DrawEpoch,
+                geometryMatches = lastLayerSize == layerSize &&
+                    lastHalfLayerSize == halfLayerSize &&
+                    lastBlurScale == blurScale &&
+                    lastRecordedWidth == width &&
+                    lastRecordedHeight == height &&
+                    lastRecordedBlurPx == blurPx &&
+                    lastRecordedMarginPx == marginPx,
+            )
 
             if (!alreadyBakedThisFrame) {
                 lastScaledBlur = scaledBlur
@@ -804,30 +843,24 @@ private class SharedBlurredBackdropNode(
                     drawLayer(blurSrc)
                 }
 
-                lastRecordedWidth = width
-                lastRecordedHeight = height
-                lastRecordedBlurPx = blurPx
-                lastRecordedMarginPx = marginPx
+                lastRecordedWidth = width; lastRecordedHeight = height
+                lastRecordedBlurPx = blurPx; lastRecordedMarginPx = marginPx
                 lastBakedLayer0DrawEpoch = rawSource.layer0DrawEpoch
-                pendingFullRecord = false
-                pendingSlotRebake = false
+                pendingFullRecord = false; pendingSlotRebake = false
+                sharedBackdrop.markCurrentSlotsBaked(lastBakedLayer0DrawEpoch)
             }
             if ((didBakeOnCurrentPreDraw || !alreadyBakedThisFrame) && DiagnosticsGate.isEnabled(DiagnosticsGate.BIT_GLASS_BACKDROP)) LiquidGlassDiagnosticsBridge.recordSharedBake(LiquidGlassDiagnosticsBridge.backdropIdFor(rawSource.recordingToken), lastBakedLayer0DrawEpoch, blurPx, samplingScale)
             didBakeOnCurrentPreDraw = false
-            sharedBackdrop.sourceBackdrop = sourceBackdrop
-            sharedBackdrop.blurredLayer = baked
-            sharedBackdrop.stripSize = size
-            sharedBackdrop.samplingScale = samplingScale
-            sharedBackdrop.blurRadiusPx = blurPx
-            sharedBackdrop.extraMarginPx = marginPx
-            sharedBackdrop.scaledPadPx = scaledPad
-            sharedBackdrop.hasRecorded = true
+            sharedBackdrop.sourceBackdrop = sourceBackdrop; sharedBackdrop.blurredLayer = baked
+            sharedBackdrop.stripSize = size; sharedBackdrop.samplingScale = samplingScale
+            sharedBackdrop.blurRadiusPx = blurPx; sharedBackdrop.extraMarginPx = marginPx
+            sharedBackdrop.scaledPadPx = scaledPad; sharedBackdrop.hasRecorded = true
             if (!alreadyBakedThisFrame) clearFrozenSnapshot()
             maybeCaptureFrozenSnapshot(baked, rawSource)
         } else {
             lastLayerSize = IntSize.Zero; lastHalfLayerSize = IntSize.Zero
             pendingFullRecord = false; didBakeOnCurrentPreDraw = false
-            sharedBackdrop.hasRecorded = false; clearFrozenSnapshot()
+            sharedBackdrop.hasRecorded = false; sharedBackdrop.invalidateBakedSlots(); clearFrozenSnapshot()
         }
 
         isDrawingChildren = true
@@ -1194,70 +1227,29 @@ private class SharedBlurredBackdropNode(
         slot: SharedBackdropCapsuleSlot,
         coordScale: Float,
     ) {
-        val left = slot.rectLeft * coordScale
-        val top = slot.rectTop * coordScale
-        val w = slot.rectWidth * coordScale
-        val h = slot.rectHeight * coordScale
-        val c0 = slot.c0 * coordScale
-        val c1 = slot.c1 * coordScale
-        val c2 = slot.c2 * coordScale
-        val c3 = slot.c3 * coordScale
-        val edgeClear = slot.edgeClearPx * coordScale
-        val edgeFadeEnd = slot.edgeFadeEndPx * coordScale
+        val left = slot.rectLeft * coordScale; val top = slot.rectTop * coordScale
+        val w = slot.rectWidth * coordScale; val h = slot.rectHeight * coordScale
+        val c0 = slot.c0 * coordScale; val c1 = slot.c1 * coordScale
+        val c2 = slot.c2 * coordScale; val c3 = slot.c3 * coordScale
+        val edgeClear = slot.edgeClearPx * coordScale; val edgeFadeEnd = slot.edgeFadeEndPx * coordScale
         when (index) {
-            0 -> {
-                shader.setFloatUniform("uRect0", left, top, w, h)
-                shader.setFloatUniform("uRadii0", c0, c1, c2, c3)
-                shader.setFloatUniform("uEdge0", edgeClear, edgeFadeEnd)
-            }
-            1 -> {
-                shader.setFloatUniform("uRect1", left, top, w, h)
-                shader.setFloatUniform("uRadii1", c0, c1, c2, c3)
-                shader.setFloatUniform("uEdge1", edgeClear, edgeFadeEnd)
-            }
-            2 -> {
-                shader.setFloatUniform("uRect2", left, top, w, h)
-                shader.setFloatUniform("uRadii2", c0, c1, c2, c3)
-                shader.setFloatUniform("uEdge2", edgeClear, edgeFadeEnd)
-            }
-            3 -> {
-                shader.setFloatUniform("uRect3", left, top, w, h)
-                shader.setFloatUniform("uRadii3", c0, c1, c2, c3)
-                shader.setFloatUniform("uEdge3", edgeClear, edgeFadeEnd)
-            }
+            0 -> { shader.setFloatUniform("uRect0", left, top, w, h); shader.setFloatUniform("uRadii0", c0, c1, c2, c3); shader.setFloatUniform("uEdge0", edgeClear, edgeFadeEnd) }
+            1 -> { shader.setFloatUniform("uRect1", left, top, w, h); shader.setFloatUniform("uRadii1", c0, c1, c2, c3); shader.setFloatUniform("uEdge1", edgeClear, edgeFadeEnd) }
+            2 -> { shader.setFloatUniform("uRect2", left, top, w, h); shader.setFloatUniform("uRadii2", c0, c1, c2, c3); shader.setFloatUniform("uEdge2", edgeClear, edgeFadeEnd) }
+            3 -> { shader.setFloatUniform("uRect3", left, top, w, h); shader.setFloatUniform("uRadii3", c0, c1, c2, c3); shader.setFloatUniform("uEdge3", edgeClear, edgeFadeEnd) }
         }
     }
 
     private fun clearPackedPyramidMaskUniforms(shader: RuntimeShader, index: Int) {
         when (index) {
-            0 -> {
-                shader.setFloatUniform("uRect0", 0f, 0f, 0f, 0f)
-                shader.setFloatUniform("uRadii0", 0f, 0f, 0f, 0f)
-                shader.setFloatUniform("uEdge0", 0f, 1f)
-            }
-            1 -> {
-                shader.setFloatUniform("uRect1", 0f, 0f, 0f, 0f)
-                shader.setFloatUniform("uRadii1", 0f, 0f, 0f, 0f)
-                shader.setFloatUniform("uEdge1", 0f, 1f)
-            }
-            2 -> {
-                shader.setFloatUniform("uRect2", 0f, 0f, 0f, 0f)
-                shader.setFloatUniform("uRadii2", 0f, 0f, 0f, 0f)
-                shader.setFloatUniform("uEdge2", 0f, 1f)
-            }
-            3 -> {
-                shader.setFloatUniform("uRect3", 0f, 0f, 0f, 0f)
-                shader.setFloatUniform("uRadii3", 0f, 0f, 0f, 0f)
-                shader.setFloatUniform("uEdge3", 0f, 1f)
-            }
+            0 -> { shader.setFloatUniform("uRect0", 0f, 0f, 0f, 0f); shader.setFloatUniform("uRadii0", 0f, 0f, 0f, 0f); shader.setFloatUniform("uEdge0", 0f, 1f) }
+            1 -> { shader.setFloatUniform("uRect1", 0f, 0f, 0f, 0f); shader.setFloatUniform("uRadii1", 0f, 0f, 0f, 0f); shader.setFloatUniform("uEdge1", 0f, 1f) }
+            2 -> { shader.setFloatUniform("uRect2", 0f, 0f, 0f, 0f); shader.setFloatUniform("uRadii2", 0f, 0f, 0f, 0f); shader.setFloatUniform("uEdge2", 0f, 1f) }
+            3 -> { shader.setFloatUniform("uRect3", 0f, 0f, 0f, 0f); shader.setFloatUniform("uRadii3", 0f, 0f, 0f, 0f); shader.setFloatUniform("uEdge3", 0f, 1f) }
         }
     }
 
-    private fun setPackedSlotUniforms(
-        shader: RuntimeShader,
-        index: Int,
-        slot: SharedBackdropCapsuleSlot,
-    ) {
+    private fun setPackedSlotUniforms(shader: RuntimeShader, index: Int, slot: SharedBackdropCapsuleSlot) {
         when (index) {
             0 -> {
                 shader.setFloatUniform("uRect0", slot.rectLeft, slot.rectTop, slot.rectWidth, slot.rectHeight)
@@ -1297,36 +1289,24 @@ private class SharedBlurredBackdropNode(
     private fun clearPackedSlotUniforms(shader: RuntimeShader, index: Int) {
         when (index) {
             0 -> {
-                shader.setFloatUniform("uRect0", 0f, 0f, 0f, 0f)
-                shader.setFloatUniform("uRadii0", 0f, 0f, 0f, 0f)
-                shader.setFloatUniform("uParams0", 0f, 0f, 0f, 0f)
-                shader.setFloatUniform("uOuter0", 0f, 0f, 0f, 1f)
-                shader.setFloatUniform("uFace0", 1f, 0f, 1f, 0f)
-                shader.setFloatUniform("uFaceFill0", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uRect0", 0f, 0f, 0f, 0f); shader.setFloatUniform("uRadii0", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uParams0", 0f, 0f, 0f, 0f); shader.setFloatUniform("uOuter0", 0f, 0f, 0f, 1f)
+                shader.setFloatUniform("uFace0", 1f, 0f, 1f, 0f); shader.setFloatUniform("uFaceFill0", 0f, 0f, 0f, 0f)
             }
             1 -> {
-                shader.setFloatUniform("uRect1", 0f, 0f, 0f, 0f)
-                shader.setFloatUniform("uRadii1", 0f, 0f, 0f, 0f)
-                shader.setFloatUniform("uParams1", 0f, 0f, 0f, 0f)
-                shader.setFloatUniform("uOuter1", 0f, 0f, 0f, 1f)
-                shader.setFloatUniform("uFace1", 1f, 0f, 1f, 0f)
-                shader.setFloatUniform("uFaceFill1", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uRect1", 0f, 0f, 0f, 0f); shader.setFloatUniform("uRadii1", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uParams1", 0f, 0f, 0f, 0f); shader.setFloatUniform("uOuter1", 0f, 0f, 0f, 1f)
+                shader.setFloatUniform("uFace1", 1f, 0f, 1f, 0f); shader.setFloatUniform("uFaceFill1", 0f, 0f, 0f, 0f)
             }
             2 -> {
-                shader.setFloatUniform("uRect2", 0f, 0f, 0f, 0f)
-                shader.setFloatUniform("uRadii2", 0f, 0f, 0f, 0f)
-                shader.setFloatUniform("uParams2", 0f, 0f, 0f, 0f)
-                shader.setFloatUniform("uOuter2", 0f, 0f, 0f, 1f)
-                shader.setFloatUniform("uFace2", 1f, 0f, 1f, 0f)
-                shader.setFloatUniform("uFaceFill2", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uRect2", 0f, 0f, 0f, 0f); shader.setFloatUniform("uRadii2", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uParams2", 0f, 0f, 0f, 0f); shader.setFloatUniform("uOuter2", 0f, 0f, 0f, 1f)
+                shader.setFloatUniform("uFace2", 1f, 0f, 1f, 0f); shader.setFloatUniform("uFaceFill2", 0f, 0f, 0f, 0f)
             }
             3 -> {
-                shader.setFloatUniform("uRect3", 0f, 0f, 0f, 0f)
-                shader.setFloatUniform("uRadii3", 0f, 0f, 0f, 0f)
-                shader.setFloatUniform("uParams3", 0f, 0f, 0f, 0f)
-                shader.setFloatUniform("uOuter3", 0f, 0f, 0f, 1f)
-                shader.setFloatUniform("uFace3", 1f, 0f, 1f, 0f)
-                shader.setFloatUniform("uFaceFill3", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uRect3", 0f, 0f, 0f, 0f); shader.setFloatUniform("uRadii3", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uParams3", 0f, 0f, 0f, 0f); shader.setFloatUniform("uOuter3", 0f, 0f, 0f, 1f)
+                shader.setFloatUniform("uFace3", 1f, 0f, 1f, 0f); shader.setFloatUniform("uFaceFill3", 0f, 0f, 0f, 0f)
             }
         }
     }
