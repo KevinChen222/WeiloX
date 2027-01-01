@@ -3373,4 +3373,94 @@ class AlbumZoomControllerTransitionTest {
             ),
         )
     }
+
+    @Test
+    fun `R4 Commit Frame 0-1 guards hold detail topChromeAlpha on CLOSING, pre-warm and retain underlay blur, and freeze non-proxied source top chrome`() {
+        // 1. Detail topChromeAlpha stays 1f throughout CLOSING (prevents 968x124 offscreen alloc + 540x1170 re-dirty)
+        assertEquals(0f, resolveAlbumZoomDetailTopChromeAlpha(false, false, false, 0.7f), 1e-5f)
+        assertEquals(1f, resolveAlbumZoomDetailTopChromeAlpha(true, true, false, 0.2f), 1e-5f)
+        assertEquals(1f, resolveAlbumZoomDetailTopChromeAlpha(true, false, true, 0.35f), 1e-5f)
+        assertEquals(0.42f, resolveAlbumZoomDetailTopChromeAlpha(true, false, false, 0.42f), 1e-5f)
+
+        // 2. Underlay blur pre-warms strictly during settled predictive-back lead-in and retains across Frame 0 -> Frame 1
+        assertTrue(
+            shouldPreWarmAlbumZoomUnderlayBlur(
+                supportsBlur = true, isActive = true, phase = JellyZoomPhase.SETTLED,
+                hasPredictiveBackPreCapturedFrame = true, isHandingOffToNavPush = false,
+                isOffscreenDissolving = false, isUserScrolling = false, progress = 1f, dissolveAlpha = 1f,
+            ),
+        )
+        assertFalse(
+            shouldPreWarmAlbumZoomUnderlayBlur(
+                supportsBlur = false, isActive = true, phase = JellyZoomPhase.SETTLED,
+                hasPredictiveBackPreCapturedFrame = true, isHandingOffToNavPush = false,
+                isOffscreenDissolving = false, isUserScrolling = false, progress = 1f, dissolveAlpha = 1f,
+            ),
+        )
+        assertFalse(
+            shouldPreWarmAlbumZoomUnderlayBlur(
+                supportsBlur = true, isActive = true, phase = JellyZoomPhase.SETTLED,
+                hasPredictiveBackPreCapturedFrame = false, isHandingOffToNavPush = false,
+                isOffscreenDissolving = false, isUserScrolling = false, progress = 1f, dissolveAlpha = 1f,
+            ),
+        )
+        assertFalse(
+            shouldPreWarmAlbumZoomUnderlayBlur(
+                supportsBlur = true, isActive = true, phase = JellyZoomPhase.CLOSING,
+                hasPredictiveBackPreCapturedFrame = true, isHandingOffToNavPush = false,
+                isOffscreenDissolving = false, isUserScrolling = false, progress = 1f, dissolveAlpha = 1f,
+            ),
+        )
+        // Retain across Commit Frame 0 (p = 0.985 >= 0.90, isBlurActive = false, isPreWarm = false)
+        assertTrue(
+            shouldRetainAlbumZoomUnderlayBlurSnapshot(
+                isBlurActive = false, isPreWarm = false, supportsBlur = true, isActive = true,
+                phase = JellyZoomPhase.CLOSING, isUserScrolling = false, progress = 0.985f,
+            ),
+        )
+        // Release immediately on predictive-back cancel (SETTLED, isPreWarm = false) or user scroll or close tail
+        assertFalse(
+            shouldRetainAlbumZoomUnderlayBlurSnapshot(
+                isBlurActive = false, isPreWarm = false, supportsBlur = true, isActive = true,
+                phase = JellyZoomPhase.SETTLED, isUserScrolling = false, progress = 1f,
+            ),
+        )
+        assertFalse(
+            shouldRetainAlbumZoomUnderlayBlurSnapshot(
+                isBlurActive = false, isPreWarm = false, supportsBlur = true, isActive = true,
+                phase = JellyZoomPhase.CLOSING, isUserScrolling = true, progress = 0.985f,
+            ),
+        )
+        assertFalse(
+            shouldRetainAlbumZoomUnderlayBlurSnapshot(
+                isBlurActive = false, isPreWarm = false, supportsBlur = true, isActive = true,
+                phase = JellyZoomPhase.CLOSING, isUserScrolling = false, progress = 0.15f,
+            ),
+        )
+
+        // 3. shouldFreezeSourceTopChromeBackdrop also freezes when tapped card sits BELOW top bar (non-proxied)
+        val clock = ManualFrameClock()
+        val (controller, scope) = createController(clock)
+        try {
+            val libraryKey = AlbumZoomTopChromeKey()
+            val album = testAlbum("alb-below-bar")
+            val belowBarRect = Rect(40f, 520f, 500f, 980f)
+            val anchor = AlbumZoomAnchor(
+                sourceKey = "library_all_alb-below-bar",
+                boundsInRoot = belowBarRect,
+                topChromeKey = libraryKey,
+            )
+            controller.isHostComposed = true
+            controller.open(album, anchor)
+            assertTrue(controller.shouldFreezeSourceTopChromeBackdrop(libraryKey))
+            clock.advanceFrames(120)
+            controller.dismissWithSpring()
+            assertEquals(JellyZoomPhase.CLOSING, controller.phase)
+            assertTrue(controller.shouldFreezeSourceTopChromeBackdrop(libraryKey))
+            controller.updateLiveSourceBounds(anchor.sourceKey, Rect(40f, 560f, 500f, 1020f))
+            assertFalse(controller.shouldFreezeSourceTopChromeBackdrop(libraryKey))
+        } finally {
+            scope.cancel()
+        }
+    }
 }

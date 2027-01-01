@@ -387,7 +387,7 @@ class AlbumZoomController(
      * blanking the tapped card never mutates the live `RenderNode` behind `<`, `排序`, or `[☆|•••]`.
      */
     fun shouldFreezeSourceTopChromeBackdrop(key: AlbumZoomTopChromeKey): Boolean =
-        shouldProxySourceTopChrome(key) && !hasActiveSourceScrolled()
+        isHostComposed && isActive && !isHandingOffToNavPush && activeAnchor?.topChromeKey == key && !hasActiveSourceScrolled()
 
     /**
      * Draw-phase Snapshot-backed gate deciding whether a source screen's local top-bar

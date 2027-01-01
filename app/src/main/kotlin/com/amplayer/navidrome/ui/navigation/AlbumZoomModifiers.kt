@@ -20,6 +20,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.CompositingStrategy as GraphicsCompositingStrategy
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.scale
@@ -233,117 +234,69 @@ fun Modifier.albumZoomSourceTopChrome(
         .onGloballyPositioned { coords ->
             if (coords.isAttached) {
                 val rawPos = coords.positionInRoot()
-                val pos = if (
-                    anchorRegistry != null &&
-                    kotlin.math.abs(anchorRegistry.currentUnderlayScale - 1f) > 1e-4f
-                ) {
-                    unscalePointAroundPivot(
-                        point = rawPos,
-                        pivot = anchorRegistry.underlayPivotInRoot,
-                        scale = anchorRegistry.currentUnderlayScale,
-                    )
+                val pos = if (anchorRegistry != null && abs(anchorRegistry.currentUnderlayScale - 1f) > 1e-4f) {
+                    unscalePointAroundPivot(rawPos, anchorRegistry.underlayPivotInRoot, anchorRegistry.currentUnderlayScale)
                 } else {
-                    unscalePointAroundPivot(
-                        point = rawPos,
-                        pivot = zoomController.underlayPivotInRoot,
-                        scale = zoomController.currentUnderlayScale,
-                    )
+                    unscalePointAroundPivot(rawPos, zoomController.underlayPivotInRoot, zoomController.currentUnderlayScale)
                 }
-                if (pos.x.isFinite() && pos.y.isFinite() && chromeState.originInRoot != pos) {
-                    chromeState.originInRoot = pos
-                }
+                if (pos.x.isFinite() && pos.y.isFinite() &&
+                    (abs(chromeState.originInRoot.x - pos.x) > 0.5f || abs(chromeState.originInRoot.y - pos.y) > 0.5f)
+                ) chromeState.originInRoot = pos
             }
         }
         .drawWithCache {
-            val widthPx = size.width.roundToInt()
-            val heightPx = size.height.roundToInt()
-            val currentSize = IntSize(widthPx, heightPx)
+            val widthPx = size.width.roundToInt(); val heightPx = size.height.roundToInt(); val currentSize = IntSize(widthPx, heightPx)
             onDrawWithContent {
                 val mochiReg = mochiCardRegistry
                 if (mochiReg != null && mochiReg.shouldProxyTopChrome(key)) {
-                    if (mochiReg.currentTopChromeAlpha() <= 0.001f) {
-                        return@onDrawWithContent
-                    }
+                    if (mochiReg.currentTopChromeAlpha() <= 0.001f) return@onDrawWithContent
                     if (widthPx > 0 && heightPx > 0) {
                         if (!chromeState.hasRecorded || chromeState.recordedSize != currentSize) {
-                            chromeLayer.record(size = currentSize) {
-                                this@onDrawWithContent.drawContent()
-                            }
-                            chromeState.recordedSize = currentSize
-                            chromeState.hasRecorded = true
+                            chromeLayer.record(size = currentSize) { this@onDrawWithContent.drawContent() }
+                            chromeState.recordedSize = currentSize; chromeState.hasRecorded = true
                         }
                         return@onDrawWithContent
                     }
                 }
                 val registry = anchorRegistry
                 if (registry != null && registry.shouldProxyTopChrome(key)) {
-                    val proxyAlpha = registry.currentTopChromeAlpha()
-                    if (proxyAlpha <= 0.001f) {
-                        return@onDrawWithContent
-                    }
+                    if (registry.currentTopChromeAlpha() <= 0.001f) return@onDrawWithContent
                     registry.observeTopChromeMotionFrame()
                     if (widthPx > 0 && heightPx > 0) {
-                        chromeLayer.record(size = currentSize) {
-                            this@onDrawWithContent.drawContent()
-                        }
+                        chromeLayer.record(size = currentSize) { this@onDrawWithContent.drawContent() }
                         chromeState.recordedSize = currentSize
-                        if (!chromeState.hasRecorded) {
-                            chromeState.hasRecorded = true
-                        }
+                        if (!chromeState.hasRecorded) chromeState.hasRecorded = true
                         return@onDrawWithContent
                     }
                 }
                 if (!zoomController.shouldProxySourceTopChrome(key)) {
                     if (widthPx > 0 && heightPx > 0) {
-                        chromeLayer.record(size = currentSize) {
-                            this@onDrawWithContent.drawContent()
-                        }
+                        chromeLayer.record(size = currentSize) { this@onDrawWithContent.drawContent() }
                         chromeState.recordedSize = currentSize
-                        if (!chromeState.hasRecorded) {
-                            chromeState.hasRecorded = true
-                        }
-                        val bottomInRoot = chromeState.originInRoot.y + heightPx.toFloat()
+                        if (!chromeState.hasRecorded) chromeState.hasRecorded = true
+                        val bottomInRoot = Snapshot.withoutReadObservation { chromeState.originInRoot.y } + heightPx.toFloat()
                         anchorRegistry?.updateTopChromeBottom(key = key, bottomInRoot = bottomInRoot)
                         mochiCardRegistry?.updateTopChromeBottom(key = key, bottomInRoot = bottomInRoot)
                         drawLayer(chromeLayer)
-                    } else {
-                        drawContent()
-                    }
+                    } else drawContent()
                     return@onDrawWithContent
                 }
-                val proxyAlpha = zoomController.currentSourceTopChromeAlpha()
-                if (proxyAlpha <= 0.001f) {
-                    return@onDrawWithContent
-                }
+                if (zoomController.currentSourceTopChromeAlpha() <= 0.001f) return@onDrawWithContent
                 val isTransitioning = zoomController.isTransitioning
                 val isBackdropFrozen = zoomController.shouldFreezeSourceTopChromeBackdrop(key)
                 if (isTransitioning && !isBackdropFrozen) {
-                    // Observe fling-return offset, async painter arrival, and hero measurement only
-                    // when the top-bar backdrop is live (not frozen), avoiding 120Hz re-recording.
-                    @Suppress("UNUSED_VARIABLE")
-                    val observedOffset = zoomController.offsetPx
-                    @Suppress("UNUSED_VARIABLE")
-                    val observedPainter = zoomController.activeCoverPainter
-                    @Suppress("UNUSED_VARIABLE")
-                    val observedHeroBounds = zoomController.heroArtworkBoundsInRoot
+                    @Suppress("UNUSED_VARIABLE") val observedOffset = zoomController.offsetPx
+                    @Suppress("UNUSED_VARIABLE") val observedPainter = zoomController.activeCoverPainter
+                    @Suppress("UNUSED_VARIABLE") val observedHeroBounds = zoomController.heroArtworkBoundsInRoot
                 }
-                if (
-                    shouldReRecordProxiedTopChrome(
-                        hasRecorded = chromeState.hasRecorded,
-                        recordedSize = chromeState.recordedSize,
-                        currentSize = currentSize,
-                        hasScrolledSource = zoomController.hasActiveSourceScrolled(),
-                        isTransitioning = isTransitioning,
-                        isBackdropFrozen = isBackdropFrozen,
+                if (shouldReRecordProxiedTopChrome(
+                        chromeState.hasRecorded, chromeState.recordedSize, currentSize,
+                        zoomController.hasActiveSourceScrolled(), isTransitioning, isBackdropFrozen,
                     )
                 ) {
-                    chromeLayer.record(size = currentSize) {
-                        this@onDrawWithContent.drawContent()
-                    }
+                    chromeLayer.record(size = currentSize) { this@onDrawWithContent.drawContent() }
                     chromeState.recordedSize = currentSize
-                    if (!chromeState.hasRecorded) {
-                        chromeState.hasRecorded = true
-                    }
+                    if (!chromeState.hasRecorded) chromeState.hasRecorded = true
                 }
             }
         }
@@ -394,28 +347,37 @@ internal fun shouldRecordAlbumZoomUnderlayBlurSnapshot(
 ): Boolean = isBlurActive && hasBlurEffect && currentSize.width > 1 && currentSize.height > 1 &&
     (!hasRecorded || recordedSize != currentSize || recordedContentKey != effectiveKey)
 
+internal fun shouldPreWarmAlbumZoomUnderlayBlur(
+    supportsBlur: Boolean, isActive: Boolean, phase: JellyZoomPhase, hasPredictiveBackPreCapturedFrame: Boolean,
+    isHandingOffToNavPush: Boolean, isOffscreenDissolving: Boolean, isUserScrolling: Boolean,
+    progress: Float, dissolveAlpha: Float,
+): Boolean = supportsBlur && isActive && phase == JellyZoomPhase.SETTLED && hasPredictiveBackPreCapturedFrame &&
+    !isHandingOffToNavPush && !isOffscreenDissolving && !isUserScrolling &&
+    progress.isFinite() && progress >= 0.99f && dissolveAlpha.isFinite() && dissolveAlpha >= 0.99f
+
+internal fun shouldRetainAlbumZoomUnderlayBlurSnapshot(
+    isBlurActive: Boolean, isPreWarm: Boolean, supportsBlur: Boolean, isActive: Boolean,
+    phase: JellyZoomPhase, isUserScrolling: Boolean, progress: Float,
+): Boolean = isBlurActive || isPreWarm || (
+    supportsBlur && isActive && phase == JellyZoomPhase.CLOSING && !isUserScrolling && progress.isFinite() && progress >= 0.90f
+)
+
 @Stable
 private class AlbumZoomUnderlayBlurState {
     var hasRecorded: Boolean by mutableStateOf(false)
-    var recordedSize: IntSize = IntSize.Zero
-    var recordedLowSize: IntSize = IntSize.Zero
-    var recordedContentKey: Any? = null
+    var recordedSize: IntSize = IntSize.Zero; var recordedLowSize: IntSize = IntSize.Zero; var recordedContentKey: Any? = null
 }
 
 /**
  * Single-capture `1/4x` cached underlay blur overlay for Layer 0 during [AlbumZoom] flights:
- * records Layer 0 once into a tiny `Offscreen` `outerLayer` (0 `RenderEffect` on replay) and
- * crossfades via pure GPU `graphicsLayer { alpha }`, eliminating 65× per-frame `drawContent()`
- * + Gaussian blur passes across `CLOSING`.
+ * pre-warms during predictive-back lead-in, retains across Commit Frame 0 -> Frame 1, and
+ * crossfades via `ModulateAlpha` (0 `1080x2340` Offscreen FBOs, 0 `RenderEffect` on replay).
  */
 @Composable
 internal fun AlbumZoomUnderlayBlurOverlay(
-    albumZoomController: AlbumZoomController,
-    reduceMotion: Boolean,
-    isUserScrollingProvider: () -> Boolean,
-    contentKey: Any?,
-    modifier: Modifier = Modifier,
-    content: @Composable BoxScope.() -> Unit,
+    albumZoomController: AlbumZoomController, reduceMotion: Boolean,
+    isUserScrollingProvider: () -> Boolean, contentKey: Any?,
+    modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit,
 ) {
     val supportsBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !reduceMotion
     val density = LocalDensity.current
@@ -430,20 +392,36 @@ internal fun AlbumZoomUnderlayBlurOverlay(
         derivedStateOf {
             if (!supportsBlur || isUserScrollingProvider()) false
             else computeEffectiveAlbumZoomUnderlayBlurDp(
-                isActive = albumZoomController.isActive, phase = albumZoomController.phase,
-                isHandingOffToNavPush = albumZoomController.isHandingOffToNavPush,
-                progress = albumZoomController.effectiveVisualProgress, dissolveAlpha = albumZoomController.dissolveAlpha,
-                reduceMotion = reduceMotion, retiringUnderlayFactor = albumZoomController.maxRetiringUnderlayFactor,
-                isOffscreenDissolving = albumZoomController.isOffscreenDissolving, offsetPx = albumZoomController.offsetPx,
+                albumZoomController.isActive, albumZoomController.phase, albumZoomController.isHandingOffToNavPush,
+                albumZoomController.effectiveVisualProgress, albumZoomController.dissolveAlpha, reduceMotion,
+                albumZoomController.maxRetiringUnderlayFactor, albumZoomController.isOffscreenDissolving, albumZoomController.offsetPx,
             ) > 0.05f
+        }
+    }
+    val isPreWarm by remember(albumZoomController, supportsBlur) {
+        derivedStateOf {
+            shouldPreWarmAlbumZoomUnderlayBlur(
+                supportsBlur, albumZoomController.isActive, albumZoomController.phase,
+                albumZoomController.hasPredictiveBackPreCapturedFrame, albumZoomController.isHandingOffToNavPush,
+                albumZoomController.isOffscreenDissolving, isUserScrollingProvider(),
+                albumZoomController.effectiveVisualProgress, albumZoomController.dissolveAlpha,
+            )
+        }
+    }
+    val shouldRetain by remember(albumZoomController, supportsBlur) {
+        derivedStateOf {
+            shouldRetainAlbumZoomUnderlayBlurSnapshot(
+                isBlurActive, isPreWarm, supportsBlur, albumZoomController.isActive,
+                albumZoomController.phase, isUserScrollingProvider(), albumZoomController.effectiveVisualProgress,
+            )
         }
     }
     val effectiveKey = contentKey to albumZoomController.openSessionId
     SideEffect {
-        if (!isBlurActive || blurState.recordedContentKey != effectiveKey) {
+        if (!shouldRetain || blurState.recordedContentKey != effectiveKey) {
             blurState.hasRecorded = false; blurState.recordedSize = IntSize.Zero
             blurState.recordedLowSize = IntSize.Zero; blurState.recordedContentKey = effectiveKey
-            if (!isBlurActive && innerLayer.renderEffect != null) innerLayer.renderEffect = null
+            if (!shouldRetain && innerLayer.renderEffect != null) innerLayer.renderEffect = null
         }
     }
     Box(modifier = modifier.fillMaxSize()) {
@@ -454,7 +432,7 @@ internal fun AlbumZoomUnderlayBlurOverlay(
                     drawContent()
                     val alreadyRecorded = Snapshot.withoutReadObservation { blurState.hasRecorded }
                     if (shouldRecordAlbumZoomUnderlayBlurSnapshot(
-                            isBlurActive, blurEffect != null, currentSize, alreadyRecorded,
+                            isBlurActive || isPreWarm, blurEffect != null, currentSize, alreadyRecorded,
                             blurState.recordedSize, blurState.recordedContentKey, effectiveKey,
                         )
                     ) {
@@ -471,23 +449,22 @@ internal fun AlbumZoomUnderlayBlurOverlay(
             },
             content = content,
         )
-        if (isBlurActive) {
+        if (shouldRetain) {
             Box(
                 modifier = Modifier.fillMaxSize().graphicsLayer {
-                    val blurDp = computeEffectiveAlbumZoomUnderlayBlurDp(
-                        isActive = albumZoomController.isActive, phase = albumZoomController.phase,
-                        isHandingOffToNavPush = albumZoomController.isHandingOffToNavPush,
-                        progress = albumZoomController.effectiveVisualProgress, dissolveAlpha = albumZoomController.dissolveAlpha,
-                        reduceMotion = reduceMotion, retiringUnderlayFactor = albumZoomController.maxRetiringUnderlayFactor,
-                        isOffscreenDissolving = albumZoomController.isOffscreenDissolving, offsetPx = albumZoomController.offsetPx,
-                    )
-                    alpha = computeAlbumZoomUnderlayBlurOverlayAlpha(blurDp, isUserScrollingProvider())
+                    compositingStrategy = GraphicsCompositingStrategy.ModulateAlpha
+                    alpha = if (isPreWarm) 1f else {
+                        val blurDp = computeEffectiveAlbumZoomUnderlayBlurDp(
+                            albumZoomController.isActive, albumZoomController.phase, albumZoomController.isHandingOffToNavPush,
+                            albumZoomController.effectiveVisualProgress, albumZoomController.dissolveAlpha, reduceMotion,
+                            albumZoomController.maxRetiringUnderlayFactor, albumZoomController.isOffscreenDissolving, albumZoomController.offsetPx,
+                        )
+                        computeAlbumZoomUnderlayBlurOverlayAlpha(blurDp, isUserScrollingProvider())
+                    }
                 }.drawBehind {
                     val low = blurState.recordedLowSize
                     if (blurState.hasRecorded && low.width > 0 && low.height > 0) {
-                        scale(size.width / low.width.toFloat(), size.height / low.height.toFloat(), pivot = Offset.Zero) {
-                            drawLayer(outerLayer)
-                        }
+                        scale(size.width / low.width.toFloat(), size.height / low.height.toFloat(), pivot = Offset.Zero) { drawLayer(outerLayer) }
                     }
                 },
             )
