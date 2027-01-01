@@ -269,6 +269,7 @@ class LibraryBrowseFullCatalogSyncTest {
             val bgSongStarted = CompletableDeferred<Unit>()
             val bgSongCancelled = CompletableDeferred<Unit>()
             val bgAlbumStarted = CompletableDeferred<Unit>()
+            val bgAlbumFinished = CompletableDeferred<Unit>()
             val forcedSongDone = CompletableDeferred<Unit>()
             var albumCancelled = false
             val holdAlbum = CompletableDeferred<Unit>()
@@ -298,6 +299,8 @@ class LibraryBrowseFullCatalogSyncTest {
                     } catch (ce: CancellationException) {
                         albumCancelled = true
                         throw ce
+                    } finally {
+                        bgAlbumFinished.complete(Unit)
                     }
                     Result.success(5)
                 },
@@ -306,15 +309,16 @@ class LibraryBrowseFullCatalogSyncTest {
             val vm = createViewModel(vmScope, serverRepo, repo, FakeOtherCacheRepository())
 
             // Album sync starts first while song sync is waiting on albumJob.join()
-            withTimeout(3_000L) { bgAlbumStarted.await() }
+            withTimeout(10_000L) { bgAlbumStarted.await() }
 
             // Forced song refresh cancels background song sync without cancelling album sync!
             vm.refreshAllSongs(force = true)
-            withTimeout(3_000L) { forcedSongDone.await() }
+            withTimeout(10_000L) { forcedSongDone.await() }
 
             assertTrue(recordedSongCalls.contains(Int.MAX_VALUE to true))
             assertTrue("Album sync must stay running during forced song refresh", !albumCancelled)
             holdAlbum.complete(Unit)
+            withTimeout(10_000L) { bgAlbumFinished.await() }
             // Background song sync was cancelled so it must not start after album sync finishes
             assertTrue(!bgSongStarted.isCompleted)
         } finally {

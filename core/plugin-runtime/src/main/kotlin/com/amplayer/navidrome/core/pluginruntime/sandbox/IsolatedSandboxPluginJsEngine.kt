@@ -526,13 +526,13 @@ class IsolatedSandboxPluginJsEngine internal constructor(
 
     override fun cancelPluginTasks(pluginId: String) {
         httpProxy.cancelPlugin(pluginId)
-        activeEvalsByPlugin[pluginId]?.toList()?.forEach(::dispatchEvalCancellation)
         activeJobsByPlugin.remove(pluginId)?.let { jobs ->
             synchronized(jobs) {
                 jobs.forEach { it.cancel() }
                 jobs.clear()
             }
         }
+        activeEvalsByPlugin[pluginId]?.toList()?.forEach(::dispatchEvalCancellation)
     }
 
     override fun cancelAll() {

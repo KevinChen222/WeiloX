@@ -90,8 +90,8 @@ internal class CatalogSyncAndLocalCoordinator(
     private var directoryMetadataSyncJob: Job? = null
     private var lastPluginSyncScopeKey: Triple<Long, ServerId, Long>? = null
 
-    private var fullSongSyncJob: Job? = null
-    private var fullAlbumSyncJob: Job? = null
+    @Volatile private var fullSongSyncJob: Job? = null
+    @Volatile private var fullAlbumSyncJob: Job? = null
     private var homeSectionDemandJob: Job? = null
 
     private val enabledHomeSectionsState = MutableStateFlow<Set<HomeSectionKey>>(HomeSectionKey.DefaultEnabled)
@@ -371,17 +371,17 @@ internal class CatalogSyncAndLocalCoordinator(
     fun launchFullCatalogSync(server: ServerConfig, epoch: Long) {
         if (!supportsRemoteFullCatalogSync(server) || !sessionCoordinator.isSessionCurrent(epoch, server.id)) return
         cancelFullCatalogSyncJobs()
-        val albumJob = scope.launch {
+        val albumJob = scope.launch(start = CoroutineStart.LAZY) {
             if (fullCatalogSyncStartupDelayMs > 0L) delay(fullCatalogSyncStartupDelayMs)
             if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
             libraryRepository.refreshAllAlbums(server.id, server.musicFolderId, maxAlbums = Int.MAX_VALUE)
         }
-        fullAlbumSyncJob = albumJob
-        fullSongSyncJob = scope.launch {
+        val songJob = scope.launch(start = CoroutineStart.LAZY) {
             albumJob.join()
             if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
             libraryRepository.refreshAllSongs(server.id, server.musicFolderId, maxSongs = Int.MAX_VALUE)
         }
+        fullAlbumSyncJob = albumJob; fullSongSyncJob = songJob; albumJob.start(); songJob.start()
     }
 
     fun cancelFullCatalogSyncJobs() {

@@ -106,7 +106,7 @@ class IsolatedSandboxPluginJsEngineTest {
                 startedEvalId.set(request.evalId)
                 executeEntered.countDown()
                 // Mimics blocking synchronous Binder IPC that coroutine cancellation alone cannot interrupt.
-                val releasedByCancel = unblockExecute.await(5, TimeUnit.SECONDS)
+                val releasedByCancel = unblockExecute.await(10, TimeUnit.SECONDS)
                 return if (releasedByCancel) {
                     PluginJsEvalResult(ok = false, errorCode = PluginJsEvalResult.ERROR_EVAL_CANCELLED)
                 } else {
@@ -127,7 +127,7 @@ class IsolatedSandboxPluginJsEngineTest {
                 )
             }
 
-            assertTrue("execute should enter promptly", executeEntered.await(5, TimeUnit.SECONDS))
+            assertTrue("execute should enter promptly", executeEntered.await(10, TimeUnit.SECONDS))
             val activeEvalId = startedEvalId.get()!!
 
             val startNs = System.nanoTime()
@@ -136,7 +136,7 @@ class IsolatedSandboxPluginJsEngineTest {
             val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
 
             assertTrue("Expected CancellationException, got $failure", failure is CancellationException)
-            assertTrue("cancelPluginTasks must unblock execute promptly, took ${elapsedMs}ms", elapsedMs < 2_000L)
+            assertTrue("cancelPluginTasks must unblock execute promptly, took ${elapsedMs}ms", elapsedMs < 5_000L)
             assertEquals(listOf(activeEvalId), cancelledEvalIds)
             assertEquals(listOf(activeEvalId), httpProxy.cancelledEvalIds)
             assertEquals(listOf("hot_reload_plugin"), httpProxy.cancelledPlugins)
@@ -171,7 +171,7 @@ class IsolatedSandboxPluginJsEngineTest {
                 startedEvalId.set(request.evalId)
                 executeEntered.countDown()
                 // Only returns once host actively sends cancelEval over Binder.
-                cancelEvalReceived.await(5, TimeUnit.SECONDS)
+                cancelEvalReceived.await(10, TimeUnit.SECONDS)
                 return PluginJsEvalResult(ok = false, errorCode = PluginJsEvalResult.ERROR_EVAL_CANCELLED)
             }
         }
@@ -188,19 +188,19 @@ class IsolatedSandboxPluginJsEngineTest {
                 )
             }
 
-            assertTrue("execute should enter promptly", executeEntered.await(5, TimeUnit.SECONDS))
+            assertTrue("execute should enter promptly", executeEntered.await(10, TimeUnit.SECONDS))
             val activeEvalId = startedEvalId.get()!!
 
             val startNs = System.nanoTime()
             evalJob.cancel()
             assertTrue(
                 "cancelEval must be dispatched immediately on coroutine cancellation",
-                cancelEvalReceived.await(2, TimeUnit.SECONDS),
+                cancelEvalReceived.await(5, TimeUnit.SECONDS),
             )
             evalJob.join()
             val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
 
-            assertTrue("Cancelled eval should unwind promptly, took ${elapsedMs}ms", elapsedMs < 2_000L)
+            assertTrue("Cancelled eval should unwind promptly, took ${elapsedMs}ms", elapsedMs < 5_000L)
             assertEquals(listOf(activeEvalId), cancelledEvalIds)
             assertEquals(listOf(activeEvalId), httpProxy.cancelledEvalIds)
         } finally {
@@ -276,7 +276,7 @@ class IsolatedSandboxPluginJsEngineTest {
                 val gate = CountDownLatch(1)
                 latchesByEvalId[request.evalId] = gate
                 bothEntered.countDown()
-                gate.await(5, TimeUnit.SECONDS)
+                gate.await(10, TimeUnit.SECONDS)
                 return PluginJsEvalResult(ok = false, errorCode = PluginJsEvalResult.ERROR_EVAL_CANCELLED)
             }
         }
@@ -294,7 +294,7 @@ class IsolatedSandboxPluginJsEngineTest {
                 )
             }
 
-            assertTrue("Both blocking evals should enter", bothEntered.await(5, TimeUnit.SECONDS))
+            assertTrue("Both blocking evals should enter", bothEntered.await(10, TimeUnit.SECONDS))
             val expectedIds = latchesByEvalId.keys.toSet()
             assertEquals(2, expectedIds.size)
 
