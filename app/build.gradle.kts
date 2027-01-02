@@ -43,8 +43,8 @@ android {
 
     defaultConfig {
         applicationId = "com.amplayer.navidrome"
-        versionCode = 160
-        versionName = "2.0.95"
+        versionCode = 161
+        versionName = "2.0.96"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
