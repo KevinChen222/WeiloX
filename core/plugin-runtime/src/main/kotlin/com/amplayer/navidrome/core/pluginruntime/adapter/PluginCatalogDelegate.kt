@@ -187,7 +187,7 @@ internal class PluginCatalogDelegate(
             )
         val declaredIsEnd = obj.bool("isEnd") ?: true
         val trackArray = (obj["musicList"] as? JsonArray) ?: (obj["data"] as? JsonArray) ?: JsonArray(emptyList())
-        val updatedAlbum = (obj["albumItem"] as? JsonObject)?.let { mapper.mapAlbum(serverId, it, fallback = album) } ?: album
+        val updatedAlbum = ((obj["albumItem"] as? JsonObject) ?: (obj["album"] as? JsonObject))?.let { mapper.mapAlbum(serverId, it, fallback = album) } ?: album
         val songs = trackArray.mapIndexedNotNull { idx, elem ->
             (elem as? JsonObject)?.let {
                 mapper.mapSong(

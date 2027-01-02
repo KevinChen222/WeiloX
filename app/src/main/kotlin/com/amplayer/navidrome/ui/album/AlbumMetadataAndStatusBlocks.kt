@@ -242,11 +242,17 @@ internal fun AlbumDetailFooterBlock(
     secondaryInk: Color,
     hairlineDivider: Color,
     actionCircleFill: Color,
+    hasMoreSongs: Boolean = false,
 ) {
     val context = LocalContext.current
-    val footerSummary = remember(songs, context) {
-        AlbumMetadataFormatter.formatAlbumFooterSummary(
-            songCount = songs.size,
+    val releaseDateLabel = remember(album.originalReleaseDate, album.year, context) {
+        AlbumDetailMetadataHelper.formatPrecisionReleaseDate(album, context)
+    }
+    val footerSummary = remember(songs, album.songCount, hasMoreSongs, context) {
+        AlbumMetadataFormatter.formatPagedAlbumFooterSummary(
+            loadedSongCount = songs.size,
+            albumTotalSongCount = album.songCount,
+            hasMoreSongs = hasMoreSongs,
             totalDurationMs = songs.sumOf { it.durationMs },
             context = context,
         )
@@ -254,111 +260,51 @@ internal fun AlbumDetailFooterBlock(
     val footerCopyright = remember(album.copyright) {
         AlbumMetadataFormatter.normalizeAlbumCopyright(album.copyright)
     }
-    val audiophileMeta = remember(album, songs) {
-        AlbumMetadataFormatter.resolveAudiophileMetadata(album, songs)
+    val releaseDetails = remember(album, songs, footerCopyright) {
+        AlbumDetailMetadataHelper.resolveAlbumReleaseDetails(album, songs, footerCopyright)
     }
     val copyrightInk = remember(secondaryInk) {
         secondaryInk.copy(alpha = (secondaryInk.alpha * 0.85f).coerceIn(0.38f, 0.58f))
     }
-    if (footerSummary.isNotEmpty() || footerCopyright != null || audiophileMeta.hasAny) {
+    val footerLabel = remember(releaseDateLabel, footerSummary) {
+        listOfNotNull(releaseDateLabel, footerSummary.takeIf { it.isNotEmpty() })
+            .joinToString(AlbumMetadataFormatter.METADATA_DOT_SEPARATOR)
+    }
+    if (releaseDateLabel != null || footerSummary.isNotEmpty() || footerCopyright != null || releaseDetails.hasAny) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(
-                    start = ALBUM_CONTENT_HORIZONTAL_PADDING,
-                    end = ALBUM_CONTENT_HORIZONTAL_PADDING,
-                    top = 2.dp,
-                ),
+                .testTag("album_detail_footer")
+                .automationTarget("library.album.detail.footer", AutomationTargetType.SECTION, label = footerLabel, value = footerLabel, interactive = false)
+                .padding(start = ALBUM_CONTENT_HORIZONTAL_PADDING, end = ALBUM_CONTENT_HORIZONTAL_PADDING, top = 2.dp),
         ) {
             AmHairlineDivider(color = hairlineDivider)
             Spacer(modifier = Modifier.height(14.dp))
+            if (releaseDateLabel != null) {
+                Text(
+                    text = releaseDateLabel,
+                    style = AmTheme.typography.caption1.copy(fontSize = 13.sp, lineHeight = 17.sp).tabularNumbers,
+                    color = secondaryInk,
+                    modifier = Modifier.testTag("album_detail_release_date"),
+                )
+                if (footerSummary.isNotEmpty()) Spacer(modifier = Modifier.height(2.dp))
+            }
             if (footerSummary.isNotEmpty()) {
                 Text(
                     text = footerSummary,
-                    style = AmTheme.typography.caption1.copy(
-                        fontSize = 13.sp,
-                        lineHeight = 17.sp,
-                    ).tabularNumbers,
+                    style = AmTheme.typography.caption1.copy(fontSize = 13.sp, lineHeight = 17.sp).tabularNumbers,
                     color = secondaryInk,
-                )
-            }
-            if (audiophileMeta.hasAny) {
-                Spacer(modifier = Modifier.height(8.dp))
-                AlbumAudiophileMetadataBlock(
-                    meta = audiophileMeta,
-                    badgeFill = actionCircleFill,
-                    primaryInk = primaryInk,
-                    secondaryInk = copyrightInk,
+                    modifier = Modifier.testTag("album_detail_footer_summary"),
                 )
             }
             if (footerCopyright != null) {
-                if (footerSummary.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                }
-                Text(
-                    text = footerCopyright,
-                    style = AmTheme.typography.caption1.copy(
-                        fontSize = 12.sp,
-                        lineHeight = 16.5.sp,
-                    ),
-                    color = copyrightInk,
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("album_detail_copyright"),
-                )
+                if (releaseDateLabel != null || footerSummary.isNotEmpty()) Spacer(modifier = Modifier.height(6.dp))
+                AlbumCopyrightBlock(copyright = footerCopyright, textColor = copyrightInk, actionColor = primaryInk)
             }
-        }
-    }
-}
-
-@Composable
-internal fun AlbumAudiophileMetadataBlock(
-    meta: AlbumMetadataFormatter.AudiophileMetadata,
-    badgeFill: Color,
-    primaryInk: Color,
-    secondaryInk: Color,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("album_detail_audiophile_meta"),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        meta.dynamicRangeDr?.let { dr ->
-            Text(
-                text = stringResource(R.string.album_meta_dr_badge, dr),
-                style = AmTheme.typography.badgeMicro.tabularNumbers.copy(
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                color = primaryInk,
-                modifier = Modifier
-                    .padding(bottom = 3.dp)
-                    .clip(AmHardwareShapes.Capsule)
-                    .background(badgeFill, AmHardwareShapes.Capsule)
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-                    .testTag("album_detail_dr_badge"),
-            )
-        }
-        val entries = listOfNotNull(
-            meta.recordLabel?.let { stringResource(R.string.album_meta_label) to it },
-            meta.catalogNumber?.let { stringResource(R.string.album_meta_catalog) to it },
-            meta.releaseVersion?.let { stringResource(R.string.album_meta_edition) to it },
-            meta.originalReleaseDate?.let { stringResource(R.string.album_meta_original_date) to it },
-            meta.musicBrainzId?.let { stringResource(R.string.album_meta_mbid) to it },
-        )
-        entries.forEach { (label, value) ->
-            Text(
-                text = "$label · $value",
-                style = AmTheme.typography.caption1.tabularNumbers.copy(
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                ),
-                color = secondaryInk,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (releaseDetails.hasAny) {
+                Spacer(modifier = Modifier.height(6.dp))
+                AlbumReleaseDetailsBlock(details = releaseDetails, badgeFill = actionCircleFill, primaryInk = primaryInk, secondaryInk = copyrightInk)
+            }
         }
     }
 }
@@ -379,13 +325,25 @@ internal fun AlbumDescriptionBlock(
         fontWeight = FontWeight.Normal,
     )
 
+    val moreLabel = stringResource(R.string.bm_more)
+    val collapseLabel = stringResource(R.string.bm_collapse)
+    val canToggle = isTruncated || expanded
     Column(modifier = modifier) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("album_detail_description")
+                .automationTarget(
+                    id = "library.album.detail.description",
+                    type = AutomationTargetType.SECTION,
+                    label = description.take(120),
+                    selected = expanded,
+                    value = if (expanded) "expanded" else "collapsed",
+                    interactive = canToggle,
+                    onClick = if (canToggle) { { expanded = !expanded } } else null,
+                )
                 .clickable(
-                    enabled = isTruncated || expanded,
+                    enabled = canToggle,
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                 ) {
@@ -441,12 +399,20 @@ internal fun AlbumDescriptionBlock(
 
             if (showMoreButton) {
                 Text(
-                    text = stringResource(R.string.bm_more),
+                    text = moreLabel,
                     style = bodyStyle.copy(fontWeight = FontWeight.Bold),
                     color = actionColor,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .testTag("album_detail_description_more")
+                        .automationTarget(
+                            id = "library.album.detail.description.toggle",
+                            type = AutomationTargetType.BUTTON,
+                            label = moreLabel,
+                            selected = false,
+                            value = "collapsed",
+                            onClick = { expanded = true },
+                        )
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -460,12 +426,21 @@ internal fun AlbumDescriptionBlock(
 
         if (expanded) {
             Text(
-                text = stringResource(R.string.bm_collapse),
+                text = collapseLabel,
                 style = bodyStyle.copy(fontWeight = FontWeight.Bold),
                 color = actionColor,
                 modifier = Modifier
                     .align(Alignment.End)
                     .padding(top = 4.dp)
+                    .testTag("album_detail_description_collapse")
+                    .automationTarget(
+                        id = "library.album.detail.description.toggle",
+                        type = AutomationTargetType.BUTTON,
+                        label = collapseLabel,
+                        selected = true,
+                        value = "expanded",
+                        onClick = { expanded = false },
+                    )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,

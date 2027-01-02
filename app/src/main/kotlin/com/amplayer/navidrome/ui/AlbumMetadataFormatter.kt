@@ -11,6 +11,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.media.probe.AudioCodec
 import com.amplayer.navidrome.core.playback.media.probe.AudioTrackInfo
 import com.amplayer.navidrome.core.playback.media.probe.AudioTrackProfile
+import com.amplayer.navidrome.ui.album.AlbumDetailMetadataHelper
 import java.util.Locale
 
 /**
@@ -27,7 +28,6 @@ internal object AlbumMetadataFormatter {
     // `-` so genres like "R&B", "Rock & Roll", "Hip-Hop", and "K-Pop" remain intact.
     private val GENRE_DELIMITER_REGEX = Regex("""[/\uFF0F,\uFF0C;\uFF1B\u3001\u00B7\u2022|\u0000]+""")
     private val MULTIPLE_SPACES_REGEX = Regex("""\s+""")
-    private val MULTIPLE_NEWLINES_REGEX = Regex("""\n{3,}""")
 
     /** Caps header genres to 1 under dual quality badges so metadata fits without truncation. */
     fun resolveAlbumHeaderMaxGenres(qualityBadgeCount: Int): Int =
@@ -332,24 +332,16 @@ internal object AlbumMetadataFormatter {
      * Hi-Res Lossless when both apply; single badge otherwise).
      */
     fun resolveAlbumQualityBadges(
-        songs: List<Song>,
-        probedTracksBySongId: Map<String, AudioTrackInfo> = emptyMap(),
-        album: Album? = null,
+        songs: List<Song>, probedTracksBySongId: Map<String, AudioTrackInfo> = emptyMap(), album: Album? = null,
     ): List<AudioQualityBadge> = AlbumQualityBadgeResolver.resolve(
-        songs = songs,
-        primaryResolvedBadge = resolveAlbumQualityBadge(songs, probedTracksBySongId),
-        probedTracksBySongId = probedTracksBySongId,
-        album = album,
+        songs = songs, primaryResolvedBadge = resolveAlbumQualityBadge(songs, probedTracksBySongId),
+        probedTracksBySongId = probedTracksBySongId, album = album,
     )
 
     fun resolveAlbumQualityBadges(
-        songs: List<Song>,
-        primaryResolvedBadge: AudioQualityBadge?,
-        album: Album? = null,
+        songs: List<Song>, primaryResolvedBadge: AudioQualityBadge?, album: Album? = null,
     ): List<AudioQualityBadge> = AlbumQualityBadgeResolver.resolve(
-        songs = songs,
-        primaryResolvedBadge = primaryResolvedBadge,
-        album = album,
+        songs = songs, primaryResolvedBadge = primaryResolvedBadge, album = album,
     )
 
     /** Maps an [AudioQualityBadge] to its localized compact album metadata label. */
@@ -409,19 +401,22 @@ internal object AlbumMetadataFormatter {
         ) ?: if (songCount == 1) "1 Song · About $totalMinutes min" else "$songCount Songs · About $totalMinutes min"
     }
 
-    /**
-     * Normalizes optional album editorial description text for the collapsible 2-line preview,
-     * returning `null` when empty or whitespace-only.
-     */
-    fun normalizeAlbumDescription(rawDescription: String?): String? {
-        if (rawDescription.isNullOrBlank()) return null
-        val normalized = rawDescription
-            .replace("\r\n", "\n")
-            .replace('\r', '\n')
-            .trim()
-            .replace(MULTIPLE_NEWLINES_REGEX, "\n\n")
-        return normalized.takeIf { it.isNotBlank() }
-    }
+    fun formatPagedAlbumFooterSummary(
+        loadedSongCount: Int, albumTotalSongCount: Int, hasMoreSongs: Boolean,
+        totalDurationMs: Long, context: Context? = null,
+    ): String = AlbumDetailMetadataHelper.formatPagedAlbumFooterSummary(
+        loadedSongCount, albumTotalSongCount, hasMoreSongs, totalDurationMs, context,
+    )
+
+    fun resolveAlbumExplicit(album: Album, songs: List<Song>): Boolean =
+        AlbumDetailMetadataHelper.resolveAlbumExplicit(album.isExplicit, songs)
+
+    fun deduplicateRecordLabelAgainstCopyright(recordLabel: String?, copyright: String?): String? =
+        AlbumDetailMetadataHelper.deduplicateRecordLabelAgainstCopyright(recordLabel, copyright)
+
+    /** Normalizes optional album description (safe HTML entity/tag cleanup); null when blank. */
+    fun normalizeAlbumDescription(rawDescription: String?): String? =
+        AlbumDetailMetadataHelper.normalizeAlbumDescriptionHtml(rawDescription)
 
     /**
      * Normalizes optional album copyright tag text for the bottom footer below the track count &
@@ -461,7 +456,8 @@ internal object AlbumMetadataFormatter {
 
     fun resolveAudiophileMetadata(album: Album, songs: List<Song>): AudiophileMetadata {
         fun clean(raw: String?): String? = raw?.trim()?.takeIf { it.isNotEmpty() }
-        val label = clean(album.recordLabel) ?: songs.firstNotNullOfOrNull { clean(it.recordLabel) }
+        val rawLabel = clean(album.recordLabel) ?: songs.firstNotNullOfOrNull { clean(it.recordLabel) }
+        val label = deduplicateRecordLabelAgainstCopyright(rawLabel, album.copyright)
         val catalog = clean(album.catalogNumber) ?: songs.firstNotNullOfOrNull { clean(it.catalogNumber) }
         val version = clean(album.releaseVersion) ?: songs.firstNotNullOfOrNull { clean(it.releaseVersion) }
         val origDate = clean(album.originalReleaseDate) ?: songs.firstNotNullOfOrNull { clean(it.originalReleaseDate) }

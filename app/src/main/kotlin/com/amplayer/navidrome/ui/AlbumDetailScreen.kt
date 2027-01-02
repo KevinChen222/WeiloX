@@ -390,8 +390,8 @@ fun AlbumDetailScreen(
     val actionCircleFill = inkPalette.actionCircleFill
     val actionCircleBorder = inkPalette.actionCircleBorder
 
-    val normalizedDescription = remember(albumDescription) {
-        AlbumMetadataFormatter.normalizeAlbumDescription(albumDescription)
+    val normalizedDescription = remember(albumDescription, album?.description) {
+        AlbumMetadataFormatter.normalizeAlbumDescription(albumDescription ?: album?.description)
     }
     val pinnedTitleAlphaState = animateFloatAsState(
         targetValue = if (collapseState.isPinned) 1f else 0f,
@@ -693,12 +693,9 @@ fun AlbumDetailScreen(
 
                             item(key = "album_footer", contentType = "album_footer") {
                                 AlbumDetailFooterBlock(
-                                    album = album,
-                                    songs = songs,
-                                    primaryInk = primaryInk,
-                                    secondaryInk = secondaryInk,
-                                    hairlineDivider = hairlineDivider,
-                                    actionCircleFill = actionCircleFill,
+                                    album = album, songs = songs, primaryInk = primaryInk,
+                                    secondaryInk = secondaryInk, hairlineDivider = hairlineDivider,
+                                    actionCircleFill = actionCircleFill, hasMoreSongs = hasMoreSongs,
                                 )
                             }
                         }

@@ -122,13 +122,13 @@ internal class PluginEntityMapper(
             userRating = raw.int("userRating")?.takeIf { it in 1..5 },
             path = raw.str("path")?.takeIf { it.isNotBlank() },
             musicFolderId = raw.str("musicFolderId") ?: defaultAlbum?.musicFolderId,
-            isExplicit = raw.bool("isExplicit") ?: raw.bool("explicit") ?: false,
+            isExplicit = PluginAlbumMetadataParser.parseExplicitTriState(raw) ?: false,
             composers = PluginEntityRichMetadataMapper.parseStringList(raw["composers"]),
             createdAtEpochMs = PluginEntityRichMetadataMapper.parseTimestampMs(raw, "createdAtEpochMs", "createdAt", "created"),
             isHiRes = effectiveIsHiRes,
-            recordLabel = (raw.str("recordLabel") ?: raw.str("label")) ?: defaultAlbum?.recordLabel,
+            recordLabel = PluginAlbumMetadataParser.parseRecordLabel(raw) ?: defaultAlbum?.recordLabel,
             catalogNumber = raw.str("catalogNumber") ?: defaultAlbum?.catalogNumber,
-            releaseVersion = raw.str("releaseVersion") ?: defaultAlbum?.releaseVersion,
+            releaseVersion = PluginAlbumMetadataParser.parseReleaseVersion(raw) ?: defaultAlbum?.releaseVersion,
             originalReleaseDate = originalReleaseDate,
             musicBrainzId = raw.str("musicBrainzId"),
             bpm = raw.int("bpm")?.takeIf { it > 0 },
@@ -172,12 +172,10 @@ internal class PluginEntityMapper(
         val originalReleaseDate = parsedDate?.toIsoString() ?: fallback?.originalReleaseDate
         val songCount = (raw.int("worksNum") ?: raw.int("songCount") ?: raw.int("trackCount") ?: fallback?.songCount ?: 0)
             .coerceAtLeast(0)
-        val releaseTypes = PluginEntityRichMetadataMapper.parseReleaseTypes(raw["releaseTypes"])
-            .ifEmpty { fallback?.releaseTypes ?: persistentListOf() }
-        val genres = PluginEntityRichMetadataMapper.parseGenres(raw)
-            .ifEmpty { fallback?.genres ?: persistentListOf() }
-        val discTitles = PluginEntityRichMetadataMapper.parseDiscTitles(raw["discTitles"])
-            .ifEmpty { fallback?.discTitles ?: kotlinx.collections.immutable.persistentMapOf() }
+        val releaseTypes = PluginEntityRichMetadataMapper.parseReleaseTypes(raw["releaseTypes"]).ifEmpty { fallback?.releaseTypes ?: persistentListOf() }
+        val genres = PluginEntityRichMetadataMapper.parseGenres(raw).ifEmpty { fallback?.genres ?: persistentListOf() }
+        val discTitles = PluginEntityRichMetadataMapper.parseDiscTitles(raw["discTitles"]).ifEmpty { fallback?.discTitles ?: kotlinx.collections.immutable.persistentMapOf() }
+        val copyright = PluginAlbumMetadataParser.parseCopyright(raw) ?: fallback?.copyright
 
         return Album(
             id = id,
@@ -195,21 +193,21 @@ internal class PluginEntityMapper(
             durationSec = PluginEntityRichMetadataMapper.parseDurationSec(raw, fallback?.durationSec ?: 0),
             playCount = (raw.long("playCount") ?: fallback?.playCount ?: 0L).coerceAtLeast(0L),
             isStarred = PluginEntityRichMetadataMapper.parseStarredFlag(raw, fallback?.isStarred ?: false),
-            starredAtEpochMs = PluginEntityRichMetadataMapper.parseTimestampMs(raw, "starredAtEpochMs", "starredAt", "starred")
-                ?: fallback?.starredAtEpochMs,
-            createdAtEpochMs = PluginEntityRichMetadataMapper.parseTimestampMs(raw, "createdAtEpochMs", "createdAt", "created")
-                ?: fallback?.createdAtEpochMs,
+            starredAtEpochMs = PluginEntityRichMetadataMapper.parseTimestampMs(raw, "starredAtEpochMs", "starredAt", "starred") ?: fallback?.starredAtEpochMs,
+            createdAtEpochMs = PluginEntityRichMetadataMapper.parseTimestampMs(raw, "createdAtEpochMs", "createdAt", "created") ?: fallback?.createdAtEpochMs,
             isCompilation = raw.bool("isCompilation") ?: fallback?.isCompilation ?: false,
             discTitles = discTitles,
             musicFolderId = raw.str("musicFolderId") ?: fallback?.musicFolderId,
-            copyright = raw.str("copyright") ?: fallback?.copyright,
-            recordLabel = (raw.str("recordLabel") ?: raw.str("label")) ?: fallback?.recordLabel,
+            copyright = copyright,
+            recordLabel = PluginAlbumMetadataParser.parseRecordLabel(raw, copyright) ?: fallback?.recordLabel,
             catalogNumber = raw.str("catalogNumber") ?: fallback?.catalogNumber,
-            releaseVersion = raw.str("releaseVersion") ?: fallback?.releaseVersion,
+            releaseVersion = PluginAlbumMetadataParser.parseReleaseVersion(raw) ?: fallback?.releaseVersion,
             originalReleaseDate = originalReleaseDate,
             musicBrainzId = raw.str("musicBrainzId") ?: fallback?.musicBrainzId,
             sourcePayloadJson = payloadCodec.mergePayloadJson(raw, fallback?.sourcePayloadJson),
             releaseTypes = releaseTypes,
+            description = PluginAlbumMetadataParser.parseDescription(raw) ?: fallback?.description,
+            isExplicit = PluginAlbumMetadataParser.parseExplicitTriState(raw) ?: fallback?.isExplicit,
         )
     }
 

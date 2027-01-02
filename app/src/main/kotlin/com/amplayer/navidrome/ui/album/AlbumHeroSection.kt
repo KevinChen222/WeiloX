@@ -81,6 +81,7 @@ import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.AudioQualityBadge
+import com.amplayer.navidrome.core.model.ReleaseDateUtils
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.AlbumCacheConfirmOutcome
@@ -96,7 +97,6 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.Text
-import ui.feice.mochi.basic.Text as MochiText
 
 internal const val ALBUM_HERO_COVER_WIDTH_FRACTION: Float = 0.677f
 internal val ALBUM_CONTENT_HORIZONTAL_PADDING = 20.dp
@@ -269,19 +269,13 @@ internal fun AlbumHeroSection(
 
         Spacer(modifier = Modifier.height(22.dp))
 
-        MochiText(
-            text = album.title,
-            style = AmTheme.typography.title2.copy(
-                fontSize = 23.sp,
-                lineHeight = 28.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.3).sp,
-                textAlign = TextAlign.Center,
-            ),
-            color = primaryInk,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            minFontScale = 0.85f,
+        val isAlbumExplicit = remember(album.isExplicit, songs) {
+            AlbumMetadataFormatter.resolveAlbumExplicit(album, songs)
+        }
+        AlbumTitleWithExplicitBadge(
+            title = album.title,
+            isExplicit = isAlbumExplicit,
+            inkPalette = inkPalette,
         )
 
         Spacer(modifier = Modifier.height(3.dp))
@@ -327,7 +321,8 @@ internal fun AlbumHeroSection(
                 maxGenres = maxHeaderGenres,
             )
         }
-        val yearLabel = album.year?.takeIf { it > 0 }?.let { stringResource(R.string.bm_year_label, it) }
+        val resolvedYear = album.year?.takeIf { it > 0 } ?: ReleaseDateUtils.extractYear(album.originalReleaseDate)
+        val yearLabel = resolvedYear?.let { stringResource(R.string.bm_year_label, it) }
         AlbumHeroMetadataRowSlot(
             hasSongs = songs.isNotEmpty(),
             genreLabel = genreLabel,

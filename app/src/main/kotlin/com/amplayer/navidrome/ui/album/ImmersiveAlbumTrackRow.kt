@@ -418,15 +418,12 @@ internal fun ImmersiveAlbumTrackRow(
                 )
             }
             if (artistSubtitle == null) {
-                Text(
-                    text = song.title,
-                    style = AmTheme.typography.body.copy(
-                        fontSize = 16.sp,
-                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                    ),
-                    color = primaryColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                AlbumTrackTitleWithExplicitBadge(
+                    title = song.title,
+                    songId = song.id,
+                    isExplicit = song.isExplicit,
+                    isCurrent = isCurrent,
+                    primaryColor = primaryColor,
                     modifier = Modifier.weight(1f),
                 )
             } else {
@@ -436,15 +433,13 @@ internal fun ImmersiveAlbumTrackRow(
                         .padding(vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Text(
-                        text = song.title,
-                        style = AmTheme.typography.body.copy(
-                            fontSize = 16.sp,
-                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                        ),
-                        color = primaryColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    AlbumTrackTitleWithExplicitBadge(
+                        title = song.title,
+                        songId = song.id,
+                        isExplicit = song.isExplicit,
+                        isCurrent = isCurrent,
+                        primaryColor = primaryColor,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
                         text = artistSubtitle,

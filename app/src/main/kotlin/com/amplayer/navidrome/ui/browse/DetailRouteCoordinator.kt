@@ -485,39 +485,26 @@ internal class DetailRouteCoordinator(
             it.copy(isLoadingMoreSongs = true, songsLoadMoreError = null)
         }
         albumSongsLoadMoreJobs[key] = scope.launch {
-            val result = runSuspendCatching {
-                registry.getAlbumSongs(serverId = serverId, album = albumSeed, page = nextPage).getOrThrow()
-            }
+            val result = runSuspendCatching { registry.getAlbumSongs(serverId, albumSeed, nextPage).getOrThrow() }
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
             result.onSuccess { pageResult ->
-                val existingDetail = albumDetailCache.snapshot(key, AlbumWithSongs::album).detail
-                val existingSongs = existingDetail?.songs.orEmpty()
+                val latestSnapshot = albumDetailCache.snapshot(key, AlbumWithSongs::album)
+                val existingDetail = latestSnapshot.detail
                 val latestPagination = albumPaginationStates.value[key] ?: current
-                val (mergedSongs, nextPagination) = latestPagination.mergeSongsPageResult(
-                    existingSongs = existingSongs,
-                    pageResult = pageResult,
-                )
-                val baseAlbum = existingDetail?.album ?: albumSeed
-                val updatedSongCount = if (nextPagination.songsIsEnd) {
-                    mergedSongs.size
-                } else {
-                    maxOf(baseAlbum.songCount, mergedSongs.size)
+                val (mergedSongs, nextPagination) = latestPagination.mergeSongsPageResult(existingDetail?.songs.orEmpty(), pageResult)
+                val baseAlbum = when {
+                    existingDetail?.album != null && latestSnapshot.summary != null ->
+                        mergeAlbumMetadata(existingDetail.album, latestSnapshot.summary)
+                    existingDetail?.album != null -> existingDetail.album
+                    latestSnapshot.summary != null -> mergeAlbumMetadata(latestSnapshot.summary, albumSeed)
+                    else -> albumSeed
                 }
-                albumDetailCache.putDetail(
-                    key = key,
-                    detail = AlbumWithSongs(
-                        album = baseAlbum.copy(songCount = updatedSongCount),
-                        songs = mergedSongs,
-                    ),
-                    extractSummary = AlbumWithSongs::album,
-                )
+                val updatedSongCount = if (nextPagination.songsIsEnd) mergedSongs.size else maxOf(baseAlbum.songCount, mergedSongs.size)
+                albumDetailCache.putDetail(key, AlbumWithSongs(baseAlbum.copy(songCount = updatedSongCount), mergedSongs), AlbumWithSongs::album)
                 updateAlbumPaginationState(key) { nextPagination }
             }.onFailure { err ->
                 updateAlbumPaginationState(key) {
-                    it.copy(
-                        isLoadingMoreSongs = false,
-                        songsLoadMoreError = ErrorMessages.formatDetailLoadError(err, getString),
-                    )
+                    it.copy(isLoadingMoreSongs = false, songsLoadMoreError = ErrorMessages.formatDetailLoadError(err, getString))
                 }
             }
         }
@@ -560,26 +547,70 @@ internal class DetailRouteCoordinator(
 
     fun openAlbum(album: Album) {
         val key = DetailRouteKey(serverId = album.serverId, entityId = album.id)
-        albumDetailCache.seedSummary(key = key, summary = album, overwrite = false)
+        seedAlbumCache(key = key, incoming = album)
         launchAlbumRefresh(key = key)
     }
 
-    fun prepareAlbumById(
-        serverId: ServerId,
-        albumId: String,
-        fallbackSummary: Album? = null,
-    ) {
+    fun prepareAlbumById(serverId: ServerId, albumId: String, fallbackSummary: Album? = null) {
         val key = DetailRouteKey(serverId = serverId, entityId = albumId)
-        if (fallbackSummary != null) {
-            albumDetailCache.seedSummary(key = key, summary = fallbackSummary, overwrite = false)
-        }
+        if (fallbackSummary != null) seedAlbumCache(key = key, incoming = fallbackSummary)
         launchAlbumRefresh(key = key)
     }
 
     fun ensureAlbumPrepared(serverId: ServerId, albumId: String, fallbackSummary: Album? = null) {
         val key = DetailRouteKey(serverId = serverId, entityId = albumId)
-        if (fallbackSummary != null) albumDetailCache.seedSummary(key = key, summary = fallbackSummary, overwrite = false)
+        if (fallbackSummary != null) seedAlbumCache(key = key, incoming = fallbackSummary)
         launchAlbumRefresh(key)
+    }
+
+    private fun seedAlbumCache(key: DetailRouteKey, incoming: Album) {
+        synchronized(detailRefreshEngine.commitLock) {
+            albumDetailCache.seedOrMergeSummary(key = key, summary = incoming) { existing, next ->
+                val merged = mergeAlbumMetadata(primary = existing, fallback = next)
+                if (next.isStarred && !merged.isStarred) {
+                    merged.copy(isStarred = true, starredAtEpochMs = merged.starredAtEpochMs ?: next.starredAtEpochMs)
+                } else {
+                    merged
+                }
+            }
+            albumDetailCache.updateDetailIfPresent(key) { existingDetail ->
+                val upgraded = mergeAlbumMetadata(primary = existingDetail.album, fallback = incoming)
+                if (upgraded == existingDetail.album) existingDetail else existingDetail.copy(album = upgraded)
+            }
+        }
+    }
+
+    private fun mergeAlbumMetadata(primary: Album, fallback: Album): Album {
+        val resolvedTitle = if (primary.title.isNotBlank() && primary.title != primary.id) primary.title else fallback.title.ifBlank { primary.title }
+        return primary.copy(
+            title = resolvedTitle,
+            sortName = primary.sortName?.takeIf { it.isNotBlank() } ?: fallback.sortName,
+            displayArtist = primary.displayArtist.ifBlank { fallback.displayArtist },
+            artistId = primary.artistId?.takeIf { it.isNotBlank() } ?: fallback.artistId,
+            artists = primary.artists.ifEmpty { fallback.artists },
+            albumArtists = primary.albumArtists.ifEmpty { fallback.albumArtists },
+            coverArtId = primary.coverArtId?.takeIf { it.isNotBlank() } ?: fallback.coverArtId,
+            year = primary.year ?: fallback.year,
+            genres = primary.genres.ifEmpty { fallback.genres },
+            songCount = if (primary.songCount > 0) primary.songCount else fallback.songCount,
+            durationSec = if (primary.durationSec > 0) primary.durationSec else fallback.durationSec,
+            playCount = if (primary.playCount > 0L) primary.playCount else fallback.playCount,
+            starredAtEpochMs = primary.starredAtEpochMs ?: if (primary.isStarred) fallback.starredAtEpochMs else null,
+            createdAtEpochMs = primary.createdAtEpochMs ?: fallback.createdAtEpochMs,
+            isCompilation = primary.isCompilation || fallback.isCompilation,
+            discTitles = primary.discTitles.ifEmpty { fallback.discTitles },
+            musicFolderId = primary.musicFolderId ?: fallback.musicFolderId,
+            copyright = primary.copyright?.takeIf { it.isNotBlank() } ?: fallback.copyright,
+            recordLabel = primary.recordLabel?.takeIf { it.isNotBlank() } ?: fallback.recordLabel,
+            catalogNumber = primary.catalogNumber?.takeIf { it.isNotBlank() } ?: fallback.catalogNumber,
+            releaseVersion = primary.releaseVersion?.takeIf { it.isNotBlank() } ?: fallback.releaseVersion,
+            originalReleaseDate = primary.originalReleaseDate?.takeIf { it.isNotBlank() } ?: fallback.originalReleaseDate,
+            musicBrainzId = primary.musicBrainzId?.takeIf { it.isNotBlank() } ?: fallback.musicBrainzId,
+            sourcePayloadJson = primary.sourcePayloadJson?.takeIf { it.isNotBlank() } ?: fallback.sourcePayloadJson,
+            releaseTypes = primary.releaseTypes.ifEmpty { fallback.releaseTypes },
+            description = primary.description?.takeIf { it.isNotBlank() } ?: fallback.description,
+            isExplicit = primary.isExplicit ?: fallback.isExplicit,
+        )
     }
 
     fun refreshAlbumRoute(serverId: ServerId, albumId: String) {
@@ -713,46 +744,24 @@ internal class DetailRouteCoordinator(
         launchPlaylistRefresh(key = key)
     }
 
-    fun ensurePlaylistPrepared(serverId: ServerId, playlistId: String) {
+    fun ensurePlaylistPrepared(serverId: ServerId, playlistId: String) =
         launchPlaylistRefresh(DetailRouteKey(serverId = serverId, entityId = playlistId))
-    }
 
     fun refreshPlaylistRoute(serverId: ServerId, playlistId: String) {
-        if (isRemotePluginPlaylist(serverId, playlistId)) {
-            savedCheckCache.invalidate(serverId, PluginCollectionType.PLAYLIST, playlistId)
-        }
+        if (isRemotePluginPlaylist(serverId, playlistId)) savedCheckCache.invalidate(serverId, PluginCollectionType.PLAYLIST, playlistId)
         launchPlaylistRefresh(DetailRouteKey(serverId, playlistId), force = true)
     }
 
-    fun observePodcastRouteState(
-        serverId: ServerId,
-        podcastId: String,
-    ): StateFlow<RouteScopedDetailState<Podcast, PluginPodcastDetail>> {
+    fun observePodcastRouteState(serverId: ServerId, podcastId: String): StateFlow<RouteScopedDetailState<Podcast, PluginPodcastDetail>> {
         val key = DetailRouteKey(serverId = serverId, entityId = podcastId)
-        return podcastDetailCache.observe(
-            key = key,
-            scope = scope,
-            upstreamDetail = { flowOf(null) },
-            extractSummary = { it.podcast },
-            commitUpstreamDetail = {},
-        )
+        return podcastDetailCache.observe(key, scope, { flowOf(null) }, { it.podcast }, commitUpstreamDetail = {})
     }
 
-    fun observePluginPodcastPaginationState(
-        serverId: ServerId,
-        podcastId: String,
-    ): StateFlow<PluginTrackListPaginationState> {
-        val key = DetailRouteKey(serverId = serverId, entityId = podcastId)
-        return podcastPaginationStates.mapBrowseState { it[key] ?: PluginTrackListPaginationState() }
-    }
+    fun observePluginPodcastPaginationState(serverId: ServerId, podcastId: String): StateFlow<PluginTrackListPaginationState> =
+        podcastPaginationStates.mapBrowseState { it[DetailRouteKey(serverId, podcastId)] ?: PluginTrackListPaginationState() }
 
-    fun observePodcastSortOrder(
-        serverId: ServerId,
-        podcastId: String,
-    ): StateFlow<PodcastEpisodeSortOrder> {
-        val key = DetailRouteKey(serverId = serverId, entityId = podcastId)
-        return podcastSortOrders.mapBrowseState { it[key] ?: PodcastEpisodeSortOrder.NEWEST_FIRST }
-    }
+    fun observePodcastSortOrder(serverId: ServerId, podcastId: String): StateFlow<PodcastEpisodeSortOrder> =
+        podcastSortOrders.mapBrowseState { it[DetailRouteKey(serverId, podcastId)] ?: PodcastEpisodeSortOrder.NEWEST_FIRST }
 
     fun openPodcast(podcast: Podcast) {
         val resolvedServer = podcast.serverId ?: activeServer.value?.id ?: return
@@ -762,18 +771,10 @@ internal class DetailRouteCoordinator(
         launchPodcastRefresh(key = key)
     }
 
-    fun preparePodcastById(
-        serverId: ServerId,
-        podcastId: String,
-        fallbackPodcast: Podcast? = null,
-    ) {
+    fun preparePodcastById(serverId: ServerId, podcastId: String, fallbackPodcast: Podcast? = null) {
         val key = DetailRouteKey(serverId = serverId, entityId = podcastId)
         if (fallbackPodcast != null) {
-            val normalized = if (fallbackPodcast.serverId == null) {
-                fallbackPodcast.copy(serverId = serverId)
-            } else {
-                fallbackPodcast
-            }
+            val normalized = if (fallbackPodcast.serverId == null) fallbackPodcast.copy(serverId = serverId) else fallbackPodcast
             podcastDetailCache.seedSummary(key = key, summary = normalized, overwrite = false)
         }
         launchPodcastRefresh(key = key)
@@ -882,42 +883,27 @@ internal class DetailRouteCoordinator(
         },
         refresh = { serverId, albumId ->
             if (serverId.isPluginId && !usesRoomDetailMirror(serverId)) {
-                val seed = albumDetailCache.snapshot(key, AlbumWithSongs::album).summary
-                    ?: Album(id = albumId, serverId = serverId, title = albumId, displayArtist = "")
+                val snap = albumDetailCache.snapshot(key, AlbumWithSongs::album)
+                val seed = when {
+                    snap.detail?.album != null && snap.summary != null -> mergeAlbumMetadata(snap.detail.album, snap.summary)
+                    snap.detail?.album != null -> snap.detail.album
+                    snap.summary != null -> snap.summary
+                    else -> Album(id = albumId, serverId = serverId, title = albumId, displayArtist = "")
+                }
                 sourceRegistry?.getAlbumDetail(serverId, seed)?.map { raw ->
                     albumSongsLoadMoreJobs.remove(key)?.cancel()
-                    val initialPagination = PluginTrackListPaginationState.fromInitialAlbumDetail(raw)
-                    updateAlbumPaginationState(key) { initialPagination }
+                    updateAlbumPaginationState(key) { PluginTrackListPaginationState.fromInitialAlbumDetail(raw) }
                     val detail = raw.toAlbumWithSongs()
                     val lib = currentPluginLibraryState()
                     val isKnownSaved = lib.serverId == serverId && lib.isAlbumSaved(albumId)
-                    val checkedSaved = if (lib.serverId == serverId &&
-                        lib.isLoggedIn &&
-                        lib.capabilities.supportsCollectionSaveMutation
-                    ) {
-                        val savedKey = SavedCheckKey(
-                            serverId = serverId,
-                            authRevision = lib.authRevision,
-                            type = PluginCollectionType.ALBUM,
-                            entityId = albumId,
-                        )
-                        savedCheckCache.checkOrJoin(
-                            key = savedKey,
-                            ttlMs = CacheRuntimePolicy.ttlMs(CacheResourceKind.FAVORITES_AND_PLAYLISTS),
-                        ) {
-                            runSuspendCatching {
-                                sourceRegistry.checkCollectionSaved(serverId, PluginCollectionType.ALBUM, albumId).getOrNull()
-                            }.getOrNull()
+                    val checkedSaved = if (lib.serverId == serverId && lib.isLoggedIn && lib.capabilities.supportsCollectionSaveMutation) {
+                        val savedKey = SavedCheckKey(serverId, lib.authRevision, PluginCollectionType.ALBUM, albumId)
+                        savedCheckCache.checkOrJoin(savedKey, CacheRuntimePolicy.ttlMs(CacheResourceKind.FAVORITES_AND_PLAYLISTS)) {
+                            runSuspendCatching { sourceRegistry.checkCollectionSaved(serverId, PluginCollectionType.ALBUM, albumId).getOrNull() }.getOrNull()
                         }
-                    } else {
-                        null
-                    }
+                    } else null
                     val effectiveSaved = checkedSaved ?: (detail.album.isStarred || isKnownSaved)
-                    if (effectiveSaved != detail.album.isStarred) {
-                        detail.copy(album = detail.album.copy(isStarred = effectiveSaved))
-                    } else {
-                        detail
-                    }
+                    if (effectiveSaved != detail.album.isStarred) detail.copy(album = detail.album.copy(isStarred = effectiveSaved)) else detail
                 } ?: Result.failure(IllegalStateException("Plugin runtime unavailable"))
             } else {
                 libraryRepository.refreshAlbumDetail(serverId, albumId)
@@ -949,6 +935,18 @@ internal class DetailRouteCoordinator(
         starOverlay = albumStarOverlay,
         extractStarred = { it.album.isStarred },
         withStarred = { detail, starred -> detail.copy(album = detail.album.copy(isStarred = starred)) },
+        reconcileBeforeCommit = { incoming ->
+            val latestCached = albumDetailCache.snapshot(key, AlbumWithSongs::album).let { snap ->
+                when {
+                    snap.detail?.album != null && snap.summary != null -> mergeAlbumMetadata(snap.detail.album, snap.summary)
+                    else -> snap.detail?.album ?: snap.summary
+                }
+            }
+            if (latestCached == null) incoming
+            else mergeAlbumMetadata(incoming.album, latestCached).let { merged ->
+                if (merged == incoming.album) incoming else incoming.copy(album = merged)
+            }
+        },
         inMemoryFreshTtlMs = {
             if (!usesRoomDetailMirror(key.serverId)) CacheRuntimePolicy.ttlMs(CacheResourceKind.ALBUM_TRACKS) else 0L
         },

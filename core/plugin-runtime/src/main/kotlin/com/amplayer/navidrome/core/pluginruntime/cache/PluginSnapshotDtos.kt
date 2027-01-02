@@ -76,6 +76,15 @@ internal data class SnapshotAlbumDto(
     val isStarred: Boolean = false,
     val sourcePayloadJson: String? = null,
     val releaseTypes: List<String> = emptyList(),
+    val description: String? = null,
+    val isExplicit: Boolean? = null,
+    val genres: List<String> = emptyList(),
+    val copyright: String? = null,
+    val recordLabel: String? = null,
+    val catalogNumber: String? = null,
+    val releaseVersion: String? = null,
+    val isCompilation: Boolean = false,
+    val durationSec: Int = 0,
 ) {
     fun toDomain(serverId: ServerId): Album? {
         if (id.isBlank() || title.isBlank()) return null
@@ -90,11 +99,20 @@ internal data class SnapshotAlbumDto(
             }.toImmutableList(),
             coverArtId = coverArtId,
             year = year,
-            originalReleaseDate = originalReleaseDate,
+            genres = genres.toImmutableList(),
             songCount = songCount.coerceAtLeast(0),
+            durationSec = durationSec.coerceAtLeast(0),
             isStarred = isStarred,
+            isCompilation = isCompilation,
+            copyright = copyright,
+            recordLabel = recordLabel,
+            catalogNumber = catalogNumber,
+            releaseVersion = releaseVersion,
+            originalReleaseDate = originalReleaseDate,
             sourcePayloadJson = sourcePayloadJson,
             releaseTypes = releaseTypes.toImmutableList(),
+            description = description,
+            isExplicit = isExplicit,
         )
     }
 }
@@ -248,7 +266,7 @@ internal data class SnapshotShelfItemDto(
 ) {
     fun toDomain(serverId: ServerId): PluginShelfItem? = when (kind) {
         KIND_ALBUM -> album?.toDomain(serverId)?.let {
-            PluginShelfItem.AlbumItem(album = it, eyebrow = eyebrow, isExplicit = isExplicit)
+            PluginShelfItem.AlbumItem(album = it, eyebrow = eyebrow, isExplicit = isExplicit || it.isExplicit == true)
         }
         KIND_PLAYLIST -> playlist?.toDomain(serverId)?.let {
             PluginShelfItem.PlaylistItem(playlist = it, eyebrow = eyebrow, subtitleOverride = subtitleOverride, isExplicit = isExplicit)
@@ -367,6 +385,15 @@ internal fun Album.toDto(sanitize: (String?) -> String?): SnapshotAlbumDto = Sna
     isStarred = isStarred,
     sourcePayloadJson = sanitize(sourcePayloadJson),
     releaseTypes = releaseTypes.toList(),
+    description = description,
+    isExplicit = isExplicit,
+    genres = genres.toList(),
+    copyright = copyright,
+    recordLabel = recordLabel,
+    catalogNumber = catalogNumber,
+    releaseVersion = releaseVersion,
+    isCompilation = isCompilation,
+    durationSec = durationSec,
 )
 
 internal fun Playlist.toDto(sanitize: (String?) -> String?): SnapshotPlaylistDto = SnapshotPlaylistDto(

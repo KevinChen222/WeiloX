@@ -559,11 +559,32 @@ export interface MusicItem {
   /** Recommended in seconds (`<= 36000` treated as seconds; `> 36000` treated as milliseconds). */
   duration?: number;
   trackNumber?: number;
+  discNumber?: number;
+  disc?: number;
   year?: number;
   /** Precision-preserving ISO release date (`YYYY`, `YYYY-MM`, or `YYYY-MM-DD`). */
   date?: string;
   releaseDate?: string;
   originalReleaseDate?: string;
+  genres?: string[];
+  genre?: string;
+  /** Explicit content indicator (boolean, `1`/`0`, or `"true"`/`"false"`/`"1"`/`"0"`). */
+  isExplicit?: boolean | number | string;
+  explicit?: boolean | number | string;
+  /** Explicit content status (`"explicit"` -> `true`; `"clean"`/`"notExplicit"`/`"none"` -> `false`). */
+  explicitStatus?: "explicit" | "clean" | "notExplicit" | "none" | string;
+  /** Content rating alias (`"explicit"` -> `true`; `"clean"` -> `false`). */
+  contentRating?: "explicit" | "clean" | string;
+  recordLabel?: string;
+  label?: string;
+  recordLabels?: Array<string | { name?: string; title?: string; label?: string; value?: string }>;
+  company?: string;
+  publisher?: string;
+  catalogNumber?: string;
+  releaseVersion?: string;
+  edition?: string;
+  version?: string;
+  musicBrainzId?: string;
   /** Optional 1..5 star rating (`0` or out-of-range values are treated as unrated). */
   userRating?: number;
   /** Optional external `http(s)://` share URL (aliases: `webUrl`, `externalUrl`, `shareLink`). */
@@ -593,6 +614,7 @@ export interface AlbumItem {
   singer?: string;
   artistId?: string;
   artists?: ArtistRef[];
+  albumArtists?: ArtistRef[];
   artwork?: string;
   coverImg?: string;
   picUrl?: string;
@@ -603,9 +625,53 @@ export interface AlbumItem {
   year?: number;
   worksNum?: number;
   songCount?: number;
+  trackCount?: number;
+  /** Total album duration in seconds (`durationSec`, or `duration` in seconds / ms when `> 86400`). */
+  durationSec?: number;
+  duration?: number;
+  /** Album description preserving natural paragraphs. Aliases: `editorialNotes`, `notes`, `comment`, `summary`, `intro`, `desc`. */
   description?: string;
+  /** Editorial notes as plain text or `{ standard?, short? }` (prefers non-blank `standard`, then `short`). */
+  editorialNotes?: string | { standard?: string; short?: string };
+  notes?: string;
+  comment?: string;
+  summary?: string;
+  intro?: string;
+  desc?: string;
+  /**
+   * Tri-state explicit content indicator (`true` / `false` / omitted `null` when unknown).
+   * Accepts boolean, numeric `1`/`0`, or string `"true"`/`"false"`/`"1"`/`"0"`.
+   */
+  isExplicit?: boolean | number | string;
+  explicit?: boolean | number | string;
+  /** Tri-state explicit status (`"explicit"` -> `true`; `"clean"`/`"notExplicit"`/`"none"` -> `false`). */
+  explicitStatus?: "explicit" | "clean" | "notExplicit" | "none" | string;
+  /** Tri-state content rating alias (`"explicit"` -> `true`; `"clean"` -> `false`). */
+  contentRating?: "explicit" | "clean" | string;
+  /** Verbatim copyright text (multiline preserved). Aliases: `copyrightText`, or `pLine` + `cLine`. */
+  copyright?: string;
+  copyrightText?: string;
+  pLine?: string;
+  cLine?: string;
+  /** Record label(s). Aliases: `label`, `recordLabels` (string/object array), `company`, `publisher`. */
+  recordLabel?: string;
+  label?: string;
+  recordLabels?: Array<string | { name?: string; title?: string; label?: string; value?: string }>;
+  company?: string;
+  publisher?: string;
+  catalogNumber?: string;
+  /** Release edition / version label (aliases: `edition`, `version`). */
+  releaseVersion?: string;
+  edition?: string;
+  version?: string;
+  musicBrainzId?: string;
+  genres?: string[];
+  genre?: string;
+  isCompilation?: boolean;
   /** Optional OpenSubsonic / MusicBrainz release type tags (e.g. `["album", "live"]`, `["ep"]`, `["single"]`). */
   releaseTypes?: string[];
+  /** Optional per-disc subtitles keyed by 1-based disc number or `{ disc|discNumber, title|name }[]`. */
+  discTitles?: Record<string, string> | Array<{ disc?: number; discNumber?: number; title?: string; name?: string }>;
   shareUrl?: string;
   webUrl?: string;
   externalUrl?: string;
@@ -828,8 +894,10 @@ export type PluginHomeShelfItemInput = (
   eyebrow?: string;
   subtitleOverride?: string;
   /** Optional explicit-content marker rendered as an inline `E` badge on Home cards. */
-  isExplicit?: boolean;
-  explicit?: boolean;
+  isExplicit?: boolean | number | string;
+  explicit?: boolean | number | string;
+  explicitStatus?: "explicit" | "clean" | "notExplicit" | "none" | string;
+  contentRating?: "explicit" | "clean" | string;
 };
 
 /**
@@ -918,7 +986,12 @@ export interface TopListGroup {
 
 export interface AlbumInfoResult {
   isEnd?: boolean;
+  total?: number;
+  worksNum?: number;
+  songCount?: number;
   albumItem?: Partial<AlbumItem>;
+  /** Alias for `albumItem`. */
+  album?: Partial<AlbumItem>;
   musicList?: MusicItem[];
   data?: MusicItem[];
 }

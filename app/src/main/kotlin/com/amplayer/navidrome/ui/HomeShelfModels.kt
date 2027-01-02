@@ -91,7 +91,7 @@ sealed interface HomeShelfItem {
         override val serverId: ServerId get() = album.serverId
         override val title: String get() = album.title
         override val subtitle: String get() = album.displayArtist
-        override val isExplicit: Boolean get() = explicitOverride || payloadHasExplicitFlag(album.sourcePayloadJson)
+        override val isExplicit: Boolean get() = explicitOverride || (album.isExplicit ?: payloadHasExplicitFlag(album.sourcePayloadJson))
 
         fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
             genreLabel = localizeDefaultEyebrow(eyebrow.trim()),

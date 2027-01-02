@@ -100,6 +100,18 @@
     <string name="album_meta_original_date">原始发行</string>
     <string name="album_meta_mbid">MusicBrainz ID</string>
     <string name="album_meta_dr_badge">DR%1$d · 标签自带</string>
+    <string name="album_meta_release_details_title">发行信息</string>
+    <string name="album_meta_genres">流派</string>
+    <string name="album_meta_release_type">发行类型</string>
+    <string name="album_meta_compilation">合辑</string>
+    <string name="album_meta_release_details_expand_a11y">展开发行信息</string>
+    <string name="album_meta_release_details_collapse_a11y">收起发行信息</string>
+    <string name="album_explicit_badge_a11y">儿童不宜专辑</string>
+    <string name="track_explicit_badge_a11y">儿童不宜歌曲</string>
+    <string name="album_footer_loaded_of_total">已加载 %1$d / 共 %2$d 首歌曲</string>
+    <string name="album_footer_loaded_more">已加载 %1$d+ 首歌曲</string>
+    <string name="album_release_date_year_month">%1$d年%2$d月</string>
+    <string name="album_release_date_full">%1$d年%2$d月%3$d日</string>
 
     <string name="artwork_viewer_loading">正在解码原生高清封面…</string>
     <string name="artwork_viewer_failed">无法读取高清原图</string>

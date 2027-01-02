@@ -149,19 +149,9 @@ internal class RemoteCatalogSyncDelegate(
 
         if (!force &&
             cachedBefore.isNotEmpty() &&
-            otherCacheRepository.isFresh(
-                serverId = serverId,
-                kind = kind,
-                resourceId = resourceId,
-                folderScope = folderScope,
-            )
+            otherCacheRepository.isFresh(serverId, kind, resourceId, folderScope)
         ) {
-            otherCacheRepository.touchAccessed(
-                serverId = serverId,
-                kind = kind,
-                resourceId = resourceId,
-                folderScope = folderScope,
-            )
+            otherCacheRepository.touchAccessed(serverId, kind, resourceId, folderScope)
             return@runSuspendCatching cachedBefore
         }
 
@@ -227,12 +217,7 @@ internal class RemoteCatalogSyncDelegate(
             }
         }
         if (refreshed.isFailure) {
-            otherCacheRepository.markAttemptFailed(
-                serverId = serverId,
-                kind = kind,
-                resourceId = resourceId,
-                folderScope = folderScope,
-            )
+            otherCacheRepository.markAttemptFailed(serverId, kind, resourceId, folderScope)
         }
         val cachedAfter = loadCachedHomeAlbums(serverId, type, folder, limit)
         if (force && refreshed.isFailure) refreshed.getOrThrow()
@@ -254,40 +239,16 @@ internal class RemoteCatalogSyncDelegate(
         }
         val (kind, resourceId) = directoryLedgerTarget(section)
         val folderScope = folder.orEmpty()
-        if (otherCacheRepository.isFresh(
-                serverId = serverId,
-                kind = kind,
-                resourceId = resourceId,
-                folderScope = folderScope,
-            )
-        ) {
-            otherCacheRepository.touchAccessed(
-                serverId = serverId,
-                kind = kind,
-                resourceId = resourceId,
-                folderScope = folderScope,
-            )
+        if (otherCacheRepository.isFresh(serverId, kind, resourceId, folderScope)) {
+            otherCacheRepository.touchAccessed(serverId, kind, resourceId, folderScope)
             return@runSuspendCatching
         }
         directoryRefreshes.load(DirectoryKey(LibraryBrowseScope(serverId, folder), section), force = true) {
             // Re-check inside coalesced flight in case a previous caller just validated this section.
-            if (otherCacheRepository.isFresh(
-                    serverId = serverId,
-                    kind = kind,
-                    resourceId = resourceId,
-                    folderScope = folderScope,
-                )
-            ) {
-                return@load
-            }
+            if (otherCacheRepository.isFresh(serverId, kind, resourceId, folderScope)) return@load
             val result = executeRefresh(serverId, section, folder)
             if (result.isFailure) {
-                otherCacheRepository.markAttemptFailed(
-                    serverId = serverId,
-                    kind = kind,
-                    resourceId = resourceId,
-                    folderScope = folderScope,
-                )
+                otherCacheRepository.markAttemptFailed(serverId, kind, resourceId, folderScope)
             }
             result.getOrThrow()
         }
@@ -443,9 +404,9 @@ internal class RemoteCatalogSyncDelegate(
         }
         val startGen = otherCacheRepository.currentGeneration()
         val startCatalogGen = catalogGeneration(serverId)
-        val rawDetail = sourceRegistry.getAlbumDetail(
-            serverId, Album(id = albumId, serverId = serverId, title = albumId, displayArtist = ""), page = 1,
-        ).getOrThrow().toAlbumWithSongs()
+        val existingAlbum = albumDao.getAlbum(serverId = serverId.value, albumId = albumId)?.toDomain()
+        val seedAlbum = existingAlbum ?: Album(id = albumId, serverId = serverId, title = albumId, displayArtist = "")
+        val rawDetail = sourceRegistry.getAlbumDetail(serverId, seedAlbum, page = 1).getOrThrow().toAlbumWithSongs()
         currentCoroutineContext().ensureActive()
         check(rawDetail.album.serverId == serverId && rawDetail.songs.all { it.serverId == serverId }) {
             "Album detail does not match the requested server"
@@ -455,15 +416,15 @@ internal class RemoteCatalogSyncDelegate(
         // omitted song.albumId or returned a whitespace/alias variant of the album ID.
         val normalizedSongs = rawDetail.songs.map { song ->
             val resolvedTitle = song.albumTitle ?: rawDetail.album.title
-            if (song.albumId == albumId && song.albumTitle == resolvedTitle) {
-                song
-            } else {
-                song.copy(albumId = albumId, albumTitle = resolvedTitle)
-            }
+            if (song.albumId == albumId && song.albumTitle == resolvedTitle) song
+            else song.copy(albumId = albumId, albumTitle = resolvedTitle)
         }.toImmutableList()
-        val normalizedAlbum = rawDetail.album.copy(
-            id = albumId,
-            songCount = maxOf(rawDetail.album.songCount, normalizedSongs.size),
+        val normalizedAlbum = mergeAlbumWithExisting(
+            incoming = rawDetail.album.copy(
+                id = albumId,
+                songCount = maxOf(rawDetail.album.songCount, normalizedSongs.size),
+            ),
+            existing = existingAlbum,
         )
         val detail = AlbumWithSongs(album = normalizedAlbum, songs = normalizedSongs)
         val incomingSongIds = normalizedSongs.mapTo(HashSet(normalizedSongs.size)) { it.id }
@@ -471,7 +432,7 @@ internal class RemoteCatalogSyncDelegate(
             if (catalogGeneration(serverId) != startCatalogGen) return@runInTransaction
             val previousSongIds = songDao.getSongsByAlbum(serverId = serverId.value, albumId = albumId)
                 .map { it.song.id }
-            persistAlbums(serverId, listOf(normalizedAlbum), false)
+            persistAlbums(serverId, listOf(normalizedAlbum), true)
             persistSongs(serverId, normalizedSongs, false)
             // Safely prune unprotected songs that were removed from this album on the server.
             // Never wipe previously cached tracks on a transiently empty song list unless the server
@@ -759,6 +720,39 @@ internal class RemoteCatalogSyncDelegate(
             LibraryDirectorySection.ARTISTS ->
                 CacheResourceKind.ARTIST_ALBUMS to DIRECTORY_ARTISTS_RESOURCE_ID
         }
+
+    private fun mergeAlbumWithExisting(incoming: Album, existing: Album?): Album {
+        if (existing == null) return incoming
+        val resolvedTitle = if (incoming.title.isNotBlank() && incoming.title != incoming.id) {
+            incoming.title
+        } else {
+            existing.title.ifBlank { incoming.title }
+        }
+        return incoming.copy(
+            title = resolvedTitle,
+            displayArtist = incoming.displayArtist.ifBlank { existing.displayArtist },
+            artistId = incoming.artistId?.takeIf { it.isNotBlank() } ?: existing.artistId,
+            artists = incoming.artists.ifEmpty { existing.artists },
+            albumArtists = incoming.albumArtists.ifEmpty { existing.albumArtists },
+            coverArtId = incoming.coverArtId?.takeIf { it.isNotBlank() } ?: existing.coverArtId,
+            year = incoming.year ?: existing.year,
+            genres = incoming.genres.ifEmpty { existing.genres },
+            durationSec = if (incoming.durationSec > 0) incoming.durationSec else existing.durationSec,
+            isCompilation = incoming.isCompilation || existing.isCompilation,
+            discTitles = incoming.discTitles.ifEmpty { existing.discTitles },
+            musicFolderId = incoming.musicFolderId ?: existing.musicFolderId,
+            copyright = incoming.copyright?.takeIf { it.isNotBlank() } ?: existing.copyright,
+            recordLabel = incoming.recordLabel?.takeIf { it.isNotBlank() } ?: existing.recordLabel,
+            catalogNumber = incoming.catalogNumber?.takeIf { it.isNotBlank() } ?: existing.catalogNumber,
+            releaseVersion = incoming.releaseVersion?.takeIf { it.isNotBlank() } ?: existing.releaseVersion,
+            originalReleaseDate = incoming.originalReleaseDate?.takeIf { it.isNotBlank() } ?: existing.originalReleaseDate,
+            musicBrainzId = incoming.musicBrainzId?.takeIf { it.isNotBlank() } ?: existing.musicBrainzId,
+            sourcePayloadJson = incoming.sourcePayloadJson?.takeIf { it.isNotBlank() } ?: existing.sourcePayloadJson,
+            releaseTypes = incoming.releaseTypes.ifEmpty { existing.releaseTypes },
+            description = incoming.description?.takeIf { it.isNotBlank() } ?: existing.description,
+            isExplicit = incoming.isExplicit ?: existing.isExplicit,
+        )
+    }
 
     private fun homeListResourceId(type: AlbumListType): String = "home:${type.name}"
 

@@ -322,7 +322,7 @@ class AppUiAutomationHostBridge internal constructor(
             val base = AppUiAutomationDetailAndServerSupport.buildAlbumDetailInspection(
                 container = registry.findScrollContainer("library.album.detail") ?: registry.findScrollContainer("album.detail"),
                 density = density, settled = settledNow, settleReason = settleReasonNow,
-                activeOverlay = activeOverlay, entityId = entityId,
+                activeOverlay = activeOverlay, entityId = entityId, bindings = bindings, registry = registry,
             )
             val zoomProp = AppUiAutomationAlbumZoomOpener.resolveAlbumZoomUsed(bindings, entityId)
                 ?.let { mapOf("albumZoomUsed" to it.toString()) }.orEmpty()

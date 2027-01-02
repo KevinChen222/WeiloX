@@ -8,6 +8,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.media.probe.AudioCodec
 import com.amplayer.navidrome.core.playback.media.probe.AudioTrackInfo
 import com.amplayer.navidrome.core.playback.media.probe.AudioTrackProfile
+import com.amplayer.navidrome.ui.album.AlbumDetailMetadataHelper
 import kotlinx.collections.immutable.persistentListOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -670,6 +671,131 @@ class AlbumMetadataFormatterTest {
                 maxGenres = AlbumMetadataFormatter.resolveAlbumHeaderMaxGenres(qualityBadgeCount = 2),
             ),
         )
+    }
+
+    @Test
+    fun `normalizeAlbumDescription decodes HTML entities converts paragraphs and strips tags safely`() {
+        val raw = """
+            <p>First &amp; &quot;best&quot; album &#39;ever&#39; &mdash; A &lt; B &gt; C.</p>
+            <p>Line 1<br/>Line 2<br>Line 3 &nbsp; with <b>bold</b> and <a href="https://example.com">link</a>.</p>
+            <script>alert('xss')</script><style>.x{color:red}</style><!-- hidden -->
+            Plain math 1 < 2 and heart <3 and hex &#x00A9; &#169; and non-double &amp;lt;tag&amp;gt;.
+        """.trimIndent()
+        val normalized = AlbumMetadataFormatter.normalizeAlbumDescription(raw)
+        assertEquals(
+            "First & \"best\" album 'ever' \u2014 A < B > C.\n\n" +
+                "Line 1\nLine 2\nLine 3 with bold and link.\n\n" +
+                "Plain math 1 < 2 and heart <3 and hex \u00A9 \u00A9 and non-double &lt;tag&gt;.",
+            normalized,
+        )
+        assertNull(AlbumMetadataFormatter.normalizeAlbumDescription("<p><br/>&nbsp;<!-- empty --></p>"))
+    }
+
+    @Test
+    fun `resolveAlbumExplicit strictly enforces tri-state rule without leaking clean override`() {
+        val cleanSong = sampleSong(id = "s-clean", suffix = "flac")
+        val explicitSong = cleanSong.copy(id = "s-exp", isExplicit = true)
+
+        val explicitAlbum = Album(id = "a1", serverId = testServerId, title = "A", displayArtist = "X", isExplicit = true)
+        val cleanAlbum = explicitAlbum.copy(id = "a2", isExplicit = false)
+        val unknownAlbum = explicitAlbum.copy(id = "a3", isExplicit = null)
+
+        assertTrue(AlbumMetadataFormatter.resolveAlbumExplicit(explicitAlbum, listOf(cleanSong)))
+        assertFalse(
+            "Explicitly clean album (isExplicit == false) must NOT infer explicit from tracks",
+            AlbumMetadataFormatter.resolveAlbumExplicit(cleanAlbum, listOf(explicitSong)),
+        )
+        assertTrue(AlbumMetadataFormatter.resolveAlbumExplicit(unknownAlbum, listOf(cleanSong, explicitSong)))
+        assertFalse(AlbumMetadataFormatter.resolveAlbumExplicit(unknownAlbum, listOf(cleanSong)))
+    }
+
+    @Test
+    fun `formatPagedAlbumFooterSummary distinguishes loaded of total vs loaded plus vs complete`() {
+        assertEquals(
+            "",
+            AlbumMetadataFormatter.formatPagedAlbumFooterSummary(0, 120, hasMoreSongs = true, totalDurationMs = 0L),
+        )
+        assertEquals(
+            "Loaded 50 / 120 tracks",
+            AlbumMetadataFormatter.formatPagedAlbumFooterSummary(50, 120, hasMoreSongs = true, totalDurationMs = 900_000L),
+        )
+        assertEquals(
+            "Loaded 50+ tracks",
+            AlbumMetadataFormatter.formatPagedAlbumFooterSummary(50, 0, hasMoreSongs = true, totalDurationMs = 900_000L),
+        )
+        assertEquals(
+            "Loaded 50+ tracks",
+            AlbumMetadataFormatter.formatPagedAlbumFooterSummary(50, 50, hasMoreSongs = true, totalDurationMs = 900_000L),
+        )
+        assertEquals(
+            "10 Songs · About 42 min",
+            AlbumMetadataFormatter.formatPagedAlbumFooterSummary(10, 10, hasMoreSongs = false, totalDurationMs = 42L * 60_000L),
+        )
+    }
+
+    @Test
+    fun `precision release date preserves year, year-month, and full date without fabricating parts`() {
+        val full = Album(id = "a1", serverId = testServerId, title = "A", displayArtist = "X", year = 1959, originalReleaseDate = "1959-08-17")
+        val ym = Album(id = "a2", serverId = testServerId, title = "A", displayArtist = "X", year = 2023, originalReleaseDate = "2023-10")
+        val yearOnly = Album(id = "a3", serverId = testServerId, title = "A", displayArtist = "X", year = 2023)
+        val none = Album(id = "a4", serverId = testServerId, title = "A", displayArtist = "X")
+
+        assertEquals("1959-08-17", AlbumDetailMetadataHelper.formatPrecisionReleaseDate(full))
+        assertEquals("2023-10", AlbumDetailMetadataHelper.formatPrecisionReleaseDate(ym))
+        assertEquals("2023", AlbumDetailMetadataHelper.formatPrecisionReleaseDate(yearOnly))
+        assertNull(AlbumDetailMetadataHelper.formatPrecisionReleaseDate(none))
+    }
+
+    @Test
+    fun `deduplicateRecordLabelAgainstCopyright omits verbatim duplicates and preserves distinct labels`() {
+        assertNull(
+            AlbumMetadataFormatter.deduplicateRecordLabelAgainstCopyright(
+                recordLabel = "Universal Music Taiwan Ltd.",
+                copyright = "℗ 2023 Universal Music Taiwan Ltd.",
+            ),
+        )
+        assertNull(
+            AlbumMetadataFormatter.deduplicateRecordLabelAgainstCopyright(
+                recordLabel = "republic   records",
+                copyright = "℗ 2023 Taylor Swift\n© 2023 Republic Records",
+            ),
+        )
+        assertEquals(
+            "Blue Note Records",
+            AlbumMetadataFormatter.deduplicateRecordLabelAgainstCopyright(
+                recordLabel = "Blue Note Records",
+                copyright = "℗ 1965 EMI Music",
+            ),
+        )
+        assertEquals(
+            "Columbia",
+            AlbumMetadataFormatter.deduplicateRecordLabelAgainstCopyright("Columbia", null),
+        )
+
+        val dedupedAlbum = Album(
+            id = "a-dedup",
+            serverId = testServerId,
+            title = "Album",
+            displayArtist = "Artist",
+            copyright = "℗ 2023 Columbia Records",
+            recordLabel = "Columbia Records",
+            genres = persistentListOf("Pop"),
+        )
+        val details = AlbumDetailMetadataHelper.resolveAlbumReleaseDetails(dedupedAlbum, emptyList())
+        assertNull(details.recordLabel)
+        assertFalse("Single genre + deduped label should not spawn empty Release Details", details.hasAny)
+
+        val richAlbum = dedupedAlbum.copy(
+            genres = persistentListOf("Pop", "Synthpop", "Electronic"),
+            isCompilation = true,
+            releaseTypes = persistentListOf("Album", "Remaster"),
+            catalogNumber = "CAT-01",
+        )
+        val richDetails = AlbumDetailMetadataHelper.resolveAlbumReleaseDetails(richAlbum, emptyList())
+        assertTrue(richDetails.hasAny)
+        assertEquals(listOf("Pop", "Synthpop", "Electronic"), richDetails.genres)
+        assertEquals(listOf("Album", "Remaster"), richDetails.releaseTypes)
+        assertTrue(richDetails.isCompilation)
     }
 
     private fun sampleSong(

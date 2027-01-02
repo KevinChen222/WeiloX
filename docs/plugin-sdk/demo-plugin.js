@@ -91,14 +91,29 @@ const DEMO_ALBUMS = [
   {
     id: "al_aurora_1",
     title: "Glass Horizon",
-    artist: "Aurora Synth",
+    artist: "Aurora Synth / Harbor Echoes",
     artistId: "ar_aurora",
-    artists: [{ id: "ar_aurora", name: "Aurora Synth" }],
+    artists: [
+      { id: "ar_aurora", name: "Aurora Synth" },
+      { id: "ar_harbor", name: "Harbor Echoes" }
+    ],
+    albumArtists: [{ id: "ar_aurora", name: "Aurora Synth" }],
     artwork: coverTemplate("al-aurora-1"),
+    originalReleaseDate: "2026-03-15",
     date: "2026-03-15",
     year: 2026,
-    worksNum: 3,
-    description: "Synthetic flagship Hi-Res demo album."
+    worksNum: 4,
+    durationSec: 870,
+    genres: ["Electronic", "Ambient"],
+    releaseTypes: ["album"],
+    isExplicit: true,
+    copyright: "℗ 2026 Aurora Synth Recordings\n© 2026 Horizon Sound Collective",
+    recordLabel: "Aurora Synth Recordings",
+    releaseVersion: "Deluxe Hi-Res Master",
+    catalogNumber: "ASR-2026-001",
+    musicBrainzId: "00000000-0000-4000-8000-000000000101",
+    discTitles: { "1": "Disc 1 — Horizon Suite", "2": "Disc 2 — Studio Sessions" },
+    description: "Synthetic flagship Hi-Res demo album crafted for multi-disc and editorial metadata verification.\n\nBlends analog polyphonic arpeggios with intimate acoustic reflections across two distinct studio sessions."
   },
   {
     id: "al_aurora_2",
@@ -110,7 +125,17 @@ const DEMO_ALBUMS = [
     date: "2025-09-20",
     year: 2025,
     worksNum: 2,
-    description: "Page-1 synthetic album #2."
+    genres: ["Electronic"],
+    releaseTypes: ["ep"],
+    isExplicit: false,
+    pLine: "℗ 2025 Aurora Synth Recordings",
+    cLine: "© 2025 Aurora Synth Recordings",
+    recordLabels: ["Aurora Synth Recordings", "Midnight Analog"],
+    edition: "Extended EP",
+    editorialNotes: {
+      standard: "Recorded during late-autumn modular sessions.\n\nExplores sparse polyrhythms and warm tape saturation.",
+      short: "Late-autumn modular EP."
+    }
   },
   {
     id: "al_aurora_3",
@@ -122,7 +147,10 @@ const DEMO_ALBUMS = [
     date: "2024-11-08",
     year: 2024,
     worksNum: 2,
-    description: "Page-1 synthetic album #3."
+    genres: ["Electronic"],
+    releaseTypes: ["single"],
+    company: "Northern Sound Labs",
+    description: "Page-1 synthetic album #3 with unspecified explicit status."
   },
   {
     id: "al_aurora_4",
@@ -134,7 +162,12 @@ const DEMO_ALBUMS = [
     date: "2023-06-12",
     year: 2023,
     worksNum: 2,
-    description: "Page-1 synthetic album #4."
+    genres: ["Electronic", "Synthwave"],
+    isCompilation: true,
+    releaseTypes: ["compilation"],
+    explicitStatus: "clean",
+    publisher: "Prism Collective",
+    description: "Page-1 synthetic compilation anthology."
   },
   {
     id: "al_aurora_5",
@@ -146,6 +179,8 @@ const DEMO_ALBUMS = [
     date: "2022-04-02",
     year: 2022,
     worksNum: 2,
+    genres: ["Ambient"],
+    releaseTypes: ["album"],
     description: "Page-2 synthetic album proving multi-page artist album pagination."
   },
   {
@@ -158,6 +193,11 @@ const DEMO_ALBUMS = [
     date: "2021-01-19",
     year: 2021,
     worksNum: 2,
+    genres: ["Electronic"],
+    releaseTypes: ["album"],
+    contentRating: "explicit",
+    copyrightText: "℗ 2021 Aurora Archive",
+    version: "Archive Edition",
     description: "Page-2 classic catalog album."
   },
   {
@@ -198,7 +238,9 @@ const DEMO_TRACKS = [
     artwork: coverTemplate("al-aurora-1"),
     duration: 214,
     trackNumber: 1,
+    discNumber: 1,
     year: 2026,
+    isExplicit: true,
     qualities: ["hires", "lossless", "high", "standard"],
     recommendReason: "Hi-Res Demo Pick",
     mediaKey: "aurora-101",
@@ -218,7 +260,9 @@ const DEMO_TRACKS = [
     artwork: coverTemplate("al-aurora-1"),
     duration: 248,
     trackNumber: 2,
+    discNumber: 1,
     year: 2026,
+    isExplicit: false,
     qualities: ["hires", "lossless", "high", "standard"],
     recommendReason: "Word-Timed Lyrics Showcase",
     mediaKey: "aurora-102",
@@ -235,7 +279,9 @@ const DEMO_TRACKS = [
     artwork: coverTemplate("al-aurora-1"),
     duration: 196,
     trackNumber: 3,
+    discNumber: 1,
     year: 2026,
+    explicitStatus: "clean",
     qualities: ["lossless", "high", "standard"],
     mediaKey: "aurora-103",
     lxSource: "example"
@@ -319,6 +365,27 @@ const DEMO_TRACKS = [
     year: 2024,
     qualities: ["lossless", "high", "standard"],
     mediaKey: "harbor-202",
+    lxSource: "example"
+  },
+  {
+    id: "tr_107",
+    title: "Horizon Acoustic Sketch",
+    artist: "Aurora Synth / Harbor Echoes",
+    artistId: "ar_aurora",
+    artists: [
+      { id: "ar_aurora", name: "Aurora Synth" },
+      { id: "ar_harbor", name: "Harbor Echoes" }
+    ],
+    album: "Glass Horizon",
+    albumId: "al_aurora_1",
+    artwork: coverTemplate("al-aurora-1"),
+    duration: 212,
+    trackNumber: 1,
+    discNumber: 2,
+    year: 2026,
+    isExplicit: false,
+    qualities: ["hires", "lossless", "high", "standard"],
+    mediaKey: "aurora-107",
     lxSource: "example"
   }
 ];

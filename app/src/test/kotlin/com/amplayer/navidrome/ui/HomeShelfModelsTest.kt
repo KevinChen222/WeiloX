@@ -395,4 +395,26 @@ class HomeShelfModelsTest {
         )
         assertEquals(listOf("playlist:p1", "album:a1"), resolvedPlugin.map { it.stableKey })
     }
+
+    @Test
+    fun `album shelf item recognizes first-class tri-state album isExplicit with payload fallback`() {
+        val explicitAlbum = sampleAlbum("a-exp").copy(isExplicit = true, sourcePayloadJson = null)
+        assertTrue(HomeShelfItem.Album(explicitAlbum).isExplicit)
+
+        val cleanAlbumWithLegacyPayload = sampleAlbum("a-clean").copy(
+            isExplicit = false,
+            sourcePayloadJson = """{"explicit":true}""",
+        )
+        assertFalse(HomeShelfItem.Album(cleanAlbumWithLegacyPayload).isExplicit)
+        assertTrue(HomeShelfItem.Album(cleanAlbumWithLegacyPayload, explicitOverride = true).isExplicit)
+
+        val unknownAlbumWithLegacyPayload = sampleAlbum("a-legacy").copy(
+            isExplicit = null,
+            sourcePayloadJson = """{"isExplicit":true}""",
+        )
+        assertTrue(HomeShelfItem.Album(unknownAlbumWithLegacyPayload).isExplicit)
+
+        val unknownPlainAlbum = sampleAlbum("a-plain").copy(isExplicit = null, sourcePayloadJson = null)
+        assertFalse(HomeShelfItem.Album(unknownPlainAlbum).isExplicit)
+    }
 }

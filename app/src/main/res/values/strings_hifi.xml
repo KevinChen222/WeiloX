@@ -100,6 +100,18 @@
     <string name="album_meta_original_date">Original release</string>
     <string name="album_meta_mbid">MusicBrainz ID</string>
     <string name="album_meta_dr_badge">DR%1$d · Tag</string>
+    <string name="album_meta_release_details_title">Release Details</string>
+    <string name="album_meta_genres">Genres</string>
+    <string name="album_meta_release_type">Release type</string>
+    <string name="album_meta_compilation">Compilation</string>
+    <string name="album_meta_release_details_expand_a11y">Show release details</string>
+    <string name="album_meta_release_details_collapse_a11y">Hide release details</string>
+    <string name="album_explicit_badge_a11y">Explicit album</string>
+    <string name="track_explicit_badge_a11y">Explicit track</string>
+    <string name="album_footer_loaded_of_total">Loaded %1$d / %2$d tracks</string>
+    <string name="album_footer_loaded_more">Loaded %1$d+ tracks</string>
+    <string name="album_release_date_year_month">%1$04d-%2$02d</string>
+    <string name="album_release_date_full">%1$04d-%2$02d-%3$02d</string>
 
     <string name="artwork_viewer_loading">Decoding native high-res artwork…</string>
     <string name="artwork_viewer_failed">Unable to decode full-resolution artwork</string>

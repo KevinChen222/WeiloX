@@ -14,6 +14,7 @@ import com.amplayer.navidrome.core.automation.spi.UiTargetInspection
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.ui.album.AlbumDetailMetadataHelper
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTarget
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import java.util.Locale
@@ -36,28 +37,16 @@ internal sealed interface AutoScrollActionPrep {
 internal object AppUiAutomationDetailAndServerSupport {
 
     private val CLICK_FAMILY_ACTIONS = setOf(
-        UiNavActions.CLICK,
-        UiNavActions.LONG_CLICK,
-        "open",
-        "confirm",
-        "cancel",
+        UiNavActions.CLICK, UiNavActions.LONG_CLICK, "open", "confirm", "cancel",
     )
 
     private val AUTO_SCROLL_ELIGIBLE_ACTIONS = CLICK_FAMILY_ACTIONS + setOf(
-        "read",
-        "enable",
-        "disable",
-        "toggle",
-        "set",
-        UiNavActions.SET_SLIDER,
-        UiNavActions.SET_OPTION,
-        "locate",
+        "read", "enable", "disable", "toggle", "set", UiNavActions.SET_SLIDER, UiNavActions.SET_OPTION, "locate",
     )
 
     private val ALBUM_HERO_TOP_TARGETS = setOf(
-        "library.album.detail.play",
-        "library.album.detail.shuffle",
-        "library.album.detail.artist",
+        "library.album.detail.play", "library.album.detail.shuffle", "library.album.detail.artist",
+        "library.album.detail.metadata", "library.album.detail.description", "library.album.detail.description.toggle",
     )
 
     private val PLAYLIST_HERO_TOP_TARGETS = setOf(
@@ -147,6 +136,12 @@ internal object AppUiAutomationDetailAndServerSupport {
         settleReason: String? = null,
         activeOverlay: String? = null,
         entityId: String? = null,
+        album: Album? = null,
+        songs: List<Song> = emptyList(),
+        hasMoreSongs: Boolean? = null,
+        isLoadingMoreSongs: Boolean? = null,
+        bindings: AppShellAutomationBindings? = null,
+        registry: UiAutomationRegistry? = null,
     ): UiTargetInspection {
         val listState = container?.listState
         val firstVisibleIndex = listState?.firstVisibleItemIndex ?: 0
@@ -160,20 +155,29 @@ internal object AppUiAutomationDetailAndServerSupport {
         val endPx = (container?.collapseEndDp ?: ALBUM_COLLAPSE_END_DP) * density
         val isPinned = container?.collapseState?.isPinned ?: (scrollPx > pinPx)
         val found = container != null || entityId != null
+        val (resolvedAlbum, resolvedSongs) = if (album != null || songs.isNotEmpty() || bindings == null) {
+            album to songs
+        } else {
+            resolveCurrentAlbumSongs(bindings, entityId)
+        }
+        val pagination = if (resolvedAlbum != null && resolvedAlbum.serverId.isPluginId && bindings != null) {
+            bindings.libraryBrowseViewModel.observePluginAlbumPaginationState(resolvedAlbum.serverId, resolvedAlbum.id).value
+        } else null
+        val metaProps = AlbumDetailMetadataHelper.buildAlbumDetailInspectionMetadataProperties(
+            album = resolvedAlbum, songs = resolvedSongs,
+            hasMoreSongs = hasMoreSongs ?: (pagination?.hasMoreSongs == true),
+            isLoadingMoreSongs = isLoadingMoreSongs ?: (pagination?.isLoadingMoreSongs == true),
+            registry = registry,
+        )
         return UiTargetInspection(
-            found = found,
-            visible = found,
-            enabled = true,
-            settled = settled,
-            settleReason = settleReason,
-            activeOverlay = activeOverlay,
-            entryId = entityId,
+            found = found, visible = found, enabled = true, settled = settled,
+            settleReason = settleReason, activeOverlay = activeOverlay, entryId = entityId,
             stickyMetrics = UiStickyMetrics(scrollPx, startPx, pinPx, endPx, isPinned),
             properties = mapOf(
                 "albumDetailFirstVisibleIndex" to firstVisibleIndex.toString(),
                 "albumDetailTopBarPinned" to isPinned.toString(),
                 "stickyPinned" to isPinned.toString(),
-            ),
+            ) + metaProps,
         )
     }
 
@@ -191,8 +195,8 @@ internal object AppUiAutomationDetailAndServerSupport {
         }
         val route = bindings.navState.currentRoute as? BrowseRoute.AlbumDetail
         if (route != null && (requestedAlbumId.isNullOrBlank() || route.albumId == requestedAlbumId)) {
-            val detail = vm.observeAlbumRouteState(route.serverId, route.albumId).value.detail
-            return detail?.album to detail?.songs.orEmpty()
+            val state = vm.observeAlbumRouteState(route.serverId, route.albumId).value
+            return (state.detail?.album ?: state.summary) to state.detail?.songs.orEmpty()
         }
         return null to emptyList()
     }

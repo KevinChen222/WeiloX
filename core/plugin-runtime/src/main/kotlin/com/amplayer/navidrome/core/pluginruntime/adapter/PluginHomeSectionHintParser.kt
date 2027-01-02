@@ -59,5 +59,5 @@ internal object PluginHomeSectionHintParser {
         sectionObj.bool("hasMore") ?: (seeAllTargetId != null)
 
     fun parseItemExplicit(itemObj: JsonObject, fallback: Boolean = false): Boolean =
-        itemObj.bool("isExplicit") ?: itemObj.bool("explicit") ?: fallback
+        PluginAlbumMetadataParser.parseExplicitTriState(itemObj) ?: fallback
 }
