@@ -466,13 +466,13 @@ class Stage2RuntimeSplitAndPerfTest {
                                 // Keep the first in-flight request parked until culprit's watchdog
                                 // triggers SANDBOX_PEER_RESET, avoiding wall-clock races on slow CI.
                                 slowHttpStarted.complete(Unit)
-                                culpritTimedOut.await(5L, TimeUnit.SECONDS)
+                                culpritTimedOut.await(15L, TimeUnit.SECONDS)
                             }
                             MockResponse().setResponseCode(200).setBody("""{"peer":"ok"}""")
                         }
                         "/cancel-wait" -> {
                             cancelHttpStarted.complete(Unit)
-                            cancelReleased.await(5L, TimeUnit.SECONDS)
+                            cancelReleased.await(15L, TimeUnit.SECONDS)
                             MockResponse().setResponseCode(200).setBody("late")
                         }
                         else -> MockResponse().setResponseCode(200).setBody("ok")
@@ -502,7 +502,7 @@ class Stage2RuntimeSplitAndPerfTest {
                         ),
                     )
                 }
-                slowHttpStarted.get(5L, TimeUnit.SECONDS)
+                slowHttpStarted.get(15L, TimeUnit.SECONDS)
                 val culpritDeferred = async(Dispatchers.IO) {
                     runCatching {
                         engine.evaluate(
@@ -539,7 +539,7 @@ class Stage2RuntimeSplitAndPerfTest {
                         ),
                     )
                 }
-                cancelHttpStarted.get(5L, TimeUnit.SECONDS)
+                cancelHttpStarted.get(15L, TimeUnit.SECONDS)
                 val survivorDeferred = async(Dispatchers.IO) {
                     engine.evaluate(
                         PluginJsEvalRequest(

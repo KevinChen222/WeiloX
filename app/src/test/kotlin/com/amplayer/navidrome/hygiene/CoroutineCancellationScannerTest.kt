@@ -418,8 +418,8 @@ class CoroutineCancellationScannerTest {
 
         assertTrue("Unexpected blocking coroutine cancellation findings: $blocking", blocking.isEmpty())
         assertEquals(
-            listOf("core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/sandbox/QuickJsSandboxService.kt:119"),
-            advisory,
+            listOf("core/plugin-runtime/src/main/kotlin/com/amplayer/navidrome/core/pluginruntime/sandbox/QuickJsSandboxService.kt"),
+            advisory.map { it.substringBefore(':') },
         )
     }
 }

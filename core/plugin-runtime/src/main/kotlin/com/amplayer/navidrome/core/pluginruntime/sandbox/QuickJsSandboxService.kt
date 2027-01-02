@@ -44,6 +44,8 @@ internal class QuickJsSandboxCoordinator(
 
     internal val bundleCache = SandboxBundleCache(maxEntries = bundleCacheCapacity)
     private val activeEvals = ConcurrentHashMap<String, ActiveEvalSlot>()
+    private val watchdogResetting = AtomicBoolean(false)
+    private val watchdogDeliveryLock = Any()
 
     suspend fun executeRequest(
         rawRequest: PluginJsEvalRequest,
@@ -85,33 +87,43 @@ internal class QuickJsSandboxCoordinator(
                     httpBridge = httpBridge,
                     isCancelled = slot.cancelled::get,
                     onWatchdogTimeout = { isSingle, reason ->
-                        if (slot.cancelled.get()) return@execute
-                        // Deliver culprit timeout and peer-reset frames synchronously before killing
-                        // `:source_sandbox` so concurrent innocent callers can auto-retry cleanly.
-                        slot.respondOnce(
-                            PluginJsEvalResult(
-                                ok = false,
-                                errorMessage = reason,
-                                errorCode = if (isSingle) {
-                                    PluginJsEvalResult.ERROR_WATCHDOG_SINGLE_CALL
-                                } else {
-                                    PluginJsEvalResult.ERROR_WATCHDOG_TOTAL
-                                },
-                            ),
-                        )
-                        for (other in activeEvals.values) {
-                            if (other.evalId != evalId) {
-                                other.respondOnce(
+                        val shouldKill = synchronized(watchdogDeliveryLock) {
+                            if (slot.cancelled.get()) {
+                                false
+                            } else {
+                                // Serialize watchdog frame delivery against concurrent host
+                                // invalidateSession()->shutdown() so neither peer-reset nor culprit
+                                // timeout frames can be clobbered with ERROR_EVAL_CANCELLED or
+                                // interrupted by executor.shutdown().
+                                watchdogResetting.set(true)
+                                val peers = activeEvals.values.filter { it.evalId != evalId }
+                                for (other in peers) {
+                                    other.respondOnce(
+                                        PluginJsEvalResult(
+                                            ok = false,
+                                            errorMessage = "Isolated sandbox reset due to peer watchdog timeout",
+                                            errorCode = PluginJsEvalResult.ERROR_SANDBOX_PEER_RESET,
+                                        ),
+                                    )
+                                    other.job?.cancel()
+                                }
+                                slot.respondOnce(
                                     PluginJsEvalResult(
                                         ok = false,
-                                        errorMessage = "Isolated sandbox reset due to peer watchdog timeout",
-                                        errorCode = PluginJsEvalResult.ERROR_SANDBOX_PEER_RESET,
+                                        errorMessage = reason,
+                                        errorCode = if (isSingle) {
+                                            PluginJsEvalResult.ERROR_WATCHDOG_SINGLE_CALL
+                                        } else {
+                                            PluginJsEvalResult.ERROR_WATCHDOG_TOTAL
+                                        },
                                     ),
                                 )
-                                other.job?.cancel()
+                                true
                             }
                         }
-                        killProcessAction()
+                        if (shouldKill) {
+                            killProcessAction()
+                        }
                     },
                 )
                 slot.respondOnce(outcome)
@@ -163,11 +175,15 @@ internal class QuickJsSandboxCoordinator(
     fun activeEvalCount(): Int = activeEvals.size
 
     fun shutdown() {
-        for (slot in activeEvals.values) {
-            slot.cancelled.set(true)
-            slot.job?.cancel()
+        synchronized(watchdogDeliveryLock) {
+            if (!watchdogResetting.get()) {
+                for (slot in activeEvals.values) {
+                    slot.cancelled.set(true)
+                    slot.job?.cancel()
+                }
+                activeEvals.clear()
+            }
         }
-        activeEvals.clear()
         bundleCache.clear()
         executor.shutdown()
     }
