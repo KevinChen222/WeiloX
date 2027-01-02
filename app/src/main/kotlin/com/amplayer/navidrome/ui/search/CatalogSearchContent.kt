@@ -30,6 +30,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
@@ -50,6 +52,7 @@ import com.amplayer.navidrome.core.database.SearchUiResult
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.ui.common.RootTabLargeTitleHeader
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
+import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
 import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
@@ -65,6 +68,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTrackListSkeleto
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmColors
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
@@ -83,6 +87,7 @@ import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandRegistry
 import com.amplayer.navidrome.ui.navigation.MochiCardExpandKey
 import com.amplayer.navidrome.ui.navigation.mochiCardExpandSource
 import com.amplayer.navidrome.ui.UserAvatarButton
+import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
 import com.amplayer.navidrome.ui.common.SongActions
 import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
@@ -517,6 +522,28 @@ internal fun LazyListScope.catalogActiveSearchItems(
                 contentType = { _, _ -> "search_song_row" },
             ) { index, song ->
                 val isCurrent = song.id == currentPlayingSongId
+                val rowInteraction = remember { MutableInteractionSource() }
+                val rowIndication = amTrackRowPressIndication()
+                val moreActionsLabel = stringResource(R.string.bm_more_actions)
+                val openSongMenu: (Float, Rect) -> Unit = { anchorY, anchorBounds ->
+                    contextMenu?.showSongMenu(
+                        song = song,
+                        anchorYFraction = anchorY,
+                        anchorBoundsInRoot = anchorBounds,
+                        onPlayNext = onPlayNextSong,
+                        onPlayLater = onPlayLaterSong,
+                        showQueueActions = true,
+                        onToggleStar = songActions::toggleStar,
+                        onAddToPlaylist = { target ->
+                            dismissKeyboard()
+                            playlistActions.add(listOf(target))
+                        },
+                        onGoToAlbum = songActions::goToAlbum,
+                        onGoToArtists = songActions::goToArtists,
+                        onShowMediaInfo = songActions::showMediaInfo,
+                        onRateSong = songActions.rateSongCallbackFor(song),
+                    )
+                }
                 TrackSwipeActionRow(
                     itemKey = "sr_sg_${index}_${song.id}",
                     song = song,
@@ -531,64 +558,63 @@ internal fun LazyListScope.catalogActiveSearchItems(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weiloTrackRowPressFeedback()
-                            .amContextMenuAnchorTrigger(
-                                onTap = {
-                                    dismissKeyboard()
-                                    onCommitSearch(searchQuery)
-                                    onPlaySong(song)
-                                },
-                                onOpenMenu = { anchorY, anchorBounds ->
-                                    contextMenu?.showSongMenu(
-                                        song = song,
-                                        anchorYFraction = anchorY,
-                                        anchorBoundsInRoot = anchorBounds,
-                                        onPlayNext = onPlayNextSong,
-                                        onPlayLater = onPlayLaterSong,
-                                        showQueueActions = true,
-                                        onToggleStar = songActions::toggleStar,
-                                        onAddToPlaylist = { target ->
-                                            dismissKeyboard()
-                                            playlistActions.add(listOf(target))
-                                        },
-                                        onGoToAlbum = songActions::goToAlbum,
-                                        onGoToArtists = songActions::goToArtists,
-                                        onShowMediaInfo = songActions::showMediaInfo,
-                                        onRateSong = songActions.rateSongCallbackFor(song),
-                                    )
-                                },
-                            )
-                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                            .padding(start = 20.dp, end = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        AmCoverArtwork(
-                            request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
-                            contentDescription = song.title,
-                            shape = AmShapes.ArtworkThumb,
-                            modifier = Modifier.size(44.dp),
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(AmHardwareShapes.SearchField)
+                                .clickable(
+                                    interactionSource = rowInteraction,
+                                    indication = rowIndication,
+                                    onClick = {
+                                        dismissKeyboard()
+                                        onCommitSearch(searchQuery)
+                                        onPlaySong(song)
+                                    },
+                                )
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            AmCoverArtwork(
+                                request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
+                                contentDescription = song.title,
+                                shape = AmShapes.ArtworkThumb,
+                                modifier = Modifier.size(44.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = song.title,
+                                    style = AmTheme.typography.body.copy(
+                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = if (isCurrent) colors.brandText else colors.labelPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = stringResource(R.string.bm_search_song_subtitle, song.displayArtist),
+                                    style = AmTheme.typography.caption1,
+                                    color = colors.labelSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (isCurrent) {
+                                AmNowPlayingEqualizerBars(isPlaying = isPlaying)
+                            }
+                        }
+                        AmTrackMoreButton(
+                            tint = colors.labelSecondary,
+                            anchorId = "catalog_search_song_more_${song.id}",
+                            testTag = "catalog_search_song_more_${song.id}",
+                            contentDescription = moreActionsLabel,
+                            onClickLabel = moreActionsLabel,
+                            onOpenMenu = openSongMenu,
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = song.title,
-                                style = AmTheme.typography.body.copy(
-                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                ),
-                                color = if (isCurrent) colors.brandText else colors.labelPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = stringResource(R.string.bm_search_song_subtitle, song.displayArtist),
-                                style = AmTheme.typography.caption1,
-                                color = colors.labelSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (isCurrent) {
-                            AmNowPlayingEqualizerBars(isPlaying = isPlaying)
-                        }
                     }
                 }
                 if (index < searchState.results.songs.lastIndex) {

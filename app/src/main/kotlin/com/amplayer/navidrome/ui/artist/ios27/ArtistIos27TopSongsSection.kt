@@ -2,6 +2,7 @@ package com.amplayer.navidrome.ui.artist.ios27
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -32,13 +34,14 @@ import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
-import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
+import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
@@ -179,75 +182,85 @@ private fun ArtistIos27TopSongRow(
         )
     }
 
+    val rowInteraction = remember { MutableInteractionSource() }
+    val rowIndication = amTrackRowPressIndication(tint = state.primaryInk)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = metrics.songRowMinHeight)
             .testTag("artist_top_song_row_${song.id}")
-            .amContextMenuAnchorTrigger(
-                onTap = { actions.onPlaySongAtIndex(index) },
-                onOpenMenu = openSongMenu,
-            )
             .padding(
                 start = metrics.horizontalPadding,
                 end = (metrics.horizontalPadding - 8.dp).coerceAtLeast(8.dp),
-                top = 4.dp,
-                bottom = 4.dp,
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AmCoverArtwork(
-            request = coverRequest,
-            contentDescription = song.title,
-            shape = RoundedCornerShape(metrics.songCoverRadius),
-            borderColor = state.artworkBorder,
-            modifier = Modifier.size(metrics.songCoverSize),
-        )
-        Column(
+        Row(
             modifier = Modifier
                 .weight(1f)
-                .padding(start = metrics.songTextGap),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = song.title,
-                    style = AmTheme.typography.body.copy(
-                        fontSize = 16.sp,
-                        lineHeight = 20.sp,
-                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
-                    color = if (isPlayingCurrent) AmTheme.colors.brandPrimary else state.primaryInk,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+                .heightIn(min = metrics.songRowMinHeight)
+                .clip(AmHardwareShapes.SearchField)
+                .clickable(
+                    interactionSource = rowInteraction,
+                    indication = rowIndication,
+                    onClick = { actions.onPlaySongAtIndex(index) },
                 )
-                if (song.isExplicit) {
-                    Spacer(modifier = Modifier.width(4.dp))
-                    ArtistExplicitBadge()
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AmCoverArtwork(
+                request = coverRequest,
+                contentDescription = song.title,
+                shape = RoundedCornerShape(metrics.songCoverRadius),
+                borderColor = state.artworkBorder,
+                modifier = Modifier.size(metrics.songCoverSize),
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = metrics.songTextGap),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = song.title,
+                        style = AmTheme.typography.body.copy(
+                            fontSize = 16.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (isPlayingCurrent) AmTheme.colors.brandPrimary else state.primaryInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (song.isExplicit) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        ArtistExplicitBadge()
+                    }
+                    if (isCurrent) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        AmNowPlayingEqualizerBars(
+                            isPlaying = state.isPlaying,
+                            barColor = if (isPlayingCurrent) AmTheme.colors.brandPrimary else state.secondaryInk,
+                            size = 14.dp,
+                            barCount = 3,
+                        )
+                    }
                 }
-                if (isCurrent) {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    AmNowPlayingEqualizerBars(
-                        isPlaying = state.isPlaying,
-                        barColor = if (isPlayingCurrent) AmTheme.colors.brandPrimary else state.secondaryInk,
-                        size = 14.dp,
-                        barCount = 3,
+                val subtitle = remember(song) { formatArtistSongSubtitle(song) }
+                if (subtitle != null) {
+                    Text(
+                        text = subtitle,
+                        style = AmTheme.typography.caption1.copy(
+                            fontSize = 13.5.sp,
+                            lineHeight = 16.sp,
+                        ),
+                        color = state.secondaryInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
-            val subtitle = remember(song) { formatArtistSongSubtitle(song) }
-            if (subtitle != null) {
-                Text(
-                    text = subtitle,
-                    style = AmTheme.typography.caption1.copy(
-                        fontSize = 13.5.sp,
-                        lineHeight = 16.sp,
-                    ),
-                    color = state.secondaryInk,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
         }
         AmTrackMoreButton(

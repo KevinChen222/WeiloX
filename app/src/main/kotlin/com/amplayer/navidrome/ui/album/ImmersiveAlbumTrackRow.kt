@@ -1,8 +1,7 @@
 package com.amplayer.navidrome.ui.album
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,7 +46,6 @@ import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizer
 import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastController
-import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
@@ -291,7 +289,6 @@ internal fun AlbumTrackSwipeRowItem(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ImmersiveAlbumTrackRow(
     trackNumberLabel: String,
@@ -332,36 +329,23 @@ internal fun ImmersiveAlbumTrackRow(
                 occurrence = occurrence,
                 selected = isCurrent,
                 onClick = onPlay,
-                onLongClick = {
-                    val (fraction, bounds) = boundsHolder.resolve(view.height)
-                    onOpenContextMenu(fraction, bounds, trackMenuAnchorId)
-                },
             )
             .onGloballyPositioned { coords ->
                 boundsHolder.coordinates = coords
             },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Keep row tap/long-press separate from the trailing `•••` Liquid Menu trigger so
-        // combinedClickable (Main pass) never intercepts liquidMenuTrigger's Final-pass quick tap.
+        // Keep row tap separate from the trailing `•••` Liquid Menu trigger so
+        // clickable (Main pass) never intercepts liquidMenuTrigger's Final-pass quick tap.
         Row(
             modifier = Modifier
                 .weight(1f)
                 .heightIn(min = ALBUM_TRACK_ROW_HEIGHT)
                 .clip(AmHardwareShapes.SearchField)
-                .weiloTrackRowPressFeedback(
-                    shape = AmHardwareShapes.SearchField,
-                    tint = if (isLightBackdrop) Color.Black else Color.White,
-                    alpha = if (isLightBackdrop) 0.08f else 0.12f,
-                )
-                .combinedClickable(
+                .clickable(
                     interactionSource = rowInteraction,
                     indication = rowIndication,
                     onClick = onPlay,
-                    onLongClick = {
-                        val (fraction, bounds) = boundsHolder.resolve(view.height)
-                        onOpenContextMenu(fraction, bounds, null)
-                    },
                 ),
             verticalAlignment = Alignment.CenterVertically,
         ) {

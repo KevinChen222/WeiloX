@@ -5,7 +5,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -96,7 +95,6 @@ import com.amplayer.navidrome.core.designsystem.mochi.rememberWeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
-import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
@@ -768,21 +766,16 @@ fun PlaylistDetailScreen(
                                     .onGloballyPositioned { coords -> boundsHolder.coordinates = coords },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                // Keep row tap/long-press separate from the trailing `•••` trigger so
-                                // combinedClickable (Main pass) never intercepts liquidMenuTrigger's Final-pass UP.
+                                // Keep row tap separate from the trailing `•••` trigger so
+                                // clickable (Main pass) never intercepts liquidMenuTrigger's Final-pass UP.
                                 Row(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clip(AmHardwareShapes.SearchField)
-                                        .weiloTrackRowPressFeedback(shape = AmHardwareShapes.SearchField)
-                                        .combinedClickable(
+                                        .clickable(
                                             interactionSource = rowInteraction,
                                             indication = rowIndication,
                                             onClick = { onPlayPlaylist(playlist, songs, index, false) },
-                                            onLongClick = {
-                                                val (fraction, bounds) = boundsHolder.resolve(view.height)
-                                                openMenu(fraction, bounds, null)
-                                            },
                                         )
                                         .padding(vertical = 8.dp)
                                         .padding(end = 4.dp),
