@@ -278,6 +278,7 @@ internal object PluginRuntimeModule {
         @ApplicationContext context: Context,
     ): PluginSnapshotCacheStore = PluginSnapshotCacheStore(
         rootDir = File(context.cacheDir, PluginSnapshotCacheStore.SNAPSHOT_DIR_NAME),
+        persistentRootDir = File(context.filesDir, PluginSnapshotCacheStore.PERSISTENT_STATE_DIR_NAME),
     )
 
     @Provides

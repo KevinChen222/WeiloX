@@ -299,12 +299,29 @@ class PluginAuthCoordinator(
             )
 
             updatedAuthState = if (account != null) {
-                PluginAuthState(
+                val pollState = PluginAuthState(
                     loggedIn = true,
                     account = account,
                     message = message,
                     updatedAtMs = clockMs(),
-                ).also { persistAuthState(pluginId, it) }
+                )
+                if (account.id.isNullOrBlank() && authSpec.supportsAuthStatus) {
+                    val refreshed = runSuspendCatching {
+                        refreshAuthStatus(pluginId, scriptCode, authSpec, codeBundle = codeBundle)
+                    }.getOrNull()
+                    val resolvedAccount = mergeQrAndRefreshedAccount(pollAccount = account, refreshed = refreshed)
+                    if (refreshed != null && refreshed.loggedIn && resolvedAccount != null) {
+                        account = resolvedAccount
+                        refreshed.copy(
+                            account = resolvedAccount,
+                            message = message ?: refreshed.message,
+                        ).also { persistAuthState(pluginId, it) }
+                    } else {
+                        pollState.also { persistAuthState(pluginId, it) }
+                    }
+                } else {
+                    pollState.also { persistAuthState(pluginId, it) }
+                }
             } else {
                 val refreshed = refreshAuthStatus(pluginId, scriptCode, authSpec, codeBundle = codeBundle)
                 if (refreshed.loggedIn) {
@@ -447,6 +464,20 @@ class PluginAuthCoordinator(
             ).joinToString(" ").takeIf { it.isNotEmpty() },
         )
         return state
+    }
+
+    private fun mergeQrAndRefreshedAccount(
+        pollAccount: PluginAccountInfo,
+        refreshed: PluginAuthState?,
+    ): PluginAccountInfo? {
+        if (refreshed == null || !refreshed.loggedIn) return null
+        val refreshedAccount = refreshed.account ?: return pollAccount
+        return PluginAccountInfo(
+            id = refreshedAccount.id?.trim()?.takeIf { it.isNotEmpty() } ?: pollAccount.id,
+            nickname = refreshedAccount.nickname?.trim()?.takeIf { it.isNotEmpty() } ?: pollAccount.nickname,
+            avatarUrl = refreshedAccount.avatarUrl ?: pollAccount.avatarUrl,
+            vipLabel = refreshedAccount.vipLabel ?: pollAccount.vipLabel,
+        )
     }
 
     private fun preserveAccountOnOfflineInference(

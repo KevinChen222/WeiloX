@@ -50,16 +50,20 @@ data class CachedPluginSnapshot<T>(
 }
 
 /**
- * Declarative per-`(pluginId, accountScopeKey)` SWR disk snapshot store rooted under
- * `context.cacheDir/plugin_snapshots/<pluginId>/`, backed by [PluginSnapshotEngine].
+ * Declarative per-`(pluginId, accountScopeKey)` SWR disk snapshot store backed by
+ * [PluginSnapshotEngine]. Volatile page snapshots live under `context.cacheDir/plugin_snapshots/`,
+ * while persistent user state (`RECENT_COLLECTIONS`, `EPISODE_RESUME`) lives under
+ * `context.filesDir/plugin_user_state/` so OS/Settings cache clears never erase user history.
  */
 class PluginSnapshotCacheStore(
     rootDir: File,
+    persistentRootDir: File = defaultPersistentRootDir(rootDir),
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val zoneIdProvider: () -> ZoneId = ZoneId::systemDefault,
 ) {
     private val engine = PluginSnapshotEngine(
-        rootDir = rootDir,
+        cacheRootDir = rootDir,
+        persistentRootDir = persistentRootDir,
         clockMs = clockMs,
         sanitizePayload = ::sanitizePayloadJson,
     )
@@ -322,6 +326,35 @@ class PluginSnapshotCacheStore(
     ): Map<String, EpisodeResumeProgress> =
         serverId.pluginIdOrNull?.let { saveEpisodeResumeProgress(it, accountScopeKey(authState), progress) } ?: emptyMap()
 
+    internal fun saveEpisodeResumeMap(
+        pluginId: String,
+        accountScopeKey: String,
+        progressByEpisodeId: Map<String, EpisodeResumeProgress>,
+    ) {
+        engine.save(pluginId, accountScopeKey, episodeResumeDescriptor, LinkedHashMap(progressByEpisodeId))
+    }
+
+    /**
+     * Migrates persistent user state (`RECENT_COLLECTIONS` and `EPISODE_RESUME`) from
+     * [fromScopeKey] to [targetScopeKey] (e.g. same-account `nickname` -> `account.id` upgrade).
+     */
+    fun migrateScopePersistentState(
+        pluginId: String,
+        fromScopeKey: String,
+        targetScopeKey: String,
+    ): Boolean = migrateScopePersistentStateInternal(
+        pluginId = pluginId,
+        fromScopeKey = fromScopeKey,
+        targetScopeKey = targetScopeKey,
+        adoptionLocks = recentAdoptionLocks,
+        loadRecentSnapshot = ::loadRecentCollectionsSnapshot,
+        saveRecentMerged = ::saveRecentCollections,
+        deleteRecentSlot = { id, scope -> engine.deleteSlot(id, scope, SnapshotSlot.RECENT_COLLECTIONS) },
+        loadEpisodeResume = ::loadEpisodeResumeMap,
+        saveEpisodeResumeMerged = ::saveEpisodeResumeMap,
+        deleteEpisodeResumeSlot = { id, scope -> engine.deleteSlot(id, scope, SnapshotSlot.EPISODE_RESUME) },
+    )
+
     // ==================== Recently Played Collections ====================
 
     fun loadRecentCollectionsSnapshot(pluginId: String, accountScopeKey: String): CachedPluginSnapshot<ImmutableList<PluginShelfItem>>? =
@@ -417,11 +450,31 @@ class PluginSnapshotCacheStore(
     fun countEntriesForPlugin(pluginId: String): Int = engine.countEntriesForPlugin(pluginId)
 
     fun clearSnapshotCache(serverId: ServerId? = null): Long =
-        if (serverId == null) engine.clearAll() else (serverId.pluginIdOrNull?.let(::clearPlugin) ?: 0L)
+        if (serverId == null) {
+            engine.clearAll(includePersistent = false)
+        } else {
+            serverId.pluginIdOrNull?.let(::clearPluginVolatileCaches) ?: 0L
+        }
 
-    fun clearPlugin(pluginId: String): Long = engine.clearPlugin(pluginId)
+    fun clearVolatileCaches(): Long = engine.clearAll(includePersistent = false)
 
-    fun clearScope(pluginId: String, accountScopeKey: String): Long = engine.clearScope(pluginId, accountScopeKey)
+    fun clearPluginVolatileCaches(pluginId: String): Long =
+        engine.clearPlugin(pluginId, includePersistent = false)
+
+    fun clearScopeVolatileCaches(pluginId: String, accountScopeKey: String): Long =
+        engine.clearScope(pluginId, accountScopeKey, includePersistent = false)
+
+    fun deletePluginData(pluginId: String): Long =
+        engine.clearPlugin(pluginId, includePersistent = true)
+
+    fun clearPlugin(pluginId: String, includePersistent: Boolean = false): Long =
+        engine.clearPlugin(pluginId, includePersistent = includePersistent)
+
+    fun clearScope(
+        pluginId: String,
+        accountScopeKey: String,
+        includePersistent: Boolean = false,
+    ): Long = engine.clearScope(pluginId, accountScopeKey, includePersistent = includePersistent)
 
     internal fun sanitizePayloadJson(raw: String?): String? =
         PluginPayloadSanitizer.sanitize(
@@ -432,10 +485,15 @@ class PluginSnapshotCacheStore(
 
     companion object {
         const val SNAPSHOT_DIR_NAME: String = "plugin_snapshots"
+        const val PERSISTENT_STATE_DIR_NAME: String = "plugin_user_state"
+        private const val FALLBACK_PERSISTENT_SUBDIR_NAME: String = "@user_state"
         const val MAX_RECENT_COLLECTIONS: Int = 24
         const val MAX_EPISODE_RESUME_ENTRIES: Int = 200
         private const val MAX_SNAPSHOT_PAYLOAD_CHARS: Int = 16_384
         private const val MAX_PAYLOAD_ARRAY_ELEMENTS: Int = 16
+
+        internal fun defaultPersistentRootDir(cacheRootDir: File): File =
+            File(cacheRootDir, FALLBACK_PERSISTENT_SUBDIR_NAME)
 
         fun accountScopeKey(loggedIn: Boolean, accountId: String?): String {
             val normalizedAccount = if (loggedIn) {

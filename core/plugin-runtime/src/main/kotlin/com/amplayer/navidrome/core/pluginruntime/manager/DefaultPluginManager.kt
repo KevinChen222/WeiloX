@@ -191,6 +191,7 @@ class DefaultPluginManager private constructor(
 
     init {
         snapshotDelegate.scopeResolver = ::resolveScope
+        snapshotDelegate.richScopeResolver = ::resolveRichScope
         httpCacheManager?.activeAccountScopeResolver = ::resolveAccountScope
         if (initialUninstallCleanupListeners.isNotEmpty()) snapshotDelegate.uninstallCleanupListeners.addAll(initialUninstallCleanupListeners)
         registryStore.loadFromDisk(::cleanupInstanceLocked)
@@ -417,7 +418,8 @@ class DefaultPluginManager private constructor(
         runSuspendCatching {
             val (plugin, bundle) = requirePluginAndBundle(pluginId)
             val previousVars = authCoordinator.getUserVariables(pluginId)
-            val previousScope = PluginSnapshotCacheStore.accountScopeKey(plugin.authState)
+            val previousAuthState = plugin.authState
+            val previousScope = PluginSnapshotCacheStore.accountScopeKey(previousAuthState)
             networkRegistrar.onInstanceRegisteredOrUpdated(plugin, values)
             val state = try {
                 authCoordinator.saveUserVariables(pluginId, bundle.entryCode, plugin.authSpec, values, bundle)
@@ -428,8 +430,9 @@ class DefaultPluginManager private constructor(
             val savedVars = authCoordinator.getUserVariables(pluginId)
             networkRegistrar.onInstanceRegisteredOrUpdated(plugin, savedVars)
             val nextScope = PluginSnapshotCacheStore.accountScopeKey(state)
+            maybeMigrateSameAccountNicknameScope(pluginId, previousAuthState, state)
             if (previousVars != savedVars || previousScope != nextScope) {
-                clearScopeCaches(pluginId, previousScope, nextScope)
+                clearScopeVolatileCaches(pluginId, previousScope, nextScope)
             }
             streamCoordinator.invalidateStreamsForServer(plugin.serverId)
             streamCoordinator.cancelFlightsForServer(plugin.serverId)
@@ -446,10 +449,12 @@ class DefaultPluginManager private constructor(
 
     override suspend fun pollQrLogin(pluginId: String, key: String): Result<PluginQrPollResult> = runSuspendCatching {
         val (plugin, bundle) = requirePluginAndBundle(pluginId)
-        val previousScope = PluginSnapshotCacheStore.accountScopeKey(plugin.authState)
+        val previousAuthState = plugin.authState
+        val previousScope = PluginSnapshotCacheStore.accountScopeKey(previousAuthState)
         val (pollResult, updatedState) = authCoordinator.pollQrLogin(pluginId, bundle.entryCode, plugin.authSpec, key, bundle)
         if (updatedState != null) {
-            clearScopeCaches(pluginId, previousScope, PluginSnapshotCacheStore.accountScopeKey(updatedState))
+            maybeMigrateSameAccountNicknameScope(pluginId, previousAuthState, updatedState)
+            clearScopeVolatileCaches(pluginId, previousScope, PluginSnapshotCacheStore.accountScopeKey(updatedState))
             streamCoordinator.invalidateStreamsForServer(plugin.serverId)
             streamCoordinator.cancelFlightsForServer(plugin.serverId)
             updateAuthState(pluginId, updatedState, forceBumpRevision = pollResult.status == PluginQrStatus.AUTHORIZED)
@@ -466,7 +471,8 @@ class DefaultPluginManager private constructor(
         sessionMetadata: PluginWebAuthSessionMetadata?,
     ): Result<PluginAuthState> = runSuspendCatching {
         val (plugin, bundle) = requirePluginAndBundle(pluginId)
-        val previousScope = PluginSnapshotCacheStore.accountScopeKey(plugin.authState)
+        val previousAuthState = plugin.authState
+        val previousScope = PluginSnapshotCacheStore.accountScopeKey(previousAuthState)
         val effectiveUa = sessionMetadata?.userAgent?.trim()?.takeIf { it.isNotEmpty() }
             ?: plugin.authSpec.webAuth?.userAgent?.trim()?.takeIf { it.isNotEmpty() }
         val effectiveLang = sessionMetadata?.acceptLanguage?.trim()?.takeIf { it.isNotEmpty() }
@@ -474,7 +480,8 @@ class DefaultPluginManager private constructor(
         val state = authCoordinator.submitWebAuthCookies(
             pluginId, bundle.entryCode, plugin.authSpec, cookiesByDomain, rawCookieHeader, bundle, sessionMetadata,
         )
-        clearScopeCaches(pluginId, previousScope, PluginSnapshotCacheStore.accountScopeKey(state))
+        maybeMigrateSameAccountNicknameScope(pluginId, previousAuthState, state)
+        clearScopeVolatileCaches(pluginId, previousScope, PluginSnapshotCacheStore.accountScopeKey(state))
         streamCoordinator.invalidateStreamsForServer(plugin.serverId)
         streamCoordinator.cancelFlightsForServer(plugin.serverId)
         updateAuthState(pluginId, state, forceBumpRevision = true)
@@ -486,6 +493,7 @@ class DefaultPluginManager private constructor(
         val previousAuthState = plugin.authState
         val state = authCoordinator.refreshAuthStatus(pluginId, bundle.entryCode, plugin.authSpec, bundle)
         if (previousAuthState.loggedIn != state.loggedIn || previousAuthState.account != state.account) {
+            maybeMigrateSameAccountNicknameScope(pluginId, previousAuthState, state)
             val prevScope = PluginSnapshotCacheStore.accountScopeKey(previousAuthState)
             val nextScope = PluginSnapshotCacheStore.accountScopeKey(state)
             httpCacheManager?.clearScope(pluginId, prevScope)
@@ -505,7 +513,8 @@ class DefaultPluginManager private constructor(
         networkRegistrar.onInstanceRegisteredOrUpdated(plugin, emptyMap())
         streamCoordinator.invalidateStreamsForServer(plugin.serverId)
         streamCoordinator.cancelFlightsForServer(plugin.serverId)
-        clearPluginCaches(pluginId)
+        snapshotDelegate.markExplicitLogout(pluginId)
+        clearPluginVolatileCaches(pluginId)
         updateAuthState(pluginId, state, forceBumpRevision = true)
         state
     }
@@ -567,7 +576,7 @@ class DefaultPluginManager private constructor(
         for (inst in instances) {
             if (replacedExisting) {
                 jsEngine.cancelPluginTasks(inst.pluginId)
-                clearPluginCaches(inst.pluginId)
+                clearPluginVolatileCaches(inst.pluginId)
             }
             streamCoordinator.invalidateStreamsForServer(inst.serverId)
             streamCoordinator.cancelFlightsForServer(inst.serverId)
@@ -585,20 +594,50 @@ class DefaultPluginManager private constructor(
         authCoordinator.clearAllAuthData(scopeKey)
         encryptedStorage?.clear(scopeKey)
         fileStore.deletePluginDirectory(scopeKey)
-        clearPluginCaches(scopeKey)
+        deletePluginCachesAndUserState(scopeKey)
     }
 
-    private fun clearPluginCaches(pluginId: String) {
-        snapshotCacheStore?.clearPlugin(pluginId)
+    private fun clearPluginVolatileCaches(pluginId: String) {
+        snapshotCacheStore?.clearPluginVolatileCaches(pluginId)
         httpCacheManager?.clearPlugin(pluginId)
     }
 
-    private fun clearScopeCaches(pluginId: String, previousScope: String, nextScope: String) {
-        snapshotCacheStore?.clearScope(pluginId, previousScope)
+    private fun clearScopeVolatileCaches(pluginId: String, previousScope: String, nextScope: String) {
+        snapshotCacheStore?.clearScopeVolatileCaches(pluginId, previousScope)
         httpCacheManager?.clearScope(pluginId, previousScope)
         if (nextScope != previousScope) {
-            snapshotCacheStore?.clearScope(pluginId, nextScope)
+            snapshotCacheStore?.clearScopeVolatileCaches(pluginId, nextScope)
             httpCacheManager?.clearScope(pluginId, nextScope)
+        }
+    }
+
+    private fun deletePluginCachesAndUserState(pluginId: String) {
+        snapshotDelegate.onPluginDataDeleted(pluginId)
+        snapshotCacheStore?.deletePluginData(pluginId)
+        httpCacheManager?.clearPlugin(pluginId)
+    }
+
+    private suspend fun maybeMigrateSameAccountNicknameScope(
+        pluginId: String,
+        previousAuthState: PluginAuthState,
+        nextAuthState: PluginAuthState,
+    ) {
+        if (!previousAuthState.loggedIn || !nextAuthState.loggedIn) return
+        if (!previousAuthState.account?.id.isNullOrBlank()) return
+        val prevNick = previousAuthState.account?.nickname?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val nextId = nextAuthState.account?.id?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val nextNick = nextAuthState.account?.nickname?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        if (prevNick != nextNick) return
+        val fromScope = PluginSnapshotCacheStore.accountScopeKey(loggedIn = true, accountId = prevNick)
+        val toScope = PluginSnapshotCacheStore.accountScopeKey(loggedIn = true, accountId = nextId)
+        if (fromScope != toScope) {
+            snapshotDelegate.migrateSameAccountNicknameScope(
+                pluginId = pluginId,
+                fromScopeKey = fromScope,
+                toScopeKey = toScope,
+                newAccountId = nextId,
+                nickname = nextNick,
+            )
         }
     }
 
@@ -608,12 +647,26 @@ class DefaultPluginManager private constructor(
         }
     }
 
-    private fun resolveAccountScope(pluginId: String): String = PluginSnapshotCacheStore.accountScopeKey(
-        registryStore.recordsSnapshot[pluginId]?.authState ?: authCoordinator.loadPersistedAuthState(pluginId),
-    )
+    private fun resolveAuthState(pluginId: String): PluginAuthState =
+        registryStore.recordsSnapshot[pluginId]?.authState ?: authCoordinator.loadPersistedAuthState(pluginId)
+
+    private fun resolveAccountScope(pluginId: String): String =
+        PluginSnapshotCacheStore.accountScopeKey(resolveAuthState(pluginId))
 
     private fun resolveScope(serverId: ServerId): Pair<String, String>? =
         serverId.pluginIdOrNull?.let { it to resolveAccountScope(it) }
+
+    private fun resolveRichScope(serverId: ServerId): ResolvedPluginScope? {
+        val pluginId = serverId.pluginIdOrNull ?: return null
+        val authState = resolveAuthState(pluginId)
+        return ResolvedPluginScope(
+            pluginId = pluginId,
+            scopeKey = PluginSnapshotCacheStore.accountScopeKey(authState),
+            loggedIn = authState.loggedIn,
+            accountId = authState.account?.id?.trim()?.takeIf { it.isNotEmpty() },
+            nickname = authState.account?.nickname?.trim()?.takeIf { it.isNotEmpty() },
+        )
+    }
 
     private suspend fun requirePluginAndBundle(pluginId: String): Pair<InstalledPlugin, PluginCodeBundle> =
         registryStore.withLock {
