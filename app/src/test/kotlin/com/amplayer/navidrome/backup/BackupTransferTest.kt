@@ -10,9 +10,13 @@ import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.AuthMode
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.DsdOutputMode
+import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.EndpointNetworkScope
 import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.EndpointTlsMode
+import com.amplayer.navidrome.core.model.ParametricEqSettings
+import com.amplayer.navidrome.core.model.PeqBand
+import com.amplayer.navidrome.core.model.PeqFilterType
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerEndpoint
@@ -40,7 +44,6 @@ import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.data.TrackSwipeAction
 import com.amplayer.navidrome.local.LocalScannerConfig
 import com.amplayer.navidrome.ui.settings.formatBackupRestoreFailureMessage
-import com.amplayer.navidrome.ui.settings.formatV2DowngradeWarningMessage
 import java.io.File
 import java.util.Base64
 import kotlinx.collections.immutable.ImmutableList
@@ -391,7 +394,7 @@ class BackupTransferTest {
     }
 
     @Test
-    fun v3SnapshotAndRestorePreservesStage1CachePoliciesMultiEndpointsAndV2DowngradeWarning() = withTempUiPrefs { uiPrefs ->
+    fun v3SnapshotAndRestorePreservesStage1CachePoliciesAndMultiEndpoints() = withTempUiPrefs { uiPrefs ->
         uiPrefs.setThemeModeName("OLED_BLACK")
         uiPrefs.setOtherCacheLimitMb(768)
         uiPrefs.setCacheRefreshPreset(CacheRefreshPreset.DATA_SAVER)
@@ -445,14 +448,6 @@ class BackupTransferTest {
         assertEquals(6, exported.schemaVersion)
         assertEquals(768, exported.otherCacheLimitMb)
         assertEquals("DATA_SAVER", exported.cacheRefreshPresetName)
-
-        // Downgrade assessment warns cleanly without leaking secret
-        val assessment = sourceTransfer.prepareV2Export()
-        assertTrue(assessment is V2ExportAssessment.RequiresDecision)
-        val decision = assessment as V2ExportAssessment.RequiresDecision
-        val warningText = formatV2DowngradeWarningMessage(decision.issues)
-        assertTrue(warningText.contains("Home NAS v3"))
-        assertFalse(warningText.contains(secret))
 
         // Restore into a fresh destination store
         runWithTempUiPrefs { targetUiPrefs ->
@@ -1129,13 +1124,101 @@ class BackupTransferTest {
                 """.trimIndent(),
             ).isFailure,
         )
+    }
 
-        // V2 downgrade strips v5-only swipe keys cleanly
-        val v2Assessment = BackupManager.assessV2Export(exported)
-        assertTrue(v2Assessment is V2ExportAssessment.Lossless)
-        val v2Payload = (v2Assessment as V2ExportAssessment.Lossless).payload
-        assertEquals(null, v2Payload.swipeRightAction)
-        assertEquals(null, v2Payload.swipeLeftAction)
+    @Test
+    fun v6SnapshotAndRestorePreservesFullPrecisionPeqUnderAudioAndHiFiSection() = withTempUiPrefs { sourceUiPrefs ->
+        val sourcePeq = ParametricEqSettings(
+            enabled = true,
+            preampDb = -1.25,
+            bands = listOf(
+                PeqBand(PeqFilterType.LOW_SHELF, 95.0, 0.71, 2.25),
+                PeqBand(PeqFilterType.PEAK, 1234.0, 12.34, -3.45),
+                PeqBand(PeqFilterType.HIGH_SHELF, 10_500.0, 0.95, 1.85),
+            ),
+        )
+        val sourcePlayback = InMemoryPlaybackSettingsRepository(
+            initial = PlaybackSettings(dspSettings = DspSettings(parametricEq = sourcePeq)),
+        )
+        val sourceTransfer = BackupTransfer(
+            uiPreferences = sourceUiPrefs,
+            playback = sourcePlayback,
+            lyrics = InMemoryLyricsPreferencesRepository(),
+            servers = IdempotentServerRepository(),
+        )
+
+        // Unchecking audioAndHiFi omits parametricEq from snapshot
+        val withoutAudio = sourceTransfer.snapshot(
+            BackupSectionSelection(
+                appearanceAndPrefs = true,
+                audioAndHiFi = false,
+                servers = false,
+                localFolders = false,
+                plugins = false,
+            ),
+        )
+        assertEquals(null, withoutAudio.parametricEq)
+
+        // Full snapshot includes exact Double PEQ values
+        val exported = sourceTransfer.snapshot(BackupSectionSelection.All)
+        val encoded = BackupManager.encode(exported)
+        val decoded = BackupManager.decode(encoded).getOrThrow()
+        assertEquals(sourcePeq, BackupManager.prepareRestorePlan(decoded).parametricEq)
+
+        // Restoring with audioAndHiFi = false leaves existing PEQ untouched
+        val existingTargetPeq = ParametricEqSettings(
+            enabled = true,
+            preampDb = -5.0,
+            bands = listOf(PeqBand(PeqFilterType.PEAK, 440.0, 2.0, 1.5)),
+        )
+        runWithTempUiPrefs { targetUiPrefs ->
+            val targetPlayback = InMemoryPlaybackSettingsRepository(
+                initial = PlaybackSettings(dspSettings = DspSettings(parametricEq = existingTargetPeq)),
+            )
+            val targetTransfer = BackupTransfer(
+                uiPreferences = targetUiPrefs,
+                playback = targetPlayback,
+                lyrics = InMemoryLyricsPreferencesRepository(),
+                servers = IdempotentServerRepository(),
+            )
+            targetTransfer.restore(
+                payload = decoded,
+                selection = BackupSectionSelection(
+                    appearanceAndPrefs = true,
+                    audioAndHiFi = false,
+                    servers = false,
+                    localFolders = false,
+                    plugins = false,
+                ),
+            )
+            assertEquals(existingTargetPeq, targetPlayback.settings.first().dspSettings.parametricEq)
+
+            // Restoring with audioAndHiFi = true updates PEQ with full precision
+            targetTransfer.restore(
+                payload = decoded,
+                selection = BackupSectionSelection(
+                    appearanceAndPrefs = false,
+                    audioAndHiFi = true,
+                    servers = false,
+                    localFolders = false,
+                    plugins = false,
+                ),
+            )
+            assertEquals(sourcePeq, targetPlayback.settings.first().dspSettings.parametricEq)
+
+            // Restoring a legacy backup without parametricEq preserves current PEQ
+            val legacyV2Json = """
+                {
+                  "schemaVersion": 2,
+                  "exportedAtEpochMs": 1700000000000,
+                  "themeModeName": "DARK",
+                  "servers": []
+                }
+            """.trimIndent()
+            val legacyDecoded = BackupManager.decode(legacyV2Json).getOrThrow()
+            targetTransfer.restore(legacyDecoded)
+            assertEquals(sourcePeq, targetPlayback.settings.first().dspSettings.parametricEq)
+        }
     }
 
     private fun withTempUiPrefs(block: suspend (AppUiPreferencesRepository) -> Unit) = runBlocking {

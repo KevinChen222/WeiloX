@@ -5,7 +5,6 @@ import com.amplayer.navidrome.automation.diagnostics.ScrobbleDiagnosticsSource
 import com.amplayer.navidrome.automation.plugintest.AppPluginTestAccountAndMutationHooks
 import com.amplayer.navidrome.backup.AmPlayerBackupPayload
 import com.amplayer.navidrome.backup.BackupManager
-import com.amplayer.navidrome.backup.V2ExportAssessment
 import com.amplayer.navidrome.backup.restoredPlaybackSettings
 import com.amplayer.navidrome.core.automation.plugintest.PluginTestCachedEntity
 import com.amplayer.navidrome.core.automation.plugintest.PluginTestHookExecutionRequest
@@ -72,7 +71,7 @@ class ScrobbleBackupDiagnosticsAndAutomationTest {
     }
 
     @Test
-    fun `Backup v6 round-trips scrobble privacy toggles, preserves legacy defaults, and strips on v2 downgrade`() {
+    fun `Backup v6 round-trips scrobble privacy toggles and preserves legacy defaults`() {
         val defaults = PlaybackSettings()
         assertTrue(defaults.scrobbleHistorySyncEnabled)
         assertTrue(defaults.disabledScrobbleServerIds.isEmpty())
@@ -95,11 +94,6 @@ class ScrobbleBackupDiagnosticsAndAutomationTest {
         val restored = restoredPlaybackSettings(defaults, decoded)
         assertFalse(restored.scrobbleHistorySyncEnabled)
         assertEquals(setOf("plugin:demo@1", "plugin:weilox.navidrome@home"), restored.disabledScrobbleServerIds)
-
-        // V2 export strips optional v6 scrobble fields losslessly.
-        val v2 = BackupManager.assessV2Export(v6) as V2ExportAssessment.Lossless
-        assertNull(v2.payload.scrobbleHistorySyncEnabled)
-        assertNull(v2.payload.disabledScrobbleServerIds)
     }
 
     @Test

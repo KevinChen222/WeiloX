@@ -195,15 +195,17 @@ internal class BackupTransfer internal constructor(
             } else {
                 null
             },
+            parametricEq = if (selection.audioAndHiFi && audio != null) {
+                encodeBackupParametricEq(audio.dspSettings.parametricEq)
+            } else {
+                null
+            },
             servers = backupServerProfiles,
             localScannerConfig = scannerConfig,
             plugins = plugins,
             pluginInstanceConfigs = pluginInstanceConfigs,
         )
     }
-
-    suspend fun prepareV2Export(): V2ExportAssessment =
-        BackupManager.assessV2Export(snapshot(BackupSectionSelection.All))
 
     suspend fun restore(
         payload: AmPlayerBackupPayload,

@@ -7,6 +7,7 @@ import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.CrossfadeMode
 import com.amplayer.navidrome.core.model.DsdOutputMode
+import com.amplayer.navidrome.core.model.ParametricEqSettings
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.source.AudioQualityTier
@@ -61,6 +62,7 @@ internal data class ValidatedBackupRestorePlan(
     val animatedArtworkExternalEnabled: Boolean? = null,
     val scrobbleHistorySyncEnabled: Boolean? = null,
     val disabledScrobbleServerIds: Set<String>? = null,
+    val parametricEq: ParametricEqSettings? = null,
     val serverEntries: List<ServerBackupEntry>,
     val localScannerConfig: LocalScannerConfig? = null,
     val plugins: List<PluginBackupEntry> = emptyList(),

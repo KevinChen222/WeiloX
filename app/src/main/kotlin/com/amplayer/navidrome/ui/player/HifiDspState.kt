@@ -9,7 +9,6 @@ import com.amplayer.navidrome.core.model.ParametricEqSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.PeqBand
 import com.amplayer.navidrome.core.model.PeqFilterType
-import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -61,14 +60,7 @@ internal object HifiDspUiReducer {
 
     fun addDefaultPeqBand(current: ParametricEqSettings): ParametricEqSettings {
         if (current.bands.size >= ParametricEqSettings.MAX_BANDS) return current
-        val nextFreq = when (current.bands.size) {
-            0 -> 60.0
-            1 -> 250.0
-            2 -> 1_000.0
-            3 -> 4_000.0
-            4 -> 10_000.0
-            else -> (1_000.0 * (1 + (current.bands.size % 8))).coerceIn(20.0, 20_000.0)
-        }
+        val nextFreq = HifiDspPeqParameterFormat.defaultBandFrequencyHz(current.bands.size)
         return current.copy(
             enabled = true,
             bands = current.bands + PeqBand(
@@ -231,9 +223,5 @@ internal object HifiDspUiReducer {
         }
     }
 
-    fun formatFrequency(hz: Double): String = if (hz >= 1_000.0) {
-        String.format(Locale.US, "%.2fkHz", hz / 1_000.0)
-    } else {
-        "${hz.roundToInt()}Hz"
-    }
+    fun formatFrequency(hz: Double): String = HifiDspPeqParameterFormat.formatFrequency(hz)
 }

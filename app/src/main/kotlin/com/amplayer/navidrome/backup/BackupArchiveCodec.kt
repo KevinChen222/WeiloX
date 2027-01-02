@@ -13,6 +13,9 @@ import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.EndpointNetworkScope
 import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.EndpointTlsMode
+import com.amplayer.navidrome.core.model.ParametricEqSettings
+import com.amplayer.navidrome.core.model.PeqBand
+import com.amplayer.navidrome.core.model.PeqFilterType
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.data.ArtistPageStyle
@@ -70,6 +73,7 @@ internal object BackupArchiveCodec {
         "animatedArtworkExternalEnabled",
         "scrobbleHistorySyncEnabled",
         "disabledScrobbleServerIds",
+        "parametricEq",
     )
 
     private val json = Json {
@@ -313,4 +317,62 @@ internal fun parseBackupTranscodeProfile(key: String): TranscodeProfile {
     val bitrate = bitrateToken.toIntOrNull()
         ?: throw IllegalArgumentException("Invalid backup bitrate")
     return TranscodeProfile(format, bitrate)
+}
+
+private const val BACKUP_PEQ_MIN_FREQ_HZ = 20.0
+private const val BACKUP_PEQ_MAX_FREQ_HZ = 20_000.0
+private const val BACKUP_PEQ_MIN_GAIN_DB = -24.0
+private const val BACKUP_PEQ_MAX_GAIN_DB = 24.0
+private const val BACKUP_PEQ_MIN_Q = 0.1
+private const val BACKUP_PEQ_MAX_Q = 16.0
+
+internal fun encodeBackupParametricEq(settings: ParametricEqSettings): BackupParametricEq =
+    BackupParametricEq(
+        enabled = settings.enabled,
+        preampDb = if (settings.preampDb.isFinite()) {
+            settings.preampDb.coerceIn(BACKUP_PEQ_MIN_GAIN_DB, BACKUP_PEQ_MAX_GAIN_DB)
+        } else {
+            0.0
+        },
+        bands = settings.bands
+            .take(ParametricEqSettings.MAX_BANDS)
+            .map { band ->
+                BackupPeqBand(
+                    typeName = band.type.name,
+                    frequencyHz = band.frequencyHz.coerceIn(BACKUP_PEQ_MIN_FREQ_HZ, BACKUP_PEQ_MAX_FREQ_HZ),
+                    q = band.q.coerceIn(BACKUP_PEQ_MIN_Q, BACKUP_PEQ_MAX_Q),
+                    gainDb = band.gainDb.coerceIn(BACKUP_PEQ_MIN_GAIN_DB, BACKUP_PEQ_MAX_GAIN_DB),
+                )
+            },
+    )
+
+internal fun decodeBackupParametricEq(raw: BackupParametricEq): ParametricEqSettings {
+    val sanitizedPreampDb = if (raw.preampDb.isFinite()) {
+        raw.preampDb.coerceIn(BACKUP_PEQ_MIN_GAIN_DB, BACKUP_PEQ_MAX_GAIN_DB)
+    } else {
+        0.0
+    }
+    val sanitizedBands = raw.bands
+        .asSequence()
+        .mapNotNull { band ->
+            val trimmedType = band.typeName.trim()
+            val filterType = PeqFilterType.entries.firstOrNull { it.name == trimmedType }
+                ?: return@mapNotNull null
+            if (!band.frequencyHz.isFinite() || !band.q.isFinite() || !band.gainDb.isFinite()) {
+                return@mapNotNull null
+            }
+            PeqBand(
+                type = filterType,
+                frequencyHz = band.frequencyHz.coerceIn(BACKUP_PEQ_MIN_FREQ_HZ, BACKUP_PEQ_MAX_FREQ_HZ),
+                q = band.q.coerceIn(BACKUP_PEQ_MIN_Q, BACKUP_PEQ_MAX_Q),
+                gainDb = band.gainDb.coerceIn(BACKUP_PEQ_MIN_GAIN_DB, BACKUP_PEQ_MAX_GAIN_DB),
+            )
+        }
+        .take(ParametricEqSettings.MAX_BANDS)
+        .toList()
+    return ParametricEqSettings(
+        enabled = raw.enabled,
+        preampDb = sanitizedPreampDb,
+        bands = sanitizedBands,
+    )
 }

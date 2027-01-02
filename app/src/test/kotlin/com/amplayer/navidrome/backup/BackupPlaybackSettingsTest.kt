@@ -2,10 +2,17 @@ package com.amplayer.navidrome.backup
 
 import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.CrossfadeMode
+import com.amplayer.navidrome.core.model.DitherMode
+import com.amplayer.navidrome.core.model.DspSettings
+import com.amplayer.navidrome.core.model.LimiterSettings
+import com.amplayer.navidrome.core.model.ParametricEqSettings
+import com.amplayer.navidrome.core.model.PeqBand
+import com.amplayer.navidrome.core.model.PeqFilterType
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -42,7 +49,7 @@ class BackupPlaybackSettingsTest {
     }
 
     @Test
-    fun backupV5RoundTripsCrossfadeModeOffFixedAutomixAndStripsOnV2Downgrade() {
+    fun backupV5RoundTripsCrossfadeModeOffFixedAutomix() {
         val current = PlaybackSettings(crossfadeDurationSec = 0, crossfadeMode = CrossfadeMode.OFF)
 
         val automixPayload = AmPlayerBackupPayload(
@@ -68,10 +75,6 @@ class BackupPlaybackSettingsTest {
         assertEquals(CrossfadeMode.FIXED, restoredPlaybackSettings(restoredAutomix, legacyFixed).crossfadeMode)
         val legacyOff = AmPlayerBackupPayload(crossfadeDurationSec = 0, crossfadeModeName = null)
         assertEquals(CrossfadeMode.OFF, restoredPlaybackSettings(restoredAutomix, legacyOff).crossfadeMode)
-
-        // V2 export strips crossfadeModeName cleanly
-        val v2 = BackupManager.assessV2Export(automixPayload) as V2ExportAssessment.Lossless
-        assertNull(v2.payload.crossfadeModeName)
     }
 
     @Test
@@ -93,7 +96,7 @@ class BackupPlaybackSettingsTest {
     }
 
     @Test
-    fun backupV6RoundTripsPlayPauseFadePreservesLegacyDefaultsAndStripsOnV2Downgrade() {
+    fun backupV6RoundTripsPlayPauseFadeAndPreservesLegacyDefaults() {
         val current = PlaybackSettings(playPauseFadeEnabled = true, playPauseFadeDurationMs = 350)
 
         // Older backup with null play/pause fade fields preserves existing device choice
@@ -111,11 +114,6 @@ class BackupPlaybackSettingsTest {
         val restored = restoredPlaybackSettings(current, decoded)
         assertEquals(false, restored.playPauseFadeEnabled)
         assertEquals(600, restored.playPauseFadeDurationMs)
-
-        // V2 export strips optional v6 play/pause fade fields cleanly
-        val v2 = BackupManager.assessV2Export(v6Payload) as V2ExportAssessment.Lossless
-        assertNull(v2.payload.playPauseFadeEnabled)
-        assertNull(v2.payload.playPauseFadeDurationMs)
     }
 
     @Test
@@ -150,9 +148,129 @@ class BackupPlaybackSettingsTest {
             com.amplayer.navidrome.core.model.DsdOutputMode.ALWAYS_PCM,
             restoredPlaybackSettings(current, legacyPcm).dsdOutputMode,
         )
+    }
 
-        val v2 = BackupManager.assessV2Export(v6) as V2ExportAssessment.Lossless
-        assertNull(v2.payload.dsdOutputModeName)
-        assertNull(v2.payload.pauseOnDirectOutputFailure)
+    @Test
+    fun backupV6RoundTripsFullPrecisionParametricEqAndPreservesOtherDspSettings() {
+        val existingOtherDsp = DspSettings(
+            parametricEq = ParametricEqSettings(
+                enabled = false,
+                preampDb = -4.0,
+                bands = listOf(PeqBand(PeqFilterType.PEAK, 500.0, 1.0, 2.0)),
+            ),
+            limiter = LimiterSettings(enabled = true, thresholdDb = -1.5),
+            replayGainPreventClipping = false,
+            balance = -0.25f,
+            mono = true,
+            crossfeed = 0.4f,
+            dither = DitherMode.TPDF,
+        )
+        val current = PlaybackSettings(
+            dspSettings = existingOtherDsp,
+            playPauseFadeEnabled = false,
+            playPauseFadeDurationMs = 450,
+        )
+
+        val expectedPeq = ParametricEqSettings(
+            enabled = true,
+            preampDb = -1.25,
+            bands = listOf(
+                PeqBand(PeqFilterType.LOW_SHELF, 105.0, 0.7071067811865476, 3.75),
+                PeqBand(PeqFilterType.PEAK, 1234.0, 12.34, -3.45),
+                PeqBand(PeqFilterType.HIGH_SHELF, 12345.67, 15.99, 2.125),
+            ),
+        )
+        val payload = AmPlayerBackupPayload(
+            parametricEq = encodeBackupParametricEq(expectedPeq),
+        )
+
+        val encoded = BackupManager.encode(payload)
+        val decoded = BackupManager.decode(encoded).getOrThrow()
+        val plan = BackupManager.prepareRestorePlan(decoded)
+        assertEquals(expectedPeq, plan.parametricEq)
+
+        val restored = restoredPlaybackSettings(current, plan)
+        assertEquals(expectedPeq, restored.dspSettings.parametricEq)
+        assertEquals(1234.0, restored.dspSettings.parametricEq.bands[1].frequencyHz, 0.0)
+        assertEquals(12.34, restored.dspSettings.parametricEq.bands[1].q, 0.0)
+        assertEquals(-3.45, restored.dspSettings.parametricEq.bands[1].gainDb, 0.0)
+        assertEquals(-1.25, restored.dspSettings.parametricEq.preampDb, 0.0)
+        assertEquals(0.7071067811865476, restored.dspSettings.parametricEq.bands[0].q, 0.0)
+        // Unrelated DSP & fade fields stay intact
+        assertEquals(existingOtherDsp.limiter, restored.dspSettings.limiter)
+        assertEquals(existingOtherDsp.replayGainPreventClipping, restored.dspSettings.replayGainPreventClipping)
+        assertEquals(existingOtherDsp.balance, restored.dspSettings.balance)
+        assertEquals(existingOtherDsp.mono, restored.dspSettings.mono)
+        assertEquals(existingOtherDsp.crossfeed, restored.dspSettings.crossfeed)
+        assertEquals(existingOtherDsp.dither, restored.dspSettings.dither)
+        assertFalse(restored.playPauseFadeEnabled)
+        assertEquals(450, restored.playPauseFadeDurationMs)
+    }
+
+    @Test
+    fun backupParametricEqClampsOutOfRangeFiltersInvalidTypesAndCapsAt32Bands() {
+        val rawBands = buildList {
+            add(BackupPeqBand(typeName = "UNKNOWN_FILTER", frequencyHz = 1000.0, q = 1.0, gainDb = 2.0))
+            add(BackupPeqBand(typeName = "PEAK", frequencyHz = Double.NaN, q = 1.0, gainDb = 1.0))
+            add(BackupPeqBand(typeName = "PEAK", frequencyHz = 1000.0, q = Double.POSITIVE_INFINITY, gainDb = 1.0))
+            add(BackupPeqBand(typeName = "PEAK", frequencyHz = 1000.0, q = 1.0, gainDb = Double.NEGATIVE_INFINITY))
+            add(BackupPeqBand(typeName = "LOW_SHELF", frequencyHz = 5.0, q = 0.01, gainDb = -40.0))
+            add(BackupPeqBand(typeName = "HIGH_SHELF", frequencyHz = 48000.0, q = 30.0, gainDb = 40.0))
+            repeat(35) { idx ->
+                add(BackupPeqBand(typeName = "PEAK", frequencyHz = 100.0 + idx * 50.0, q = 1.5, gainDb = 0.5))
+            }
+        }
+        val payload = AmPlayerBackupPayload(
+            parametricEq = BackupParametricEq(
+                enabled = true,
+                preampDb = -99.0,
+                bands = rawBands,
+            ),
+        )
+        val plan = BackupManager.prepareRestorePlan(payload)
+        val peq = requireNotNull(plan.parametricEq)
+        assertTrue(peq.enabled)
+        assertEquals(-24.0, peq.preampDb, 0.0)
+        assertEquals(ParametricEqSettings.MAX_BANDS, peq.bands.size)
+        assertEquals(PeqBand(PeqFilterType.LOW_SHELF, 20.0, 0.1, -24.0), peq.bands[0])
+        assertEquals(PeqBand(PeqFilterType.HIGH_SHELF, 20_000.0, 16.0, 24.0), peq.bands[1])
+
+        // Non-finite preamp falls back safely to 0.0
+        val nanPreampPlan = BackupManager.prepareRestorePlan(
+            AmPlayerBackupPayload(
+                parametricEq = BackupParametricEq(
+                    enabled = true,
+                    preampDb = Double.NaN,
+                    bands = emptyList(),
+                ),
+            ),
+        )
+        assertEquals(0.0, requireNotNull(nanPreampPlan.parametricEq).preampDb, 0.0)
+    }
+
+    @Test
+    fun legacyBackupWithoutParametricEqPreservesExistingUserPeq() {
+        val existingPeq = ParametricEqSettings(
+            enabled = true,
+            preampDb = -2.75,
+            bands = listOf(PeqBand(PeqFilterType.PEAK, 1234.0, 4.25, -3.5)),
+        )
+        val current = PlaybackSettings(
+            dspSettings = DspSettings(parametricEq = existingPeq),
+        )
+        val legacyJson = """
+            {
+              "schemaVersion": 5,
+              "exportedAtEpochMs": 1735000000000,
+              "themeModeName": "DARK",
+              "servers": []
+            }
+        """.trimIndent()
+        val decoded = BackupManager.decode(legacyJson).getOrThrow()
+        assertNull(decoded.parametricEq)
+        val plan = BackupManager.prepareRestorePlan(decoded)
+        assertNull(plan.parametricEq)
+        val restored = restoredPlaybackSettings(current, plan)
+        assertEquals(existingPeq, restored.dspSettings.parametricEq)
     }
 }

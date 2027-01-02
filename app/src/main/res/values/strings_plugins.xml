@@ -158,8 +158,6 @@
     <string name="plugin_library_loading">Loading account library…</string>
 
     <!-- Backup v6 -->
-    <string name="settings_backup_menu_export_v5">Export Full Backup (v6)</string>
-    <string name="settings_backup_downgrade_export_v5">Export Full Backup (v6)</string>
     <string name="settings_backup_restore_plugins_suffix"> Also includes %1$d plugin metadata entries (re-import non-embedded local packages/scripts &amp; sign in again; secrets are never backed up).</string>
 
     <!-- v2.0.32: Artist Full Discography Pagination -->

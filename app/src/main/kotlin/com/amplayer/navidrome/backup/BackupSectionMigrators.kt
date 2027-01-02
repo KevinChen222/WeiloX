@@ -1,7 +1,5 @@
 package com.amplayer.navidrome.backup
 
-import com.amplayer.navidrome.core.model.EndpointRouteMode
-import com.amplayer.navidrome.core.model.EndpointTlsMode
 import com.amplayer.navidrome.core.model.OtherCacheQuotaAllocation
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
@@ -19,7 +17,7 @@ import java.util.Base64
 import java.util.Locale
 
 /**
- * Schema v1–v6 section validators, downgrade assessors, and server profile converters.
+ * Schema v1–v6 section validators and server profile converters.
  */
 internal object BackupSectionMigrators {
     private const val LEGACY_SCHEMA_VERSION = AmPlayerBackupPayload.LEGACY_V1_SCHEMA_VERSION
@@ -60,96 +58,6 @@ internal object BackupSectionMigrators {
 
     fun toBackupProfiles(entries: List<ServerBackupEntry>): List<BackupServerProfile> =
         entries.also(::validateServerBackup).map { it.toBackupServerProfile() }
-
-    fun assessV2Export(v3Payload: AmPlayerBackupPayload): V2ExportAssessment {
-        val issues = mutableListOf<V2ServerDowngradeIssue>()
-        val losslessServers = mutableListOf<BackupServerProfile>()
-        val primaryOnlyServers = mutableListOf<BackupServerProfile>()
-
-        for (profile in v3Payload.servers) {
-            if (profile.kindName == ServerKind.PLUGIN.name) {
-                // Legacy v2 backups have no concept of plugin sources.
-                continue
-            }
-            if (profile.kindName == ServerKind.LOCAL_FOLDER.name) {
-                val localV2 = profile.copy(
-                    endpoints = emptyList(),
-                    routeModeName = EndpointRouteMode.AUTO.name,
-                    preferredEndpointId = null,
-                )
-                losslessServers += localV2
-                primaryOnlyServers += localV2
-                continue
-            }
-
-            val resolved = profile.effectiveBackupEndpoints()
-            val enabledEndpoints = resolved.filter { it.enabled }.ifEmpty { resolved }
-            val reasons = detectV2Incompatibilities(enabledEndpoints)
-            if (reasons.isEmpty()) {
-                val converted = profile.toV2CompatibleProfile(enabledEndpoints)
-                losslessServers += converted
-                primaryOnlyServers += converted
-            } else {
-                issues += V2ServerDowngradeIssue(serverName = profile.name, reasons = reasons)
-                val primaryEndpoint = enabledEndpoints.firstOrNull { it.id == profile.preferredEndpointId }
-                    ?: enabledEndpoints.first()
-                primaryOnlyServers += profile.toV2CompatibleProfile(listOf(primaryEndpoint))
-            }
-        }
-
-        if (losslessServers.isNotEmpty() && losslessServers.none { it.isActive }) {
-            losslessServers[0] = losslessServers[0].copy(isActive = true)
-        }
-        if (primaryOnlyServers.isNotEmpty() && primaryOnlyServers.none { it.isActive }) {
-            primaryOnlyServers[0] = primaryOnlyServers[0].copy(isActive = true)
-        }
-
-        val baseV2 = v3Payload.copy(
-            schemaVersion = AmPlayerBackupPayload.V2_SCHEMA_VERSION,
-            streamingQualityCeilingKey = null,
-            crossfadeModeName = null,
-            playPauseFadeEnabled = null,
-            playPauseFadeDurationMs = null,
-            otherCacheLimitMb = null,
-            cacheRefreshPresetName = null,
-            imageCacheLimitMb = null,
-            plugins = emptyList(),
-            pluginInstanceConfigs = emptyList(),
-            includedSections = null,
-            audioCacheLimitMb = null,
-            outputBackendPreferenceName = null,
-            bufferProfileName = null,
-            dsdOutputModeName = null,
-            pauseOnDirectOutputFailure = null,
-            perDeviceProfilesEnabled = null,
-            localScannerConfig = null,
-            swipeRightAction = null,
-            swipeLeftAction = null,
-            homeSectionOrder = null,
-            hiddenHomeSections = null,
-            pluginHomeSectionOrders = null,
-            cloudQueueSyncEnabled = null,
-            cloudQueueAutoResumeEnabled = null,
-            predictiveBackEnabled = null,
-            pinnedBottomBarTabs = null,
-            includePrereleaseUpdates = null,
-            artistPageStyle = null,
-            animatedArtworkEnabled = null,
-            animatedArtworkWifiOnly = null,
-            animatedArtworkExternalEnabled = null,
-            scrobbleHistorySyncEnabled = null,
-            disabledScrobbleServerIds = null,
-        )
-        return if (issues.isEmpty()) {
-            V2ExportAssessment.Lossless(baseV2.copy(servers = losslessServers))
-        } else {
-            V2ExportAssessment.RequiresDecision(
-                fullPayload = v3Payload.copy(schemaVersion = AmPlayerBackupPayload.CURRENT_SCHEMA_VERSION),
-                primaryOnlyV2Payload = baseV2.copy(servers = primaryOnlyServers),
-                issues = issues,
-            )
-        }
-    }
 
     fun validateServers(payload: AmPlayerBackupPayload) {
         validatedEntries(payload)
@@ -247,6 +155,7 @@ internal object BackupSectionMigrators {
                 .take(256)
                 .toCollection(LinkedHashSet())
         }
+        val parametricEq = payload.parametricEq?.let(::decodeBackupParametricEq)
         val serverEntries = validatedEntries(payload)
         val plugins = validatedPlugins(payload)
         val instanceConfigs = BackupV6PluginCodec.validateInstanceConfigs(payload)
@@ -295,6 +204,7 @@ internal object BackupSectionMigrators {
             animatedArtworkExternalEnabled = payload.animatedArtworkExternalEnabled,
             scrobbleHistorySyncEnabled = payload.scrobbleHistorySyncEnabled,
             disabledScrobbleServerIds = disabledScrobbleServerIds,
+            parametricEq = parametricEq,
             serverEntries = serverEntries,
             localScannerConfig = payload.localScannerConfig,
             plugins = plugins,
@@ -414,35 +324,5 @@ internal object BackupSectionMigrators {
         val normalized = CertificateFingerprint.normalize(rawPin)
         require(sha256HexRegex.matches(normalized)) { "Invalid certificate fingerprint in backup" }
         return CertificateFingerprint.formatColonHex(normalized)
-    }
-
-    private fun detectV2Incompatibilities(endpoints: List<BackupServerEndpoint>): List<V2DowngradeIssueKind> {
-        if (endpoints.size <= 1) return emptyList()
-        val reasons = mutableListOf<V2DowngradeIssueKind>()
-
-        val httpPolicies = endpoints.map { it.allowInsecureHttp }.distinct()
-        if (httpPolicies.size > 1) {
-            reasons += V2DowngradeIssueKind.MIXED_HTTP_POLICY
-        }
-
-        val httpsEndpoints = endpoints.filter { it.url.trim().startsWith("https://", ignoreCase = true) }
-        if (httpsEndpoints.size > 1) {
-            val pins = httpsEndpoints.mapNotNull { ep ->
-                if (ep.tlsModeName == EndpointTlsMode.PINNED_SHA256.name && !ep.pinnedCertSha256.isNullOrBlank()) {
-                    CertificateFingerprint.normalize(ep.pinnedCertSha256)
-                } else {
-                    null
-                }
-            }
-            val distinctPins = pins.distinct()
-            if (distinctPins.size > 1) {
-                reasons += V2DowngradeIssueKind.MULTIPLE_DISTINCT_PINS
-            }
-            val pinnedCount = pins.size
-            if (pinnedCount in 1 until httpsEndpoints.size) {
-                reasons += V2DowngradeIssueKind.MIXED_TLS_MODES
-            }
-        }
-        return reasons
     }
 }

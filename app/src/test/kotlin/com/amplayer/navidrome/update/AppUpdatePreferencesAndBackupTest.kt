@@ -5,7 +5,6 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import com.amplayer.navidrome.backup.AmPlayerBackupPayload
 import com.amplayer.navidrome.backup.BackupManager
-import com.amplayer.navidrome.backup.V2ExportAssessment
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.data.AppUiPrefsSnapshot
 import java.io.File
@@ -73,10 +72,6 @@ class AppUpdatePreferencesAndBackupTest {
             BackupManager.decode(legacyV4Json).getOrThrow(),
         )
         assertNull(legacyPlan.includePrereleaseUpdates)
-
-        val assessment = BackupManager.assessV2Export(v5Payload)
-        assertTrue(assessment is V2ExportAssessment.Lossless)
-        assertNull((assessment as V2ExportAssessment.Lossless).payload.includePrereleaseUpdates)
     }
 
     private suspend fun withDataStore(file: File, block: suspend (DataStore<Preferences>) -> Unit) {

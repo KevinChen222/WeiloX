@@ -1,7 +1,6 @@
 package com.amplayer.navidrome.backup
 
 import com.amplayer.navidrome.core.model.AuthMode
-import com.amplayer.navidrome.core.model.EndpointNetworkScope
 import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.EndpointTlsMode
 import com.amplayer.navidrome.core.model.OpenSubsonicCapabilities
@@ -79,47 +78,6 @@ internal fun ServerBackupEntry.toBackupServerProfile(): BackupServerProfile {
         routeModeName = encodeBackupRouteMode(config.routeMode),
         preferredEndpointId = config.preferredEndpointId,
         backgroundCatalogSyncEnabled = config.backgroundCatalogSyncEnabled,
-    )
-}
-
-internal fun BackupServerProfile.effectiveBackupEndpoints(): List<BackupServerEndpoint> {
-    if (endpoints.isNotEmpty()) return endpoints
-    val fallbacks = fallbackUrls.ifEmpty { listOfNotNull(fallbackUrl) }
-    val urls = listOf(primaryUrl) + fallbacks
-    return urls.mapIndexed { idx, url ->
-        val isHttps = url.trim().startsWith("https://", ignoreCase = true)
-        val pin = pinnedCertSha256?.takeIf { isHttps && it.isNotBlank() }
-        BackupServerEndpoint(
-            id = if (idx == 0) "ep-primary" else "ep-fallback-$idx",
-            label = "",
-            url = url,
-            enabled = true,
-            allowInsecureHttp = allowInsecureHttp,
-            tlsModeName = if (pin != null) EndpointTlsMode.PINNED_SHA256.name else EndpointTlsMode.SYSTEM_DEFAULT.name,
-            pinnedCertSha256 = pin,
-            networkScopeName = EndpointNetworkScope.ANY.name,
-        )
-    }
-}
-
-internal fun BackupServerProfile.toV2CompatibleProfile(
-    selectedEndpoints: List<BackupServerEndpoint>,
-): BackupServerProfile {
-    val primary = selectedEndpoints.first()
-    val fallbacks = selectedEndpoints.drop(1).map { it.url }
-    val allowHttp = selectedEndpoints.any { it.allowInsecureHttp }
-    val pin = selectedEndpoints.firstOrNull {
-        it.tlsModeName == EndpointTlsMode.PINNED_SHA256.name && !it.pinnedCertSha256.isNullOrBlank()
-    }?.pinnedCertSha256
-    return copy(
-        primaryUrl = primary.url,
-        fallbackUrl = fallbacks.firstOrNull(),
-        fallbackUrls = fallbacks,
-        allowInsecureHttp = allowHttp,
-        pinnedCertSha256 = pin,
-        endpoints = emptyList(),
-        routeModeName = EndpointRouteMode.AUTO.name,
-        preferredEndpointId = null,
     )
 }
 

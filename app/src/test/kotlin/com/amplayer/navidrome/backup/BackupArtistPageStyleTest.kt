@@ -24,7 +24,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -101,19 +100,6 @@ class BackupArtistPageStyleTest {
                 )
             }.isFailure,
         )
-    }
-
-    @Test
-    fun `assessV2Export strips artistPageStyle cleanly`() {
-        val v5Payload = AmPlayerBackupPayload(
-            schemaVersion = AmPlayerBackupPayload.CURRENT_SCHEMA_VERSION,
-            artistPageStyle = "ios27",
-        )
-        val assessment = BackupManager.assessV2Export(v5Payload)
-        assertTrue(assessment is V2ExportAssessment.Lossless)
-        val v2 = (assessment as V2ExportAssessment.Lossless).payload
-        assertNull(v2.artistPageStyle)
-        assertFalse(BackupManager.encode(v2).contains("\"artistPageStyle\": \"ios27\""))
     }
 
     @Test

@@ -2,7 +2,6 @@ package com.amplayer.navidrome.ui.player
 
 import com.amplayer.navidrome.backup.AmPlayerBackupPayload
 import com.amplayer.navidrome.backup.BackupManager
-import com.amplayer.navidrome.backup.V2ExportAssessment
 import com.amplayer.navidrome.backup.restoredPlaybackSettings
 import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.ServerId
@@ -146,9 +145,5 @@ class SignalPathQualityCeilingAndBackupTest {
             plan = planLegacy,
         )
         assertEquals(AudioQualityTier.HIGH, restoredLegacy.streamingQualityCeiling)
-
-        // V2 downgrade strips streamingQualityCeilingKey cleanly.
-        val downgradedV2 = (BackupManager.assessV2Export(v5Payload) as V2ExportAssessment.Lossless).payload
-        assertNull(downgradedV2.streamingQualityCeilingKey)
     }
 }

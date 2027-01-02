@@ -1,8 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="settings_backup_menu_export_v4">导出备份 (v4)</string>
-    <string name="settings_backup_menu_export_v2">导出兼容备份 (v2)</string>
     <string name="settings_backup_menu_import">从备份恢复</string>
-    <string name="settings_backup_downgrade_export_v4">导出 v4（推荐）</string>
-    <string name="settings_backup_downgrade_export_v2">仅导出兼容主线 (v2)</string>
 </resources>

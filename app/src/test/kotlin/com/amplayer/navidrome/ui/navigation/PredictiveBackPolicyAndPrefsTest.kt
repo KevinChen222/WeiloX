@@ -5,7 +5,6 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import com.amplayer.navidrome.backup.AmPlayerBackupPayload
 import com.amplayer.navidrome.backup.BackupManager
-import com.amplayer.navidrome.backup.V2ExportAssessment
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.data.AppUiPrefsSnapshot
 import java.io.File
@@ -61,7 +60,7 @@ class PredictiveBackPolicyAndPrefsTest {
     }
 
     @Test
-    fun `Backup v5 round-trips predictiveBackEnabled, preserves null on legacy v4, and strips on v2 downgrade`() {
+    fun `Backup v5 round-trips predictiveBackEnabled and preserves null on legacy v4`() {
         val enabledPayload = AmPlayerBackupPayload(
             schemaVersion = AmPlayerBackupPayload.CURRENT_SCHEMA_VERSION,
             exportedAtEpochMs = 1_700_000_000_000L,
@@ -90,10 +89,6 @@ class PredictiveBackPolicyAndPrefsTest {
             BackupManager.decode(legacyV4Json).getOrThrow(),
         )
         assertNull(legacyPlan.predictiveBackEnabled)
-
-        val v2Assessment = BackupManager.assessV2Export(enabledPayload)
-        assertTrue(v2Assessment is V2ExportAssessment.Lossless)
-        assertNull((v2Assessment as V2ExportAssessment.Lossless).payload.predictiveBackEnabled)
     }
 
     @Test

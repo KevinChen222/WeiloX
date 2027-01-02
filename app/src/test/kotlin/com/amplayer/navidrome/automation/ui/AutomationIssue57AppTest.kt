@@ -107,11 +107,11 @@ class AutomationIssue57AppTest {
             "settings.backup.restore.section_local_folders",
             "settings.backup.restore.section_plugins",
             "settings.backup.restore.cancel",
-            "settings.backup.v2_downgrade.dialog",
         )
         for (id in expectedRestoreTargets) {
             assertTrue("Missing target '$id'", targetRegistry.isKnownTarget(id))
         }
+        assertFalse(targetRegistry.isKnownTarget("settings.backup.v2_downgrade.dialog"))
     }
 
     @Test

@@ -200,131 +200,6 @@ class BackupManagerTest {
     }
 
     @Test
-    fun assessV2ExportProducesLosslessV2WhenAllEndpointsShareSinglePinAndHttpPolicy() = runBlocking {
-        val uniformPin = List(32) { "CC" }.joinToString(":")
-        val server = ServerConfig(
-            id = ServerId("uniform-srv"),
-            name = "Uniform NAS",
-            primaryUrl = "https://lan.example.com:4533",
-            fallbackUrl = "https://wan.example.com:4533",
-            fallbackUrls = listOf("https://wan.example.com:4533"),
-            username = "alice",
-            isActive = true,
-            allowInsecureHttp = false,
-            pinnedCertSha256 = uniformPin,
-            endpoints = listOf(
-                ServerEndpoint(
-                    id = "ep-1",
-                    label = "LAN",
-                    url = "https://lan.example.com:4533",
-                    enabled = true,
-                    allowInsecureHttp = false,
-                    tlsMode = EndpointTlsMode.PINNED_SHA256,
-                    pinnedCertSha256 = uniformPin,
-                ),
-                ServerEndpoint(
-                    id = "ep-2",
-                    label = "WAN",
-                    url = "https://wan.example.com:4533",
-                    enabled = true,
-                    allowInsecureHttp = false,
-                    tlsMode = EndpointTlsMode.PINNED_SHA256,
-                    pinnedCertSha256 = uniformPin,
-                ),
-            ),
-        )
-        val v3 = BackupManager.withServers(
-            AmPlayerBackupPayload(otherCacheLimitMb = 512, cacheRefreshPresetName = "FAST"),
-            TestServerRepository(listOf(ServerBackupEntry(server, "pw"))),
-        )
-
-        val assessment = BackupManager.assessV2Export(v3)
-        assertTrue(assessment is V2ExportAssessment.Lossless)
-        val v2 = (assessment as V2ExportAssessment.Lossless).payload
-        assertEquals(2, v2.schemaVersion)
-        assertNull(v2.otherCacheLimitMb)
-        assertNull(v2.cacheRefreshPresetName)
-        val profile = v2.servers.single()
-        assertEquals("https://lan.example.com:4533", profile.primaryUrl)
-        assertEquals(listOf("https://wan.example.com:4533"), profile.fallbackUrls)
-        assertEquals(uniformPin, profile.pinnedCertSha256)
-        assertTrue(profile.endpoints.isEmpty())
-
-        // The lossless v2 payload must decode & restore cleanly
-        val decodedV2 = BackupManager.decode(BackupManager.encode(v2)).getOrThrow()
-        assertEquals(2, decodedV2.schemaVersion)
-    }
-
-    @Test
-    fun assessV2ExportWarnsOnMixedPerEndpointTlsOrHttpAndOffersV3OrPrimaryOnlyV2() = runBlocking {
-        val pinLan = List(32) { "DD" }.joinToString(":")
-        val mixedServer = ServerConfig(
-            id = ServerId("mixed-srv"),
-            name = "Mixed Security NAS",
-            primaryUrl = "http://192.168.1.5:4533",
-            fallbackUrl = "https://nas.example.com",
-            fallbackUrls = listOf("https://nas.example.com", "https://lan.local:4533"),
-            username = "alice",
-            isActive = true,
-            allowInsecureHttp = true,
-            endpoints = listOf(
-                ServerEndpoint(
-                    id = "ep-http",
-                    label = "LAN HTTP",
-                    url = "http://192.168.1.5:4533",
-                    enabled = true,
-                    allowInsecureHttp = true,
-                    tlsMode = EndpointTlsMode.SYSTEM_DEFAULT,
-                ),
-                ServerEndpoint(
-                    id = "ep-public",
-                    label = "Public CA",
-                    url = "https://nas.example.com",
-                    enabled = true,
-                    allowInsecureHttp = false,
-                    tlsMode = EndpointTlsMode.SYSTEM_DEFAULT,
-                ),
-                ServerEndpoint(
-                    id = "ep-selfsigned",
-                    label = "LAN Self-Signed",
-                    url = "https://lan.local:4533",
-                    enabled = true,
-                    allowInsecureHttp = false,
-                    tlsMode = EndpointTlsMode.PINNED_SHA256,
-                    pinnedCertSha256 = pinLan,
-                ),
-            ),
-            routeMode = EndpointRouteMode.PREFER_PINNED,
-            preferredEndpointId = "ep-public",
-        )
-        val v3 = BackupManager.withServers(
-            AmPlayerBackupPayload(),
-            TestServerRepository(listOf(ServerBackupEntry(mixedServer, "pw"))),
-        )
-
-        val assessment = BackupManager.assessV2Export(v3)
-        assertTrue(assessment is V2ExportAssessment.RequiresDecision)
-        val decision = assessment as V2ExportAssessment.RequiresDecision
-        assertEquals(1, decision.issues.size)
-        assertEquals("Mixed Security NAS", decision.issues.single().serverName)
-        assertTrue(V2DowngradeIssueKind.MIXED_HTTP_POLICY in decision.issues.single().reasons)
-        assertTrue(V2DowngradeIssueKind.MIXED_TLS_MODES in decision.issues.single().reasons)
-
-        // Full v6 retains all 3 endpoints
-        assertEquals(6, decision.fullPayload.schemaVersion)
-        assertEquals(3, decision.fullPayload.servers.single().endpoints.size)
-
-        // Primary-only v2 uses preferred endpoint ("ep-public") with its exact TLS/HTTP policy
-        assertEquals(2, decision.primaryOnlyV2Payload.schemaVersion)
-        val v2Profile = decision.primaryOnlyV2Payload.servers.single()
-        assertEquals("https://nas.example.com", v2Profile.primaryUrl)
-        assertTrue(v2Profile.fallbackUrls.isEmpty())
-        assertFalse(v2Profile.allowInsecureHttp)
-        assertNull(v2Profile.pinnedCertSha256)
-        assertTrue(BackupManager.decode(BackupManager.encode(decision.primaryOnlyV2Payload)).isSuccess)
-    }
-
-    @Test
     fun futureUnsupportedSchemaVersionFailsGracefully() {
         val invalid = """{"schemaVersion":99,"themeModeName":"LIGHT"}"""
         assertTrue(BackupManager.decode(invalid).isFailure)
@@ -800,17 +675,6 @@ class BackupManagerTest {
         val v4Plan = BackupManager.prepareRestorePlan(v4Payload)
         assertTrue("v4 plan must ignore v5 plugins field", v4Plan.plugins.isEmpty())
 
-        // V2 downgrade strips both plugins manifest and ServerKind.PLUGIN server, promoting remote server active
-        val v2Assessment = BackupManager.assessV2Export(v5Payload)
-        assertTrue(v2Assessment is V2ExportAssessment.Lossless)
-        val v2 = (v2Assessment as V2ExportAssessment.Lossless).payload
-        assertEquals(2, v2.schemaVersion)
-        assertTrue(v2.plugins.isEmpty())
-        assertEquals(1, v2.servers.size)
-        assertEquals(ServerKind.SUBSONIC.name, v2.servers.single().kindName)
-        assertTrue(v2.servers.single().isActive)
-        assertTrue(BackupManager.decode(BackupManager.encode(v2)).isSuccess)
-
         // Invalid plugin entries must fail validation
         val invalidManifests = listOf(
             listOf(PluginBackupEntry(pluginId = "  ", name = "Blank")),
@@ -889,14 +753,6 @@ class BackupManagerTest {
         // Empty includedSections is rejected
         val emptySectionsJson = BackupManager.encode(fullPayload.copy(includedSections = emptySet()))
         assertTrue(BackupManager.decode(emptySectionsJson).isFailure)
-
-        // V2 downgrade strips includedSections & v5+ fields cleanly
-        val v2 = (BackupManager.assessV2Export(fullPayload) as V2ExportAssessment.Lossless).payload
-        assertEquals(null, v2.includedSections)
-        assertEquals(null, v2.audioCacheLimitMb)
-        assertEquals(null, v2.outputBackendPreferenceName)
-        assertEquals(null, v2.localScannerConfig)
-        assertTrue(v2.plugins.isEmpty())
 
         // Legacy payload with includedSections == null treats all populated sections as available
         val legacyV5NoSections = fullPayload.copy(includedSections = null)

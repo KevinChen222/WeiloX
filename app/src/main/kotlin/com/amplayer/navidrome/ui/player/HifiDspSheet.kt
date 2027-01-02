@@ -93,7 +93,7 @@ internal fun HifiDspSheet(
     interceptBack: Boolean = true,
     onMountedChanged: ((Boolean) -> Unit)? = null,
 ) {
-    if (visible) RegisterAutomationOverlay("player.hifi_dsp.sheet", "*", onDismiss, listOf("player.hifi_dsp."))
+    if (visible) RegisterAutomationOverlay("player.hifi_dsp.sheet", "*", onDismiss, listOf("player.hifi_dsp.", "hifi_dsp."))
     NowPlayingAnchoredGlassOverlay(
         visible = visible,
         onDismiss = onDismiss,
@@ -474,34 +474,29 @@ internal fun DspMochiSliderRow(
     onValueChange: (Float) -> Unit,
     origin: Float? = null,
     detents: List<Float> = emptyList(),
-    supportingText: String? = null,
     valueColor: Color = Color.Unspecified,
-    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
-    verticalPadding: androidx.compose.ui.unit.Dp = 12.dp,
+    compactInset: Boolean = false,
+    sliderAutomationTargetId: String? = null,
+    onValueClick: (() -> Unit)? = null,
+    valueAutomationTargetId: String? = null,
 ) {
+    val contentPadding = if (compactInset) PaddingValues(top = 4.dp, bottom = 2.dp) else PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 5.dp)
+    val effectiveSliderModifier = if (sliderAutomationTargetId != null) {
+        Modifier.testTag(testTag).automationTarget(
+            id = sliderAutomationTargetId, type = AutomationTargetType.SLIDER,
+            label = title, value = valueText, enabled = enabled, onSetSlider = onValueChange,
+        )
+    } else {
+        Modifier.testTag(testTag)
+    }
     WeiloMochiListSliderRow(
-        value = value,
-        onValueChange = onValueChange,
-        valueRange = range,
-        enabled = enabled,
-        title = title,
-        valueText = valueText,
-        supportingText = supportingText?.takeIf { it.isNotBlank() },
-        origin = origin,
-        detents = detents,
-        onDarkGlass = onDarkGlass,
-        valueColor = valueColor,
-        contentPadding = PaddingValues(
-            start = horizontalPadding,
-            end = horizontalPadding,
-            top = verticalPadding,
-            bottom = if (!supportingText.isNullOrBlank()) {
-                verticalPadding
-            } else {
-                (verticalPadding - 7.dp).coerceAtLeast(2.dp)
-            },
-        ),
-        sliderModifier = Modifier.testTag(testTag),
+        value = value, onValueChange = onValueChange, valueRange = range, enabled = enabled,
+        title = title, valueText = if (onValueClick == null) valueText else null,
+        headerTrailing = onValueClick?.let { click ->
+            { PeqEditableValuePill(title, valueText, enabled, onDarkGlass, valueColor, testTag, valueAutomationTargetId, click) }
+        },
+        origin = origin, detents = detents, onDarkGlass = onDarkGlass, valueColor = valueColor,
+        contentPadding = contentPadding, sliderModifier = effectiveSliderModifier,
     )
 }
 

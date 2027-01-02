@@ -59,4 +59,9 @@ internal fun restoredPlaybackSettings(
     perDeviceProfilesEnabled = plan.perDeviceProfilesEnabled ?: current.perDeviceProfilesEnabled,
     scrobbleHistorySyncEnabled = plan.scrobbleHistorySyncEnabled ?: current.scrobbleHistorySyncEnabled,
     disabledScrobbleServerIds = plan.disabledScrobbleServerIds ?: current.disabledScrobbleServerIds,
+    dspSettings = if (plan.parametricEq != null) {
+        current.dspSettings.copy(parametricEq = plan.parametricEq)
+    } else {
+        current.dspSettings
+    },
 )

@@ -10,7 +10,6 @@ import com.amplayer.navidrome.automation.AppAutomationStateProvider
 import com.amplayer.navidrome.automation.diagnostics.AnimatedArtworkDiagnosticsSource
 import com.amplayer.navidrome.backup.AmPlayerBackupPayload
 import com.amplayer.navidrome.backup.BackupManager
-import com.amplayer.navidrome.backup.V2ExportAssessment
 import com.amplayer.navidrome.core.common.diagnostics.DiagnosticsGate
 import com.amplayer.navidrome.core.designsystem.cover.NowPlayingLiveCoverPainterHolder
 import com.amplayer.navidrome.core.designsystem.theme.AnimatedArtworkEdgeSample
@@ -320,7 +319,7 @@ class AnimatedArtworkContractAndAutomationTest {
         assertEquals("true", pausedStateSnap.extras[AppAutomationStateProvider.EXTRA_ANIMATED_ARTWORK_VISUAL_ACTIVE])
         assertEquals("audio_paused", pausedStateSnap.extras[AppAutomationStateProvider.EXTRA_ANIMATED_ARTWORK_PAUSE_REASON])
 
-        // 4. Backup v6 round-trip & v2 downgrade clear
+        // 4. Backup v6 round-trip
         val payload = AmPlayerBackupPayload(
             animatedArtworkEnabled = true,
             animatedArtworkWifiOnly = false,
@@ -331,11 +330,6 @@ class AnimatedArtworkContractAndAutomationTest {
         assertEquals(true, decoded.animatedArtworkEnabled)
         assertEquals(false, decoded.animatedArtworkWifiOnly)
         assertEquals(false, decoded.animatedArtworkExternalEnabled)
-
-        val v2 = BackupManager.assessV2Export(payload) as V2ExportAssessment.Lossless
-        assertNull(v2.payload.animatedArtworkEnabled)
-        assertNull(v2.payload.animatedArtworkWifiOnly)
-        assertNull(v2.payload.animatedArtworkExternalEnabled)
     }
 
     @Test

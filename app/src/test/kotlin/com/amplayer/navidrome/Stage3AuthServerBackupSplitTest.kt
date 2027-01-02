@@ -6,7 +6,6 @@ import com.amplayer.navidrome.backup.BackupManager
 import com.amplayer.navidrome.backup.BackupSectionMigrators
 import com.amplayer.navidrome.backup.BackupServerEndpoint
 import com.amplayer.navidrome.backup.BackupServerProfile
-import com.amplayer.navidrome.backup.V2ExportAssessment
 import com.amplayer.navidrome.core.model.AuthMode
 import com.amplayer.navidrome.core.model.EndpointNetworkScope
 import com.amplayer.navidrome.core.model.EndpointRouteMode
@@ -384,12 +383,5 @@ class Stage3AuthServerBackupSplitTest {
         val restorePlan = BackupManager.prepareRestorePlan(streamDecoded)
         assertEquals(1, restorePlan.serverEntries.size)
         assertEquals(1, restorePlan.plugins.size)
-
-        // Lossless v2 downgrade assessment strips v5-only plugin fields cleanly
-        val v2Assessment = BackupManager.assessV2Export(streamDecoded)
-        assertTrue(v2Assessment is V2ExportAssessment.Lossless)
-        val downgradedV2 = (v2Assessment as V2ExportAssessment.Lossless).payload
-        assertEquals(AmPlayerBackupPayload.V2_SCHEMA_VERSION, downgradedV2.schemaVersion)
-        assertTrue(downgradedV2.plugins.isEmpty())
     }
 }

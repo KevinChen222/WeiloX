@@ -2,9 +2,7 @@ package com.amplayer.navidrome.backup
 
 import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackupBottomBarTabsTest {
@@ -58,18 +56,5 @@ class BackupBottomBarTabsTest {
             BackupManager.decode(legacyJson).getOrThrow(),
         )
         assertNull(legacyPlan.pinnedBottomBarTabs)
-    }
-
-    @Test
-    fun `assessV2Export strips pinnedBottomBarTabs cleanly`() {
-        val v5Payload = AmPlayerBackupPayload(
-            schemaVersion = AmPlayerBackupPayload.CURRENT_SCHEMA_VERSION,
-            pinnedBottomBarTabs = listOf("playlists", "albums"),
-        )
-        val assessment = BackupManager.assessV2Export(v5Payload)
-        assertTrue(assessment is V2ExportAssessment.Lossless)
-        val v2 = (assessment as V2ExportAssessment.Lossless).payload
-        assertNull(v2.pinnedBottomBarTabs)
-        assertFalse(BackupManager.encode(v2).contains("\"pinnedBottomBarTabs\": ["))
     }
 }

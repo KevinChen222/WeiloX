@@ -13,9 +13,6 @@ import com.amplayer.navidrome.backup.BackupRestoreException
 import com.amplayer.navidrome.backup.BackupRestoreStage
 import com.amplayer.navidrome.backup.BackupSectionSelection
 import com.amplayer.navidrome.backup.BackupTransfer
-import com.amplayer.navidrome.backup.V2DowngradeIssueKind
-import com.amplayer.navidrome.backup.V2ExportAssessment
-import com.amplayer.navidrome.backup.V2ServerDowngradeIssue
 import com.amplayer.navidrome.backup.computeRestoreAvailability
 import com.amplayer.navidrome.core.model.ServerKind
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -41,12 +38,6 @@ internal sealed interface BackupState {
         val payload: AmPlayerBackupPayload,
         val availability: BackupRestoreAvailability = payload.computeRestoreAvailability(),
         val selection: BackupSectionSelection = availability.availableSelection,
-    ) : BackupState
-
-    class ConfirmV2Downgrade(
-        val fullPayload: AmPlayerBackupPayload,
-        val primaryOnlyV2Payload: AmPlayerBackupPayload,
-        val issues: List<V2ServerDowngradeIssue>,
     ) : BackupState
 
     data class Notice(val message: String, val isError: Boolean = false) : BackupState
@@ -81,14 +72,10 @@ internal class BackupViewModel internal constructor(
     val state = mutableState.asStateFlow()
 
     @Volatile
-    private var preparedExportPayload: AmPlayerBackupPayload? = null
-
-    @Volatile
     private var pendingExportSelection: BackupSectionSelection = BackupSectionSelection.All
 
     fun chooseFile(launch: () -> Unit) {
         if (!state.value.canChooseFile) return
-        preparedExportPayload = null
         pendingExportSelection = BackupSectionSelection.All
         mutableState.value = BackupState.PickingFile
         try {
@@ -103,7 +90,6 @@ internal class BackupViewModel internal constructor(
 
     fun openExportOptions() {
         if (!state.value.canChooseFile) return
-        preparedExportPayload = null
         pendingExportSelection = BackupSectionSelection.All
         mutableState.value = BackupState.Working(getText(R.string.settings_backup_inspecting_export))
         viewModelScope.launch {
@@ -141,7 +127,6 @@ internal class BackupViewModel internal constructor(
     fun confirmExportSelection(launchCreateFile: (suggestedFileName: String) -> Unit) {
         val current = state.value as? BackupState.SelectingExport ?: return
         if (!current.selection.hasAnySelected) return
-        preparedExportPayload = null
         pendingExportSelection = current.selection
         mutableState.value = BackupState.PickingFile
         try {
@@ -154,73 +139,8 @@ internal class BackupViewModel internal constructor(
         }
     }
 
-    fun requestV2Export(launchCreateFile: (suggestedFileName: String) -> Unit) {
-        if (!state.value.canChooseFile) return
-        preparedExportPayload = null
-        pendingExportSelection = BackupSectionSelection.All
-        mutableState.value = BackupState.Working(getText(R.string.settings_backup_checking_v2))
-        viewModelScope.launch {
-            val assessment = try {
-                withContext(Dispatchers.IO) { transfer.prepareV2Export() }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                mutableState.value = BackupState.Notice(
-                    getText(R.string.settings_backup_export_failed_creds),
-                    isError = true,
-                )
-                return@launch
-            }
-            when (assessment) {
-                is V2ExportAssessment.Lossless -> {
-                    preparedExportPayload = assessment.payload
-                    mutableState.value = BackupState.PickingFile
-                    try {
-                        launchCreateFile("WeiloX_backup_v2.json")
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        preparedExportPayload = null
-                        mutableState.value = BackupState.Notice(
-                            getText(R.string.settings_backup_picker_open_failed),
-                            isError = true,
-                        )
-                    }
-                }
-
-                is V2ExportAssessment.RequiresDecision -> {
-                    mutableState.value = BackupState.ConfirmV2Downgrade(
-                        fullPayload = assessment.fullPayload,
-                        primaryOnlyV2Payload = assessment.primaryOnlyV2Payload,
-                        issues = assessment.issues,
-                    )
-                }
-            }
-        }
-    }
-
-    fun confirmV2DowngradeChoice(
-        exportAsFull: Boolean,
-        launchCreateFile: (suggestedFileName: String) -> Unit,
-    ) {
-        val pending = state.value as? BackupState.ConfirmV2Downgrade ?: return
-        preparedExportPayload = if (exportAsFull) pending.fullPayload else pending.primaryOnlyV2Payload
-        val fileName = if (exportAsFull) DEFAULT_EXPORT_FILE_NAME else "WeiloX_backup_v2_primary.json"
-        mutableState.value = BackupState.PickingFile
-        try {
-            launchCreateFile(fileName)
-        } catch (_: Exception) {
-            preparedExportPayload = null
-            mutableState.value = BackupState.Notice(
-                getText(R.string.settings_backup_picker_open_failed),
-                isError = true,
-            )
-        }
-    }
-
     fun dismiss() {
         if (state.value !is BackupState.Working && state.value !is BackupState.PickingFile) {
-            preparedExportPayload = null
             pendingExportSelection = BackupSectionSelection.All
             mutableState.value = BackupState.Idle
         }
@@ -228,7 +148,6 @@ internal class BackupViewModel internal constructor(
 
     fun cancelFilePicker() {
         if (state.value is BackupState.PickingFile) {
-            preparedExportPayload = null
             pendingExportSelection = BackupSectionSelection.All
             mutableState.value = BackupState.Idle
         }
@@ -240,15 +159,13 @@ internal class BackupViewModel internal constructor(
     }
 
     internal fun exportWithWriter(writePayload: (AmPlayerBackupPayload) -> Result<Unit>) {
-        val stagedPayload = preparedExportPayload
         val stagedSelection = pendingExportSelection
-        preparedExportPayload = null
         pendingExportSelection = BackupSectionSelection.All
         runOperation(
             progress = getText(R.string.settings_backup_exporting),
             failure = getText(R.string.settings_backup_export_failed),
         ) {
-            val payload = stagedPayload ?: transfer.snapshot(stagedSelection)
+            val payload = transfer.snapshot(stagedSelection)
             writePayload(payload).getOrThrow()
             val versionTag = "v${payload.schemaVersion}"
             val includesCredentials = payload.servers.any { it.kindName == ServerKind.SUBSONIC.name } ||
@@ -327,39 +244,6 @@ internal class BackupViewModel internal constructor(
     companion object {
         const val DEFAULT_EXPORT_FILE_NAME: String = "WeiloX_backup_v6.json"
     }
-}
-
-internal fun formatV2DowngradeWarningMessage(
-    issues: List<V2ServerDowngradeIssue>,
-    context: Context? = null,
-): String = buildString {
-    append(
-        context?.getString(R.string.settings_backup_v2_warning_header)
-            ?: "The following servers use per-route certificate pinning or HTTP cleartext policies that cannot be losslessly downgraded to v2:\n",
-    )
-    val separator = context?.getString(R.string.settings_backup_v2_reason_separator) ?: ", "
-    issues.forEach { issue ->
-        val reasonText = issue.reasons.joinToString(separator) { kind ->
-            when (kind) {
-                V2DowngradeIssueKind.MIXED_HTTP_POLICY ->
-                    context?.getString(R.string.settings_backup_v2_reason_mixed_http)
-                        ?: "Some routes enable separate HTTP cleartext policies"
-                V2DowngradeIssueKind.MULTIPLE_DISTINCT_PINS ->
-                    context?.getString(R.string.settings_backup_v2_reason_distinct_pins)
-                        ?: "Multiple HTTPS routes pin different certificate fingerprints"
-                V2DowngradeIssueKind.MIXED_TLS_MODES ->
-                    context?.getString(R.string.settings_backup_v2_reason_mixed_tls)
-                        ?: "Combines system-trusted HTTPS and self-signed TOFU certificate routes"
-            }
-        }
-        val line = context?.getString(R.string.settings_backup_v2_issue_line, issue.serverName, reasonText)
-            ?: "• ${issue.serverName}: $reasonText\n"
-        append(line)
-    }
-    append(
-        context?.getString(R.string.settings_backup_v2_warning_footer)
-            ?: "Exporting a full backup is recommended. For older app compatibility, you can also export compatible primary routes only (incompatible routes and plugin manifests will not be written to v2).",
-    )
 }
 
 internal fun formatBackupRestoreFailureMessage(

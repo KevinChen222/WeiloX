@@ -79,6 +79,7 @@ data class AmPlayerBackupPayload(
     val animatedArtworkExternalEnabled: Boolean? = null,
     val scrobbleHistorySyncEnabled: Boolean? = null,
     val disabledScrobbleServerIds: List<String>? = null,
+    val parametricEq: BackupParametricEq? = null,
     val pluginInstanceConfigs: List<BackupPluginInstanceConfig> = emptyList(),
 ) {
     companion object {
@@ -140,26 +141,20 @@ data class BackupServerCapabilities(
     val supportedExtensions: Map<String, List<Int>> = emptyMap(),
 )
 
-enum class V2DowngradeIssueKind {
-    MIXED_HTTP_POLICY,
-    MULTIPLE_DISTINCT_PINS,
-    MIXED_TLS_MODES,
-}
-
-data class V2ServerDowngradeIssue(
-    val serverName: String,
-    val reasons: List<V2DowngradeIssueKind>,
+@Serializable
+data class BackupPeqBand(
+    val typeName: String,
+    val frequencyHz: Double,
+    val q: Double,
+    val gainDb: Double,
 )
 
-sealed interface V2ExportAssessment {
-    data class Lossless(val payload: AmPlayerBackupPayload) : V2ExportAssessment
-
-    data class RequiresDecision(
-        val fullPayload: AmPlayerBackupPayload,
-        val primaryOnlyV2Payload: AmPlayerBackupPayload,
-        val issues: List<V2ServerDowngradeIssue>,
-    ) : V2ExportAssessment
-}
+@Serializable
+data class BackupParametricEq(
+    val enabled: Boolean = false,
+    val preampDb: Double = 0.0,
+    val bands: List<BackupPeqBand> = emptyList(),
+)
 
 /**
  * Public facade for encoding, decoding, validating, migrating, and restoring WeiloX v1–v6 backups.
@@ -199,9 +194,6 @@ object BackupManager {
 
     internal fun toBackupProfiles(entries: List<ServerBackupEntry>): List<BackupServerProfile> =
         BackupSectionMigrators.toBackupProfiles(entries)
-
-    fun assessV2Export(v3Payload: AmPlayerBackupPayload): V2ExportAssessment =
-        BackupSectionMigrators.assessV2Export(v3Payload)
 
     internal fun validateServers(payload: AmPlayerBackupPayload) =
         BackupSectionMigrators.validateServers(payload)

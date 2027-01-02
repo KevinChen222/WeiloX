@@ -46,12 +46,10 @@ import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.backup.BackupExportCounts
 import com.amplayer.navidrome.backup.BackupSectionSelection
 import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
-import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListButton
@@ -62,14 +60,11 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSheet
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTipBanner
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloTipBannerTone
-import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import kotlinx.collections.immutable.persistentListOf
 import ui.feice.mochi.basic.MochiBarIconButton
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiCheckbox
 import ui.feice.mochi.basic.MochiCheckboxDefaults
-import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiSheetDetent
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.theme.MochiDefaults
@@ -114,41 +109,6 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
         onDismiss = model::dismiss,
     )
 
-    val pendingDowngrade = state as? BackupState.ConfirmV2Downgrade
-    var lastDowngrade by remember { mutableStateOf<BackupState.ConfirmV2Downgrade?>(null) }
-    if (pendingDowngrade != null) { lastDowngrade = pendingDowngrade }
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val downgradeExportV5Label = stringResource(R.string.settings_backup_downgrade_export_v5)
-    val downgradeExportV2Label = stringResource(R.string.settings_backup_downgrade_export_v2)
-    if (pendingDowngrade != null) {
-        RegisterAutomationOverlay("settings.backup.v2_downgrade.dialog", "settings", model::dismiss, listOf("settings.backup.v2_downgrade."))
-    }
-    lastDowngrade?.let { downgrade ->
-        WeiloMochiDialog(
-            visible = pendingDowngrade != null,
-            onDismissRequest = model::dismiss,
-            title = stringResource(R.string.settings_backup_v2_downgrade_title),
-            message = formatV2DowngradeWarningMessage(downgrade.issues, context),
-            modifier = Modifier.automationTarget("settings.backup.v2_downgrade.dialog", AutomationTargetType.DIALOG, interactive = false),
-            actions = listOf(
-                weiloDialogAction(
-                    label = downgradeExportV5Label,
-                    role = MochiDialogActionRole.Primary,
-                    onClick = { model.confirmV2DowngradeChoice(exportAsFull = true) { exportPicker.launch(it) } },
-                ),
-                weiloDialogAction(
-                    label = downgradeExportV2Label,
-                    role = MochiDialogActionRole.Default,
-                    onClick = { model.confirmV2DowngradeChoice(exportAsFull = false) { exportPicker.launch(it) } },
-                ),
-                weiloDialogAction(
-                    label = stringResource(R.string.backup_export_sheet_cancel),
-                    role = MochiDialogActionRole.Cancel,
-                ),
-            ),
-        )
-    }
-
     return {
         if (onboarding) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -164,18 +124,6 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
                 BackupStatus(state)
             }
         } else {
-            val exportV2Label = stringResource(R.string.settings_backup_menu_export_v2)
-            val moreIcon = WeiloMochiIcons.ellipsisHorizontal()
-            val legacyMenuActions = remember(exportV2Label) {
-                persistentListOf(
-                    AmContextMenuAction(
-                        id = "export_v2",
-                        label = exportV2Label,
-                        groupId = 0,
-                        testTag = "settings_backup_export_v2",
-                    ),
-                )
-            }
             WeiloMochiListSection(header = stringResource(R.string.settings_backup_section_header)) {
                 val exportTitle = stringResource(R.string.backup_export_sheet_title)
                 val importTitle = stringResource(R.string.settings_backup_menu_import)
@@ -198,27 +146,6 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
                         .automationTarget("settings.backup.import", AutomationTargetType.BUTTON, label = importTitle, enabled = state.canChooseFile, onClick = launchImport)
                         .testTag("settings_backup_import"),
                     onClick = launchImport,
-                )
-                SettingsLiquidActionMenuRow(
-                    title = stringResource(R.string.settings_backup_more_options_title),
-                    currentValue = if (state is BackupState.Working) {
-                        stringResource(R.string.settings_backup_working)
-                    } else {
-                        stringResource(R.string.settings_backup_compat_export)
-                    },
-                    trailingIcon = moreIcon,
-                    actions = legacyMenuActions,
-                    onAction = { action ->
-                        if (action.id == "export_v2") {
-                            model.requestV2Export { fileName ->
-                                exportPicker.launch(fileName)
-                            }
-                        }
-                    },
-                    triggerTestTag = "settings_backup_legacy_menu",
-                    anchorId = "settings_backup_legacy_actions",
-                    enabled = state.canChooseFile,
-                    modifier = Modifier.padding(horizontal = 16.dp),
                 )
                 if (state is BackupState.Working || state is BackupState.Notice) {
                     Column(

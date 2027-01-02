@@ -2,9 +2,7 @@ package com.amplayer.navidrome.backup
 
 import com.amplayer.navidrome.data.HomeSectionKey
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackupHomeAndCloudQueueTest {
@@ -63,29 +61,5 @@ class BackupHomeAndCloudQueueTest {
         assertNull(plan.pluginHomeSectionOrders)
         assertNull(plan.cloudQueueSyncEnabled)
         assertNull(plan.cloudQueueAutoResumeEnabled)
-    }
-
-    @Test
-    fun `assessV2Export strips Phase 2 home and cloud queue fields cleanly`() {
-        val v5Payload = AmPlayerBackupPayload(
-            schemaVersion = AmPlayerBackupPayload.CURRENT_SCHEMA_VERSION,
-            homeSectionOrder = listOf("genres", "recent"),
-            hiddenHomeSections = listOf("random_albums"),
-            pluginHomeSectionOrders = mapOf("plugin:alpha" to listOf("plugin_hot", "recent")),
-            cloudQueueSyncEnabled = false,
-            cloudQueueAutoResumeEnabled = true,
-        )
-
-        val assessment = BackupManager.assessV2Export(v5Payload)
-        assertTrue(assessment is V2ExportAssessment.Lossless)
-        val v2 = (assessment as V2ExportAssessment.Lossless).payload
-        assertEquals(AmPlayerBackupPayload.V2_SCHEMA_VERSION, v2.schemaVersion)
-        assertNull(v2.homeSectionOrder)
-        assertNull(v2.hiddenHomeSections)
-        assertNull(v2.pluginHomeSectionOrders)
-        assertNull(v2.cloudQueueSyncEnabled)
-        assertNull(v2.cloudQueueAutoResumeEnabled)
-        assertFalse(BackupManager.encode(v2).contains("\"homeSectionOrder\": ["))
-        assertFalse(BackupManager.encode(v2).contains("\"pluginHomeSectionOrders\": {"))
     }
 }

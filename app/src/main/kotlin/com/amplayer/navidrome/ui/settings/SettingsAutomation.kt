@@ -315,7 +315,6 @@ class SettingsAutomationContributor @Inject constructor() :
         backupTarget("settings.backup.restore.cancel", "Cancel backup restore options sheet", AutomationTargetType.BUTTON, listOf(UiNavActions.CLICK)),
         backupTarget("settings.backup.restore.confirm", "Confirm backup restore selection", AutomationTargetType.BUTTON, listOf(UiNavActions.CLICK), protectedFromMutation = true),
         backupTarget("settings.backup.restore.close", "Dismiss backup restore options sheet", AutomationTargetType.BUTTON, listOf(UiNavActions.CLICK)),
-        backupTarget("settings.backup.v2_downgrade.dialog", "Confirm legacy v2 backup downgrade export dialog", AutomationTargetType.DIALOG, listOf(UiNavActions.DISMISS)),
     )
 
     override fun edges(): List<NavigationNodeEdge> =

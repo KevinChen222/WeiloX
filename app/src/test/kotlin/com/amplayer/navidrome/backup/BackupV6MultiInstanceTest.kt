@@ -234,11 +234,9 @@ class BackupV6MultiInstanceTest {
             assertFalse("Third-party secrets must NEVER export even with opt-in", optInJson.contains(thirdPartyToken))
             assertFalse(optInPayload.toString().contains(homePassword))
 
-            // 3. Round-trip decode validates v6 cleanly & v2 downgrade strips pluginInstanceConfigs
+            // 3. Round-trip decode validates v6 cleanly
             val decodedOptIn = BackupManager.decode(optInJson).getOrThrow()
             assertEquals(2, decodedOptIn.pluginInstanceConfigs.size)
-            val v2 = (BackupManager.assessV2Export(decodedOptIn) as V2ExportAssessment.Lossless).payload
-            assertTrue(v2.pluginInstanceConfigs.isEmpty())
         }
     }
 

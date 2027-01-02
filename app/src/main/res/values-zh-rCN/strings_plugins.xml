@@ -158,8 +158,6 @@
     <string name="plugin_library_loading">正在加载账号资料库…</string>
 
     <!-- Backup v6 -->
-    <string name="settings_backup_menu_export_v5">导出完整备份（v6）</string>
-    <string name="settings_backup_downgrade_export_v5">导出完整 v6 备份</string>
     <string name="settings_backup_restore_plugins_suffix">另含 %1$d 条插件元数据清单（未内嵌的本地插件包 / 脚本与登录态需重新导入或登录，绝不备份 Cookie 或密钥）。</string>
 
     <!-- v2.0.32: Artist Full Discography Pagination -->
