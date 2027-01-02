@@ -32,14 +32,11 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -106,6 +103,7 @@ import com.amplayer.navidrome.core.model.podcastEpisodeMeta
 import com.amplayer.navidrome.core.source.EpisodeResumeProgress
 import com.amplayer.navidrome.core.source.PluginPodcastDetail
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
+import com.amplayer.navidrome.ui.common.DetailLazyListPrefetchEffect
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.PluginAndPodcastIcons
 import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
@@ -133,14 +131,13 @@ import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
 import com.amplayer.navidrome.ui.plugin.toInitialAuthTab
 import kotlinx.collections.immutable.ImmutableList
-import kotlinx.coroutines.flow.distinctUntilChanged
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 
 private val PODCAST_CONTENT_HORIZONTAL_PADDING = 20.dp
-private const val PODCAST_LOAD_MORE_PREFETCH_THRESHOLD = 10
+internal const val PODCAST_LOAD_MORE_PREFETCH_THRESHOLD = 10
 private const val PODCAST_DETAIL_MORE_ANCHOR_ID = "podcast_detail_more_menu"
 
 @Composable
@@ -244,30 +241,15 @@ fun PodcastDetailScreen(
     val podcast = podcastDetail?.podcast ?: podcastSummary
     val episodes = podcastDetail?.episodes.orEmpty()
 
-    val latestOnLoadMore by rememberUpdatedState(onLoadMoreEpisodes)
-    val latestHasMore by rememberUpdatedState(hasMoreEpisodes)
-    val latestIsLoadingMore by rememberUpdatedState(isLoadingMoreEpisodes)
-    val latestLoadMoreError by rememberUpdatedState(loadMoreEpisodesError)
-    LaunchedEffect(listState, hasMoreEpisodes, isLoadingMoreEpisodes, loadMoreEpisodesError, episodes.size) {
-        if (!hasMoreEpisodes || isLoadingMoreEpisodes || loadMoreEpisodesError != null || onLoadMoreEpisodes == null) {
-            return@LaunchedEffect
-        }
-        snapshotFlow {
-            val layout = listState.layoutInfo
-            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
-            lastVisible to layout.totalItemsCount
-        }.distinctUntilChanged().collect { (lastVisible, total) ->
-            if (
-                total > 0 &&
-                lastVisible >= total - PODCAST_LOAD_MORE_PREFETCH_THRESHOLD &&
-                latestHasMore &&
-                !latestIsLoadingMore &&
-                latestLoadMoreError == null
-            ) {
-                latestOnLoadMore?.invoke()
-            }
-        }
-    }
+    DetailLazyListPrefetchEffect(
+        listState = listState,
+        itemCount = episodes.size,
+        threshold = PODCAST_LOAD_MORE_PREFETCH_THRESHOLD,
+        hasMore = hasMoreEpisodes,
+        isLoadingMore = isLoadingMoreEpisodes,
+        loadMoreError = loadMoreEpisodesError,
+        onLoadMore = onLoadMoreEpisodes,
+    )
 
     // Locate the most recently updated in-progress episode (uncompleted with >5s progress) for the
     // primary "继续收听" CTA; otherwise play the latest episode.

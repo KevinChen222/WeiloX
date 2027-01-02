@@ -35,9 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -115,6 +113,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
+import com.amplayer.navidrome.ui.common.DetailLazyListPrefetchEffect
 import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
@@ -143,7 +142,6 @@ import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
 import com.amplayer.navidrome.ui.plugin.toInitialAuthTab
 import kotlinx.collections.immutable.ImmutableList
-import kotlinx.coroutines.flow.distinctUntilChanged
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -243,30 +241,15 @@ fun PlaylistDetailScreen(
         playlist
     }
 
-    val latestOnLoadMoreSongs by rememberUpdatedState(onLoadMoreSongs)
-    val latestHasMoreSongs by rememberUpdatedState(hasMoreSongs)
-    val latestIsLoadingMoreSongs by rememberUpdatedState(isLoadingMoreSongs)
-    val latestLoadMoreSongsError by rememberUpdatedState(loadMoreSongsError)
-    LaunchedEffect(listState, hasMoreSongs, isLoadingMoreSongs, loadMoreSongsError, songs.size) {
-        if (!hasMoreSongs || isLoadingMoreSongs || loadMoreSongsError != null || onLoadMoreSongs == null) {
-            return@LaunchedEffect
-        }
-        snapshotFlow {
-            val layout = listState.layoutInfo
-            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
-            lastVisible to layout.totalItemsCount
-        }.distinctUntilChanged().collect { (lastVisible, total) ->
-            if (
-                total > 0 &&
-                lastVisible >= total - PLAYLIST_LOAD_MORE_PREFETCH_THRESHOLD &&
-                latestHasMoreSongs &&
-                !latestIsLoadingMoreSongs &&
-                latestLoadMoreSongsError == null
-            ) {
-                latestOnLoadMoreSongs?.invoke()
-            }
-        }
-    }
+    DetailLazyListPrefetchEffect(
+        listState = listState,
+        itemCount = songs.size,
+        threshold = PLAYLIST_LOAD_MORE_PREFETCH_THRESHOLD,
+        hasMore = hasMoreSongs,
+        isLoadingMore = isLoadingMoreSongs,
+        loadMoreError = loadMoreSongsError,
+        onLoadMore = onLoadMoreSongs,
+    )
     val writablePlaylistIds = rememberWritablePlaylistIds(playlist?.serverId)
     val isWritablePlaylist = playlist != null &&
         PlaylistCustomCoverPolicy.canCustomizeCover(playlist, writablePlaylistIds)
@@ -1112,5 +1095,5 @@ private class PlaylistTrackRowBoundsHolder {
 }
 
 private val PLAYLIST_CONTENT_HORIZONTAL_PADDING = 20.dp
-private const val PLAYLIST_LOAD_MORE_PREFETCH_THRESHOLD = 18
+internal const val PLAYLIST_LOAD_MORE_PREFETCH_THRESHOLD = 18
 private const val PLAYLIST_DETAIL_MORE_ANCHOR_ID = "playlist_detail_more_menu"

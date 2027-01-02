@@ -101,6 +101,7 @@ import com.amplayer.navidrome.ui.artwork.rememberAlbumDetailCornerGlassSpecProvi
 import com.amplayer.navidrome.ui.artwork.rememberAlbumDetailScrollOffsetProvider
 import com.amplayer.navidrome.ui.artwork.resolveAlbumBackdropWithAnimatedHandoff
 import com.amplayer.navidrome.ui.artwork.resolveAlbumDetailInkPalette
+import com.amplayer.navidrome.ui.common.DetailLazyListPrefetchEffect
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.NativeArtworkViewerOverlay
 import com.amplayer.navidrome.ui.common.NativeArtworkViewerTarget
@@ -124,7 +125,6 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
@@ -223,21 +223,15 @@ fun AlbumDetailScreen(
     val album = albumDetail?.album ?: albumSummary
     val songs = albumDetail?.songs.orEmpty()
 
-    val latestOnLoadMoreSongs by rememberUpdatedState(onLoadMoreSongs)
-    val latestHasMoreSongs by rememberUpdatedState(hasMoreSongs)
-    val latestIsLoadingMoreSongs by rememberUpdatedState(isLoadingMoreSongs)
-    val latestLoadMoreSongsError by rememberUpdatedState(loadMoreSongsError)
-    LaunchedEffect(listState, hasMoreSongs, isLoadingMoreSongs, loadMoreSongsError, songs.size) {
-        if (!hasMoreSongs || isLoadingMoreSongs || loadMoreSongsError != null || onLoadMoreSongs == null) return@LaunchedEffect
-        snapshotFlow {
-            val layout = listState.layoutInfo
-            (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) to layout.totalItemsCount
-        }.distinctUntilChanged().collect { (lastVisible, total) ->
-            if (total > 0 && lastVisible >= total - ALBUM_LOAD_MORE_PREFETCH_THRESHOLD &&
-                latestHasMoreSongs && !latestIsLoadingMoreSongs && latestLoadMoreSongsError == null
-            ) latestOnLoadMoreSongs?.invoke()
-        }
-    }
+    DetailLazyListPrefetchEffect(
+        listState = listState,
+        itemCount = songs.size,
+        threshold = ALBUM_LOAD_MORE_PREFETCH_THRESHOLD,
+        hasMore = hasMoreSongs,
+        isLoadingMore = isLoadingMoreSongs,
+        loadMoreError = loadMoreSongsError,
+        onLoadMore = onLoadMoreSongs,
+    )
     var showArtworkViewer by remember(album?.serverId, album?.id) { mutableStateOf(false) }
     val ambient = rememberAmbientArtwork(
         serverId = album?.serverId,
@@ -843,4 +837,4 @@ internal fun computeAlbumTopScrimAlpha(
     return (effectiveOffset / safeRamp).coerceIn(0f, 1f)
 }
 
-private const val ALBUM_LOAD_MORE_PREFETCH_THRESHOLD: Int = 15
+internal const val ALBUM_LOAD_MORE_PREFETCH_THRESHOLD: Int = 15
