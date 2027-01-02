@@ -25,6 +25,8 @@ import com.amplayer.navidrome.data.AnimatedArtworkPrefsSnapshot
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.data.AppUiPrefsSnapshot
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
+import com.amplayer.navidrome.ui.browse.LocalScanTelemetrySnapshot
+import com.amplayer.navidrome.ui.browse.LocalScanTelemetryStore
 import com.amplayer.navidrome.ui.home.HomeAutomationSnapshotStore
 import com.amplayer.navidrome.ui.server.LegacyMigrationUiBridge
 import com.amplayer.navidrome.update.AppUpdateAutomationState
@@ -60,6 +62,7 @@ class AppAutomationStateProvider internal constructor(
     private val themeModeProvider: () -> String = { AppUiPrefsSnapshot.DEFAULT_THEME_MODE_NAME.lowercase(Locale.ROOT) },
     private val animatedArtworkPrefsProvider: () -> AnimatedArtworkPrefsSnapshot = { AnimatedArtworkPrefsSnapshot() },
     private val effectiveReduceMotionProvider: () -> Boolean = { false },
+    private val localScanTelemetryProvider: () -> LocalScanTelemetrySnapshot = LocalScanTelemetryStore::snapshot,
 ) : AutomationHostStateProvider {
 
     @Inject
@@ -189,6 +192,12 @@ class AppAutomationStateProvider internal constructor(
             put(EXTRA_ANIMATED_ARTWORK_WIFI_ONLY, animatedArtworkPrefs.wifiOnly.toString())
             put(EXTRA_ANIMATED_ARTWORK_EXTERNAL_ENABLED, animatedArtworkPrefs.externalSourceEnabled.toString())
             put(EXTRA_EFFECTIVE_REDUCE_MOTION, effectiveReduceMotionProvider().toString())
+            val localScan = localScanTelemetryProvider()
+            put(EXTRA_LAST_LOCAL_SCAN_MODE, localScan.mode)
+            put(EXTRA_LAST_LOCAL_SCAN_DURATION_MS, localScan.durationMs.toString())
+            put(EXTRA_LAST_LOCAL_SCAN_PARSED_FILES, localScan.parsedFiles.toString())
+            put(EXTRA_LAST_LOCAL_SCAN_SKIPPED_FILES, localScan.skippedFiles.toString())
+            put(EXTRA_LAST_LOCAL_SCAN_REMOVED_FILES, localScan.removedFiles.toString())
         }
         val details = AutomationPlaybackStateDetails(
             positionMs = playback.positionMs,
@@ -293,6 +302,11 @@ class AppAutomationStateProvider internal constructor(
         const val EXTRA_ANIMATED_ARTWORK_WIFI_ONLY: String = "animatedArtworkWifiOnly"
         const val EXTRA_ANIMATED_ARTWORK_EXTERNAL_ENABLED: String = "animatedArtworkExternalEnabled"
         const val EXTRA_EFFECTIVE_REDUCE_MOTION: String = "effectiveReduceMotion"
+        const val EXTRA_LAST_LOCAL_SCAN_MODE: String = "lastLocalScanMode"
+        const val EXTRA_LAST_LOCAL_SCAN_DURATION_MS: String = "lastLocalScanDurationMs"
+        const val EXTRA_LAST_LOCAL_SCAN_PARSED_FILES: String = "lastLocalScanParsedFiles"
+        const val EXTRA_LAST_LOCAL_SCAN_SKIPPED_FILES: String = "lastLocalScanSkippedFiles"
+        const val EXTRA_LAST_LOCAL_SCAN_REMOVED_FILES: String = "lastLocalScanRemovedFiles"
 
         const val DSD_DELIVERY_MODE_NONE: String = "none"
         const val DSD_DELIVERY_MODE_DSD_TO_PCM: String = "dsd_to_pcm"

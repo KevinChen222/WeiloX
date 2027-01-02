@@ -135,9 +135,9 @@ class Migration15To16AndRemapperTest {
     @Test
     fun `SourceServerIdRemapper atomically remaps all 22 remote tables and 3 FTS4 tables, rewrites offline prefix, preserves local and sibling servers, and supports DB_REMAPPED crash recovery`() = runTest {
         DriverManager.getConnection("jdbc:sqlite::memory:").use { connection ->
-            val v17 = loadSchemaJson(17)
+            val v19 = loadSchemaJson(19)
             connection.execute("PRAGMA foreign_keys = ON")
-            connection.installSchema(v17)
+            connection.installSchema(v19)
 
             val oldId = ServerId("legacy-uuid-home")
             val newId = ServerId("plugin:weilox.navidrome@home")
@@ -216,6 +216,19 @@ class Migration15To16AndRemapperTest {
             assertEquals(1, connection.countQuery("SELECT COUNT(*) FROM local_root_snapshots WHERE serverId = '${localId.value}'"))
             assertEquals(1, connection.countQuery("SELECT COUNT(*) FROM local_root_entries WHERE serverId = '${localId.value}'"))
             assertEquals(1, connection.countQuery("SELECT COUNT(*) FROM local_folder_nodes WHERE serverId = '${localId.value}'"))
+            assertEquals(1, connection.countQuery("SELECT COUNT(*) FROM local_scan_audio_cache WHERE serverId = '${localId.value}'"))
+            assertEquals(1, connection.countQuery("SELECT COUNT(*) FROM local_scan_sidecar_cache WHERE serverId = '${localId.value}'"))
+            assertEquals(1, connection.countQuery("SELECT COUNT(*) FROM local_scan_lyrics_cache WHERE serverId = '${localId.value}'"))
+
+            // Verify v19 albums.description and albums.isExplicit survived server ID remapping.
+            assertEquals(
+                "Expanded liner notes",
+                connection.singleString("SELECT description FROM albums WHERE serverId = '${newId.value}' AND id = 'alb-1'"),
+            )
+            assertEquals(
+                1,
+                connection.countQuery("SELECT COUNT(*) FROM albums WHERE serverId = '${newId.value}' AND id = 'alb-1' AND isExplicit = 1"),
+            )
 
             // Verify offline_downloads prefix rewrite: exact directory match rewritten; sibling `_extra` untouched!
             val rewrittenPath = connection.singleString(
@@ -301,6 +314,56 @@ class Migration15To16AndRemapperTest {
         }
     }
 
+    @Test
+    fun `SourceServerIdRemapper also remaps local_root_snapshots with hashes and all 3 local_scan cache tables`() = runTest {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { connection ->
+            val v19 = loadSchemaJson(19)
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.installSchema(v19)
+
+            val oldLocal = ServerId("local:legacy")
+            val newLocal = ServerId("local:migrated")
+            connection.seedLocalOnlyTables(oldLocal.value)
+
+            val ledgerDao = JdbcSourceMigrationLedgerDao(connection)
+            val remapper = SourceServerIdRemapper(
+                ledgerDao = ledgerDao,
+                runInTransaction = { block ->
+                    connection.autoCommit = false
+                    try {
+                        block()
+                        connection.commit()
+                    } catch (t: Throwable) {
+                        connection.rollback()
+                        throw t
+                    } finally {
+                        connection.autoCommit = true
+                    }
+                },
+                execSql = { sql, args -> connection.execParameterized(sql, args) },
+            )
+
+            assertEquals(
+                RemapDatabaseOutcome.DB_REMAPPED,
+                remapper.remapServerIdInDatabase(oldLocal, newLocal, startedAtEpochMs = 50_000L),
+            )
+            for (table in listOf(
+                "local_root_snapshots",
+                "local_root_entries",
+                "local_folder_nodes",
+                "local_scan_audio_cache",
+                "local_scan_sidecar_cache",
+                "local_scan_lyrics_cache",
+            )) {
+                assertEquals("Old rows should be removed from $table", 0, connection.countQuery("SELECT COUNT(*) FROM $table WHERE serverId = '${oldLocal.value}'"))
+                assertEquals("New rows should exist in $table", 1, connection.countQuery("SELECT COUNT(*) FROM $table WHERE serverId = '${newLocal.value}'"))
+            }
+            assertEquals("cfg-hash", connection.singleString("SELECT configHash FROM local_root_snapshots WHERE serverId = '${newLocal.value}'"))
+            assertEquals("rev-hash", connection.singleString("SELECT revisionHash FROM local_root_snapshots WHERE serverId = '${newLocal.value}'"))
+            assertTrue(connection.metadata("PRAGMA foreign_key_check").isEmpty())
+        }
+    }
+
     private fun Connection.seedAllRemoteTables(srv: String, offlineDir: String) {
         // Level 0 parents (5)
         execute(
@@ -315,11 +378,11 @@ class Migration15To16AndRemapperTest {
                 serverId, id, title, sortName, displayArtist, artistId, coverArtId, year, genres, songCount,
                 durationSec, playCount, isStarred, starredAtEpochMs, createdAtEpochMs, isCompilation, discTitles,
                 musicFolderId, copyright, recordLabel, catalogNumber, releaseVersion, originalReleaseDate,
-                musicBrainzId, sourcePayloadJson, releaseTypes
+                musicBrainzId, sourcePayloadJson, releaseTypes, description, isExplicit
             ) VALUES (
                 '$srv', 'alb-1', 'Neon Horizon', 'Horizon, Neon', 'Synthwave Hero', 'art-1', 'cov-al', 2024,
                 '["Synthwave"]', 1, 240, 7, 1, 100, 50, 0, '{}', 'mf-1', '(C) 2024', 'Label', 'CAT-1',
-                'Deluxe', '2024-01-01', 'mb-al', '{}', '["album"]'
+                'Deluxe', '2024-01-01', 'mb-al', '{}', '["album"]', 'Expanded liner notes', 1
             )
             """.trimIndent(),
         )
@@ -379,9 +442,12 @@ class Migration15To16AndRemapperTest {
     }
 
     private fun Connection.seedLocalOnlyTables(localSrv: String) {
-        execute("INSERT INTO local_root_snapshots (serverId, rootId, uri, pendingReconnect, lastScannedAtEpochMs) VALUES ('$localSrv', 'root-1', 'tree://music', 0, 1000)")
+        execute("INSERT INTO local_root_snapshots (serverId, rootId, uri, pendingReconnect, lastScannedAtEpochMs, configHash, revisionHash) VALUES ('$localSrv', 'root-1', 'tree://music', 0, 1000, 'cfg-hash', 'rev-hash')")
         execute("INSERT INTO local_root_entries (serverId, rootId, kind, scanId, itemId, copyright) VALUES ('$localSrv', 'root-1', 'SONG', 'scan-1', 'song-local-1', NULL)")
         execute("INSERT INTO local_folder_nodes (serverId, rootId, relativePath, parentPath, name, songCount, subfolderCount, coverSongId, updatedAtEpochMs) VALUES ('$localSrv', 'root-1', 'sub', '', 'sub', 1, 0, 'song-local-1', 1000)")
+        execute("INSERT INTO local_scan_audio_cache (serverId, rootId, uriString, sizeBytes, lastModifiedMs, encodingMarker, parserVersion, metadataJson, updatedAtMs) VALUES ('$localSrv', 'root-1', 'file:///music/01.flac', 4096, 1000, 'utf8', 1, '{}', 1000)")
+        execute("INSERT INTO local_scan_sidecar_cache (serverId, rootId, uriString, sizeBytes, lastModifiedMs, kind, parserVersion, payloadJson, updatedAtMs) VALUES ('$localSrv', 'root-1', 'file:///music/disc.cue', 512, 1000, 'cue', 1, '{}', 1000)")
+        execute("INSERT INTO local_scan_lyrics_cache (serverId, rootId, songId, sourceKind, stampKey, sidecarUri, updatedAtMs) VALUES ('$localSrv', 'root-1', 'song-local-1', 'SIDECAR', 'st-1', 'file:///music/01.lrc', 1000)")
     }
 
     private inner class JdbcSourceMigrationLedgerDao(

@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.database.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 
@@ -10,6 +11,10 @@ data class LocalRootSnapshotEntity(
     val uri: String,
     val pendingReconnect: Boolean,
     val lastScannedAtEpochMs: Long?,
+    @ColumnInfo(defaultValue = "''")
+    val configHash: String = "",
+    @ColumnInfo(defaultValue = "''")
+    val revisionHash: String = "",
 )
 
 // Kept separate from songs/playlists so queue/history writes cannot overwrite scan ownership.

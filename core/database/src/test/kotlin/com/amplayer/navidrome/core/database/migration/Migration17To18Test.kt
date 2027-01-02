@@ -128,7 +128,7 @@ class Migration17To18Test {
             )
 
             val supportDb = connection.asSupportSqliteDatabase()
-            for (migration in DatabaseMigrations.ALL) {
+            for (migration in DatabaseMigrations.ALL.filter { it.endVersion <= 18 }) {
                 migration.migrate(supportDb)
             }
 

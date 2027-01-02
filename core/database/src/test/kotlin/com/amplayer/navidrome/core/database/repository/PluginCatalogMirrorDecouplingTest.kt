@@ -16,6 +16,7 @@ import com.amplayer.navidrome.core.database.dao.CacheFreshnessLedgerDao
 import com.amplayer.navidrome.core.database.dao.GenreDao
 import com.amplayer.navidrome.core.database.dao.LocalFolderBrowseDao
 import com.amplayer.navidrome.core.database.dao.LocalRootDao
+import com.amplayer.navidrome.core.database.dao.LocalScanIndexDao
 import com.amplayer.navidrome.core.database.dao.LyricsCacheDao
 import com.amplayer.navidrome.core.database.dao.MusicFolderDao
 import com.amplayer.navidrome.core.database.dao.OfflineDownloadDao
@@ -609,6 +610,7 @@ class PluginCatalogMirrorDecouplingTest {
         override fun remoteTrackProbeDao(): RemoteTrackProbeDao = trackingNoOpDao()
         override fun localRootDao(): LocalRootDao = trackingNoOpDao()
         override fun localFolderBrowseDao(): LocalFolderBrowseDao = trackingNoOpDao()
+        override fun localScanIndexDao(): LocalScanIndexDao = trackingNoOpDao()
         override fun sourceMigrationLedgerDao(): SourceMigrationLedgerDao {
             ledgerDaoAccessCount++
             return trackingNoOpDao()

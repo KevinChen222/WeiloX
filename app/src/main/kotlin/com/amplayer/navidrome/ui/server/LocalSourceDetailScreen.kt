@@ -43,6 +43,7 @@ import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.local.LocalFolderStats
+import com.amplayer.navidrome.local.LocalScanMode
 import com.amplayer.navidrome.ui.ServerFormCard
 import com.amplayer.navidrome.ui.ServerFormError
 import com.amplayer.navidrome.ui.rememberTopChromeBackdropMaxRecordHeightPxProvider
@@ -79,7 +80,7 @@ internal fun LocalSourceDetailScreen(
     onAddFolder: (folderUri: String) -> Unit,
     onToggleFolderEnabled: (folderUri: String, enabled: Boolean) -> Unit,
     onRemoveFolder: (folderUri: String) -> Unit,
-    onRescan: () -> Unit,
+    onRescan: (LocalScanMode) -> Unit,
     onRequestResetAllFolders: () -> Unit,
     onRequestRemoveSource: () -> Unit,
     modifier: Modifier = Modifier,
@@ -204,7 +205,8 @@ internal fun LocalSourceDetailScreen(
                 onAddFolder = onAddFolder,
                 onToggleFolderEnabled = onToggleFolderEnabled,
                 onRemoveFolder = onRemoveFolder,
-                onRescan = onRescan,
+                onRescan = { onRescan(LocalScanMode.INCREMENTAL) },
+                onFullRescan = { onRescan(LocalScanMode.FULL) },
                 confirmedRemoval = confirmedLocalFolderRemoval,
             )
 
@@ -217,7 +219,8 @@ internal fun LocalSourceDetailScreen(
                     ProvideWeiloMochiBackdrop(dialogBackdrop) {
                         LocalScannerSettingsSection(
                             canRescan = hasEnabledFolders && !isScanning,
-                            onRescan = onRescan,
+                            onRescan = { onRescan(LocalScanMode.INCREMENTAL) },
+                            onFullRescan = { onRescan(LocalScanMode.FULL) },
                         )
                     }
                 }

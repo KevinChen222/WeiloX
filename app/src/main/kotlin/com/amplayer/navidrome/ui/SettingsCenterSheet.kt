@@ -544,10 +544,9 @@ fun SettingsCenterScreen(
                                     onCloseSettings = dismissSettings,
                                 )
                                 SettingsSubPage.LOCAL_SCANNER -> SettingsLocalScannerSubPage(
-                                    sourceState = sourceState,
-                                    onRescan = navigationActions.onRescanActiveLocalFolder,
-                                    listState = sheetController.listStateFor(page),
-                                    onBack = { sheetController.popBack() },
+                                    sourceState = sourceState, onRescan = navigationActions.onRescanActiveLocalFolder,
+                                    onFullRescan = navigationActions.onFullRescanActiveLocalFolder,
+                                    listState = sheetController.listStateFor(page), onBack = { sheetController.popBack() },
                                     onCloseSettings = dismissSettings,
                                 )
                                 SettingsSubPage.APPEARANCE -> SettingsAppearanceSubPage(

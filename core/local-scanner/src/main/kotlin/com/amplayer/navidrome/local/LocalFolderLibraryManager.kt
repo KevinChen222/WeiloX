@@ -11,17 +11,13 @@ import android.os.FileObserver
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
-import com.amplayer.navidrome.core.database.CachedLyricsRecord
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.LocalRootSnapshotStatus
+import com.amplayer.navidrome.core.database.LocalScanIndexStore
 import com.amplayer.navidrome.core.database.LyricsCacheRepository
-import com.amplayer.navidrome.core.lyrics.data.LyricsTrackSerializer
-import com.amplayer.navidrome.core.lyrics.parser.LyricsParseContext
 import com.amplayer.navidrome.core.lyrics.parser.LyricsParserRegistry
-import com.amplayer.navidrome.core.model.LyricsSource
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.model.Song
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -55,13 +51,29 @@ data class LocalFolderScanSummary(
     val artistCount: Int,
     val changed: Boolean,
     val folderStats: List<LocalFolderStats> = emptyList(),
-)
+    val mode: LocalScanMode = LocalScanMode.INCREMENTAL,
+    val durationMs: Long = 0L,
+    val parsedFiles: Int = 0,
+    val skippedFiles: Int = 0,
+    val removedFiles: Int = 0,
+) {
+    val telemetry: LocalScanTelemetry
+        get() = LocalScanTelemetry(
+            mode = mode,
+            durationMs = durationMs,
+            parsedFiles = parsedFiles,
+            skippedFiles = skippedFiles,
+            removedFiles = removedFiles,
+        )
+}
 
 /**
  * Multi-folder local music scanner and observer supporting both Android SAF `content://`
  * document trees (`OpenDocumentTree`) and direct `file://` directories.
  *
- * Reuses file metadata between scans, including explicitly requested republishes.
+ * Hydrates persisted scan stamps and raw metadata from [LocalScanIndexStore] so unchanged cold
+ * starts complete with 0 file parses and 0 Room writes, while [LocalScanMode.FULL] rebuilds all
+ * metadata while preserving deterministic song/album IDs and user library state.
  */
 @Singleton
 class LocalFolderLibraryManager @Inject constructor(
@@ -69,7 +81,15 @@ class LocalFolderLibraryManager @Inject constructor(
     private val libraryRepository: LibraryRepository,
     private val lyricsCacheRepository: LyricsCacheRepository,
     private val configStore: LocalScannerConfigStore,
+    private val scanIndexStore: LocalScanIndexStore,
 ) {
+    constructor(
+        context: Context,
+        libraryRepository: LibraryRepository,
+        lyricsCacheRepository: LyricsCacheRepository,
+        configStore: LocalScannerConfigStore,
+    ) : this(context, libraryRepository, lyricsCacheRepository, configStore, NoOpLocalScanIndexStore)
+
     private val parserRegistry = LyricsParserRegistry()
     private val discovery = LocalFolderDiscovery(context)
     private val audioReader = LocalAudioMetadataReader(context)
@@ -87,17 +107,11 @@ class LocalFolderLibraryManager @Inject constructor(
     private var debounceRescanJob: Job? = null
     @Volatile private var watchToken: Any? = null
 
-    /**
-     * Observes the latest per-folder status and track counts for [serverId].
-     */
     fun observeFolderStats(serverId: ServerId): Flow<List<LocalFolderStats>> =
         _folderStatsByServer
             .map { it[serverId.value].orEmpty() }
             .distinctUntilChanged()
 
-    /**
-     * Returns the most recent per-folder scan stats snapshot for [serverId].
-     */
     fun getFolderStats(serverId: ServerId): List<LocalFolderStats> =
         _folderStatsByServer.value[serverId.value].orEmpty()
 
@@ -107,12 +121,14 @@ class LocalFolderLibraryManager @Inject constructor(
     suspend fun scanFolder(
         server: ServerConfig,
         force: Boolean = false,
+        mode: LocalScanMode = if (force) LocalScanMode.FULL else LocalScanMode.INCREMENTAL,
     ): Result<LocalFolderScanSummary> = withContext(Dispatchers.IO) {
         if (!server.isLocalFolder) {
             return@withContext Result.failure(IllegalArgumentException("Not a local folder server"))
         }
         scanMutex.withLock {
             try {
+                val startedAtMs = System.currentTimeMillis()
                 val config = configStore.config.first()
                 val configuredFolders = LocalFolderManifestCodec.decodeForScan(server.primaryUrl)
                 val roots = configuredFolders.map { it.catalogRoot() }
@@ -122,43 +138,93 @@ class LocalFolderLibraryManager @Inject constructor(
                 val cacheByRoot = scanCacheByServer.getOrPut(server.id) { mutableMapOf() }
                 cacheByRoot.keys.retainAll(roots.filter { it.enabled }.map { it.id }.toSet())
                 var changed = false
+                var totalParsedFiles = 0
+                var totalSkippedFiles = 0
+                var totalRemovedFiles = 0
+
                 for ((index, folder) in configuredFolders.withIndex()) {
                     if (!folder.enabled) continue
                     currentCoroutineContext().ensureActive()
                     val root = roots[index]
                     val cache = cacheByRoot.getOrPut(root.id, ::newRootScanCache)
                     val old = previous[root.id]
-                    val summary = cache.scanner.scan(server.id, folder, config, force || old?.pendingReconnect == true) { catalog, built, lyrics ->
+                    val persistedIndex = scanIndexStore.loadRootIndex(server.id, root.id)
+                    val forceRootRepublish = (mode == LocalScanMode.FULL) || force || old?.pendingReconnect == true
+                    val summary = cache.scanner.scan(
+                        serverId = server.id,
+                        folder = folder,
+                        config = config,
+                        force = forceRootRepublish,
+                        mode = mode,
+                        persistedIndex = persistedIndex,
+                    ) { catalog, built, lyrics, mediaDelta ->
                         val ids = libraryRepository.publishLocalRoot(server.id, root, roots, catalog)
-                        ingestSidecarLyrics(
+                        val aliasedSongs = built.songs.map { it.copy(id = ids.getValue(it.id)) }
+                        val aliasedEmbedded = built.embeddedLyricsBySongId.mapKeys { ids.getValue(it.key) }
+                        val lyricsOutcome = LocalScanLyricsAndDeltaSupport.ingestLyricsIncremental(
                             serverId = server.id,
-                            songs = built.songs.map { it.copy(id = ids.getValue(it.id)) },
+                            songs = aliasedSongs,
                             sidecarByAudioUri = lyrics,
-                            embeddedLyricsBySongId = built.embeddedLyricsBySongId.mapKeys { ids.getValue(it.key) },
-                            sigMap = cache.lyrics,
+                            embeddedLyricsBySongId = aliasedEmbedded,
+                            previousLyrics = persistedIndex.lyricsEntries,
+                            mode = mode,
+                            workers = workers,
+                            parserRegistry = parserRegistry,
+                            readSidecarLyrics = sidecarReader::readLyrics,
+                            lyricsCacheRepository = lyricsCacheRepository,
                         )
+                        val combinedDelta = mediaDelta.copy(
+                            upsertLyrics = lyricsOutcome.upsertLyrics,
+                            deleteLyricsSongIds = lyricsOutcome.deleteLyricsSongIds,
+                            pruneCachedLyricsSongIds = lyricsOutcome.pruneCachedLyricsSongIds,
+                        )
+                        if (!combinedDelta.isEmpty) {
+                            scanIndexStore.applyRootIndexDelta(server.id, root.id, combinedDelta)
+                        }
                     }
                     val status = if (summary == null) {
                         libraryRepository.markLocalRootPendingReconnect(server.id, root)
                         LocalRootSnapshotStatus(root.id, old?.songCount ?: 0, true, old?.lastScannedAtEpochMs)
                     } else {
                         changed = summary.changed || changed
+                        totalParsedFiles += summary.parsedFiles
+                        totalSkippedFiles += summary.skippedFiles
+                        totalRemovedFiles += summary.removedFiles
                         LocalRootSnapshotStatus(
-                            root.id, summary.songCount, false,
-                            if (summary.changed) System.currentTimeMillis() else old?.lastScannedAtEpochMs,
+                            rootId = root.id,
+                            songCount = if (summary.changed) summary.songCount else old?.songCount ?: summary.songCount,
+                            pendingReconnect = false,
+                            lastScannedAtEpochMs = if (summary.changed) System.currentTimeMillis() else old?.lastScannedAtEpochMs,
                         )
                     }
                     stats[index] = folder.scanStats(status)
                     updateFolderStats(server.id, stats.toList())
                 }
+
                 changed = libraryRepository.reconcileLocalRoots(server.id, roots) || changed
-                for ((root, status) in roots.zip(stats)) {
-                    if (status.status != LocalFolderScanStatus.READY) continue
-                    val imported = cacheByRoot[root.id]?.scanner?.externalPlaylists.orEmpty()
-                    if (imported.isNotEmpty()) libraryRepository.refreshLocalRootPlaylistLinks(server.id, root, imported)
+                if (changed) {
+                    for ((root, status) in roots.zip(stats)) {
+                        if (status.status != LocalFolderScanStatus.READY) continue
+                        val imported = cacheByRoot[root.id]?.scanner?.externalPlaylists.orEmpty()
+                        if (imported.isNotEmpty()) libraryRepository.refreshLocalRootPlaylistLinks(server.id, root, imported)
+                    }
                 }
                 val counts = libraryRepository.localCatalogCounts(server.id)
-                Result.success(LocalFolderScanSummary(counts.songs, counts.albums, counts.artists, changed, stats))
+                val durationMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
+                Result.success(
+                    LocalFolderScanSummary(
+                        songCount = counts.songs,
+                        albumCount = counts.albums,
+                        artistCount = counts.artists,
+                        changed = changed,
+                        folderStats = stats,
+                        mode = mode,
+                        durationMs = durationMs,
+                        parsedFiles = totalParsedFiles,
+                        skippedFiles = totalSkippedFiles,
+                        removedFiles = totalRemovedFiles,
+                    ),
+                )
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -191,12 +257,11 @@ class LocalFolderLibraryManager @Inject constructor(
                 if (watchToken !== token) return@launch
                 val wasPending = getFolderStats(server.id)
                     .filter { it.status == LocalFolderScanStatus.PENDING_RECONNECT }.mapTo(hashSetOf()) { it.uri }
-                val summary = scanFolder(server, force = false).getOrNull()
+                val summary = scanFolder(server, force = false, mode = LocalScanMode.INCREMENTAL).getOrNull()
                 if (summary != null && summary.changed && watchToken === token) {
                     onLibraryUpdated(summary)
                 }
                 if (summary?.folderStats.orEmpty().any { it.uri in wasPending && it.status == LocalFolderScanStatus.READY }) {
-                    // The old FileObserver watches an inode that may have disappeared on eject.
                     context.mainExecutor.execute {
                         if (watchToken === token) startWatching(server, onLibraryUpdated)
                     }
@@ -213,13 +278,8 @@ class LocalFolderLibraryManager @Inject constructor(
             if (rawUri.startsWith("content://")) {
                 val treeUri = runCatching { Uri.parse(rawUri) }.getOrNull() ?: continue
                 val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
-                    override fun onChange(selfChange: Boolean) {
-                        scheduleDebouncedScan()
-                    }
-
-                    override fun onChange(selfChange: Boolean, uri: Uri?) {
-                        scheduleDebouncedScan()
-                    }
+                    override fun onChange(selfChange: Boolean) = scheduleDebouncedScan()
+                    override fun onChange(selfChange: Boolean, uri: Uri?) = scheduleDebouncedScan()
                 }
                 val observedUri = runCatching {
                     val docId = DocumentsContract.getTreeDocumentId(treeUri)
@@ -258,7 +318,6 @@ class LocalFolderLibraryManager @Inject constructor(
             addDataScheme("file")
         }
         runCatching {
-            // These protected system broadcasts must also arrive when a direct root has no inode.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
             } else {
@@ -290,19 +349,12 @@ class LocalFolderLibraryManager @Inject constructor(
         _folderStatsByServer.update { it - serverId.value }
     }
 
-    /**
-     * Releases persistable SAF read permissions for all `content://` folder URIs inside either
-     * a legacy single URI or a multi-folder manifest.
-     */
     fun releasePersistableReadPermission(folderUriOrManifest: String) {
         for (uri in LocalFolderManifestCodec.allUris(folderUriOrManifest)) {
             releaseSingleFolderPermission(uri)
         }
     }
 
-    /**
-     * Releases persistable SAF read permission for a single `content://` folder URI.
-     */
     fun releaseSingleFolderPermission(folderUri: String) {
         val trimmed = folderUri.trim()
         if (!trimmed.startsWith("content://")) return
@@ -315,85 +367,19 @@ class LocalFolderLibraryManager @Inject constructor(
         }
     }
 
-    private fun newRootScanCache() = RootScanCache(LocalRootScanner(
-        workers = workers,
-        enumerate = discovery::enumerate,
-        readAudio = { entry, rules -> audioReader.read(entry, rules.tagEncoding) },
-        readSidecar = sidecarReader::readLibrarySidecar,
-    ))
+    private fun newRootScanCache() = RootScanCache(
+        LocalRootScanner(
+            workers = workers,
+            enumerate = discovery::enumerate,
+            readAudio = { entry, rules -> audioReader.read(entry, rules.tagEncoding) },
+            readSidecar = sidecarReader::readLibrarySidecar,
+        ),
+    )
 
     private fun updateFolderStats(serverId: ServerId, stats: List<LocalFolderStats>) {
         _folderStatsByServer.update { current ->
             current + (serverId.value to stats)
         }
-    }
-
-    private suspend fun ingestSidecarLyrics(
-        serverId: ServerId,
-        songs: List<Song>,
-        sidecarByAudioUri: Map<String, SidecarLyricsEntry>,
-        embeddedLyricsBySongId: Map<String, String>,
-        sigMap: MutableMap<String, SidecarLyricsEntry>,
-    ) {
-        if (sidecarByAudioUri.isEmpty() && embeddedLyricsBySongId.isEmpty()) {
-            sigMap.clear()
-            return
-        }
-        val activeSongIds = HashSet<String>()
-        val now = System.currentTimeMillis()
-
-        for (song in songs) {
-            currentCoroutineContext().ensureActive()
-            // Whole-file lyrics are not on the clipped timeline of a virtual CUE song.
-            val sidecar = sidecarByAudioUri[song.path]
-            val embeddedRaw = if (sidecar == null) embeddedLyricsBySongId[song.id] else null
-            if (sidecar == null && embeddedRaw.isNullOrBlank()) continue
-
-            activeSongIds += song.id
-            val stampEntry = sidecar ?: SidecarLyricsEntry(
-                uriString = "embedded:${song.id}",
-                sizeBytes = embeddedRaw!!.length.toLong(),
-                lastModifiedMs = embeddedRaw.hashCode().toLong() and 0xFFFF_FFFFL,
-            )
-            val knownStamp = sidecar == null || LocalFileStamp(sidecar.sizeBytes, sidecar.lastModifiedMs).takeIfKnown() != null
-            if (knownStamp && sigMap[song.id] == stampEntry) continue
-
-            val rawText = if (sidecar != null) {
-                sidecarReader.readLyrics(sidecar.uriString)
-            } else {
-                embeddedRaw
-            } ?: continue
-            val parsed = parserRegistry.parse(
-                rawText = rawText,
-                context = LyricsParseContext(
-                    songId = song.id,
-                    serverId = serverId,
-                    source = LyricsSource.EMBEDDED_TAG,
-                    displayTitle = song.title,
-                    displayArtist = song.displayArtist,
-                ),
-            ) ?: continue
-            if (parsed.isEmpty) continue
-
-            val existingOffset = lyricsCacheRepository.getCachedLyrics(serverId, song.id)?.userOffsetMs ?: 0L
-            lyricsCacheRepository.saveCachedLyrics(
-                CachedLyricsRecord(
-                    serverId = serverId,
-                    songId = song.id,
-                    source = LyricsSource.EMBEDDED_TAG,
-                    language = parsed.language,
-                    displayTitle = parsed.displayTitle ?: song.title,
-                    displayArtist = parsed.displayArtist ?: song.displayArtist,
-                    offsetMs = parsed.offsetMs,
-                    userOffsetMs = existingOffset,
-                    isSynced = parsed.isSynced,
-                    payloadJson = LyricsTrackSerializer.encode(parsed),
-                    cachedAtEpochMs = now,
-                ),
-            )
-            if (knownStamp) sigMap[song.id] = stampEntry else sigMap.remove(song.id)
-        }
-        sigMap.keys.retainAll(activeSongIds)
     }
 
     private fun collectSubdirectories(root: File, maxDirs: Int): List<File> {
@@ -424,9 +410,7 @@ class LocalFolderLibraryManager @Inject constructor(
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             object : FileObserver(dir, mask) {
                 override fun onEvent(event: Int, path: String?) {
-                    if (path == null || !path.startsWith(".")) {
-                        onEvent()
-                    }
+                    if (path == null || !path.startsWith(".")) onEvent()
                 }
             }
         } else {
@@ -438,9 +422,7 @@ class LocalFolderLibraryManager @Inject constructor(
         }
     }
 
-    private class RootScanCache(val scanner: LocalRootScanner) {
-        val lyrics = HashMap<String, SidecarLyricsEntry>()
-    }
+    private class RootScanCache(val scanner: LocalRootScanner)
 
     internal data class ResolvedDirectoryCovers(
         val folderCoverUri: String?,
@@ -451,11 +433,6 @@ class LocalFolderLibraryManager @Inject constructor(
         private const val MAX_FILE_OBSERVERS = 64
         private const val WATCH_DEBOUNCE_MS = 1_200L
 
-        /**
-         * Resolves per-track sidecar images (matching a song's base filename) and folder-level
-         * artwork (ranked by standard cover name, with optional non-sidecar fallback inside
-         * dedicated subfolders). Pure-Kotlin for direct JVM unit testing.
-         */
         internal fun resolveDirectoryCovers(
             images: List<Pair<String, String>>,
             audioBaseNames: Set<String>,
@@ -500,10 +477,6 @@ class LocalFolderLibraryManager @Inject constructor(
             )
         }
 
-        /**
-         * Derives a concise human-readable folder name from either a SAF tree URI, file path,
-         * or multi-folder manifest.
-         */
         fun extractFriendlyFolderName(folderUri: String): String =
             LocalFolderManifestCodec.extractFriendlyFolderName(folderUri)
     }

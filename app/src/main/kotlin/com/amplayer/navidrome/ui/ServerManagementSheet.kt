@@ -187,7 +187,7 @@ fun ServerManagementScreen(
     onDeleteServer: (ServerId) -> Unit,
     onSelectLocalFolder: (folderUri: String, existingId: ServerId?) -> Unit = { _, _ -> },
     onAppendLocalFolder: (folderUri: String, targetId: ServerId) -> Unit = { _, _ -> },
-    onRescanLocalFolder: (ServerConfig) -> Unit = {},
+    onRescanLocalFolder: (ServerConfig, com.amplayer.navidrome.local.LocalScanMode) -> Unit = { _, _ -> },
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
     onTestDraft: (ServerDraft) -> Unit = {},
@@ -542,7 +542,7 @@ fun ServerManagementScreen(
                                                 onToggleLocalFolderEnabled(targetLocal.id, folderUri, next)
                                             },
                                             onRemoveFolder = { folderUri -> onRemoveLocalFolder(targetLocal.id, folderUri) },
-                                            onRescan = { onRescanLocalFolder(targetLocal) },
+                                            onRescan = { mode -> onRescanLocalFolder(targetLocal, mode) },
                                             onRequestResetAllFolders = { resetId = targetLocal.id.value },
                                             onRequestRemoveSource = {
                                                 if (onRequestServerRemoval != null) {

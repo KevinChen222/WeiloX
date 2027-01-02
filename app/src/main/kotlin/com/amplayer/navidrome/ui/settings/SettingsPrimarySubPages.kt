@@ -65,6 +65,7 @@ internal fun SettingsLocalScannerSubPage(
     listState: LazyListState,
     onBack: () -> Unit,
     onCloseSettings: () -> Unit,
+    onFullRescan: () -> Unit = onRescan,
 ) {
     val activeServer = sourceState.activeServer
     SettingsSubPageScaffold(
@@ -86,6 +87,7 @@ internal fun SettingsLocalScannerSubPage(
                 LocalScannerSettingsSection(
                     canRescan = hasEnabledFolders && !sourceState.isLocalScanning,
                     onRescan = onRescan,
+                    onFullRescan = onFullRescan,
                 )
             }
         }

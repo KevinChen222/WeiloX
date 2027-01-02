@@ -12,6 +12,7 @@ import com.amplayer.navidrome.core.database.dao.CacheFreshnessLedgerDao
 import com.amplayer.navidrome.core.database.dao.GenreDao
 import com.amplayer.navidrome.core.database.dao.LocalFolderBrowseDao
 import com.amplayer.navidrome.core.database.dao.LocalRootDao
+import com.amplayer.navidrome.core.database.dao.LocalScanIndexDao
 import com.amplayer.navidrome.core.database.dao.LyricsCacheDao
 import com.amplayer.navidrome.core.database.dao.MusicFolderDao
 import com.amplayer.navidrome.core.database.dao.OfflineDownloadDao
@@ -722,6 +723,7 @@ class OfflineFirstLibraryFullSyncTest {
         override fun remoteTrackProbeDao(): RemoteTrackProbeDao = noOpDao()
         override fun localRootDao(): LocalRootDao = noOpDao()
         override fun localFolderBrowseDao(): LocalFolderBrowseDao = noOpDao()
+        override fun localScanIndexDao(): LocalScanIndexDao = noOpDao()
         override fun sourceMigrationLedgerDao(): SourceMigrationLedgerDao = noOpDao()
 
         override fun clearAllTables() = Unit

@@ -123,11 +123,10 @@ interface SongDao {
                         bpm = entity.bpm ?: existing.bpm,
                         musicFolderId = entity.musicFolderId ?: existing.musicFolderId,
                         isStarred = mergedStarred,
-                        starredAtEpochMs = entity.starredAtEpochMs
-                            ?: if (mergedStarred) existing.starredAtEpochMs else null,
+                        starredAtEpochMs = entity.starredAtEpochMs ?: if (mergedStarred) existing.starredAtEpochMs else null,
                         userRating = entity.userRating ?: existing.userRating,
-                        sourcePayloadJson = entity.sourcePayloadJson?.takeIf { it.isNotBlank() }
-                            ?: existing.sourcePayloadJson,
+                        playedAtEpochMs = listOfNotNull(existing.playedAtEpochMs, entity.playedAtEpochMs).maxOrNull(),
+                        sourcePayloadJson = entity.sourcePayloadJson?.takeIf { it.isNotBlank() } ?: existing.sourcePayloadJson,
                     )
                 }
             }

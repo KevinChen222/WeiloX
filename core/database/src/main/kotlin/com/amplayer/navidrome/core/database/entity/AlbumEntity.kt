@@ -53,6 +53,8 @@ data class AlbumEntity(
     val sourcePayloadJson: String? = null,
     @ColumnInfo(defaultValue = "'[]'")
     val releaseTypes: List<String> = emptyList(),
+    val description: String? = null,
+    val isExplicit: Boolean? = null,
 )
 
 /**

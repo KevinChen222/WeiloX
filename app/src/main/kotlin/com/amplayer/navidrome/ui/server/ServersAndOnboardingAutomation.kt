@@ -146,7 +146,8 @@ class ServersAndOnboardingAutomationContributor @Inject constructor() :
         target("servers.local.detail.reset", "servers", "Reset all local folders", protectedFromMutation = true),
         target("servers.local.folders.card", "servers", "Configured local folders manager card", actions = emptyList(), type = AutomationTargetType.SECTION),
         target("servers.local.folders.add", "servers", "Add local music folder directory"),
-        target("servers.local.folders.rescan", "servers", "Trigger immediate local folder rescan"),
+        target("servers.local.folders.rescan", "servers", "Trigger incremental local folder rescan"),
+        target("servers.local.folders.full_rescan", "servers", "Trigger full local folder rescan rebuilding all metadata"),
 
         // Remote Shares Sheet
         target("servers.shares.sheet", "servers", "Public shares management sheet", actions = listOf(UiNavActions.SCROLL), via = listOf("servers"), type = AutomationTargetType.DIALOG),

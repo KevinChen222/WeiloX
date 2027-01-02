@@ -75,6 +75,8 @@
     <string name="local_folder_add_more">+ Add Folder</string>
     <string name="local_folder_scanning">Scanning…</string>
     <string name="local_folder_rescan">Rescan</string>
+    <string name="local_folder_incremental_rescan">Quick Rescan</string>
+    <string name="local_folder_full_rescan">Full Rescan (Rebuild Metadata)</string>
     <string name="local_folder_pending_update">Waiting for folder update…</string>
     <string name="local_folder_unconfirmed_change">Folder change not yet confirmed. Check the list and try again.</string>
     <string name="local_folder_unavailable_notice">%1$d folder(s) need reconnection; previously indexed tracks are preserved. Reconnect storage or re-authorize the same folder and rescan.</string>
@@ -94,6 +96,7 @@
     <string name="local_scanner_keep_saved">Keep Saved Rules</string>
     <string name="local_scanner_reset_defaults">Reset Defaults</string>
     <string name="local_scanner_incremental_rescan">Incremental Rescan Now</string>
+    <string name="local_scanner_full_rescan">Full Rescan</string>
     <string name="local_scanner_reset_dialog_title">Reset Scanner Rules to Defaults?</string>
     <string name="local_scanner_reset_dialog_message">Custom delimiters, unsplit artist list, tag encoding, and scan options will be restored to defaults.</string>
     <string name="local_scanner_cancel">Cancel</string>

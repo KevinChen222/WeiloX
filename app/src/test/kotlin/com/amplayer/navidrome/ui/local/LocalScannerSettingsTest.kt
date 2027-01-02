@@ -1,8 +1,10 @@
 package com.amplayer.navidrome.ui.local
 
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.local.LocalFolderScanStatus
 import com.amplayer.navidrome.local.LocalFolderStats
 import com.amplayer.navidrome.local.LocalScannerConfig
+import com.amplayer.navidrome.ui.browse.LocalScanDedupeGate
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.flow
@@ -171,6 +173,35 @@ class LocalScannerSettingsTest {
         assertEquals(LocalFolderSelection.ALREADY_ADDED, localFolderSelection(folders, ready.uri))
         assertEquals(LocalFolderSelection.ENABLE, localFolderSelection(folders, disabled.uri))
         assertEquals(LocalFolderSelection.RESCAN_AFTER_GRANT, localFolderSelection(folders, unavailable.uri))
+    }
+
+    @Test
+    fun localScanDedupeGateSuppressesInFlightAndCooldownDuplicatesButAllowsManualRescans() {
+        var now = 10_000L
+        val gate = LocalScanDedupeGate(clockMs = { now }, windowMs = 3_000L)
+        val localA = ServerId("local:a")
+        val localB = ServerId("local:b")
+
+        // Cold start enters scan -> back-to-back ON_RESUME while in-flight is suppressed
+        assertTrue(gate.tryBeginIncremental(localA))
+        assertFalse(gate.tryBeginIncremental(localA))
+        assertTrue(gate.tryBeginIncremental(localB))
+
+        // Finish cold start -> ON_RESUME within < 3_000 ms is suppressed
+        gate.finish(localA)
+        now += 2_999L
+        assertFalse(gate.tryBeginIncremental(localA))
+
+        // Manual rescan always bypasses cooldown while suppressing concurrent ON_RESUME
+        gate.beginManual(localA)
+        assertFalse(gate.tryBeginIncremental(localA))
+        gate.finish(localA)
+
+        // After >= 3_000 ms elapsed, automatic incremental scan is allowed again
+        now += 3_000L
+        assertTrue(gate.tryBeginIncremental(localA))
+        gate.finish(localA)
+        gate.finish(localB)
     }
 
     private fun folder(

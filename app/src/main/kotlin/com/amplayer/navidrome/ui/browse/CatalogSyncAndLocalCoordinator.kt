@@ -15,6 +15,7 @@ import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.data.HomeSectionKey
+import com.amplayer.navidrome.local.LocalScanMode
 import com.amplayer.navidrome.ui.LibraryCountsState
 import com.amplayer.navidrome.ui.ListenNowLoader
 import com.amplayer.navidrome.ui.ListenNowSectionsState
@@ -80,7 +81,9 @@ internal class CatalogSyncAndLocalCoordinator(
     private val getString: (Int, Array<out Any>) -> String = { id, _ -> id.toString() },
     private val supportsRemoteFullCatalogSync: (ServerConfig) -> Boolean = { it.supportsRemoteFullCatalogSync() },
     private val onPluginRebuildHomeRefresh: (ServerConfig, Long) -> Unit = { _, _ -> },
+    localScanClockMs: () -> Long = System::currentTimeMillis,
 ) {
+    private val localScanDedupeGate = LocalScanDedupeGate(localScanClockMs)
     private data class FullCatalogSyncToggleKey(
         val id: ServerId,
         val musicFolderId: String?,
@@ -127,36 +130,21 @@ internal class CatalogSyncAndLocalCoordinator(
         serverId: ServerId,
         location: LocalFolderNavLocation,
     ): StateFlow<LocalDirectoryListing> {
-        val key = LocalDirectoryCacheKey(
-            serverId = serverId,
-            rootId = location.rootId,
-            relativePath = location.relativePath,
-        )
+        val key = LocalDirectoryCacheKey(serverId, location.rootId, location.relativePath)
         synchronized(localDirectoryListingCacheLock) {
             localDirectoryListingCache[key]?.let { return it }
             if (localDirectoryListingCache.size >= MAX_LOCAL_DIRECTORY_CACHE_ENTRIES) {
                 localDirectoryListingCache.keys.firstOrNull()?.let { localDirectoryListingCache.remove(it) }
             }
             val flow = combine(
-                libraryRepository.observeLocalDirectoryListing(
-                    serverId = serverId,
-                    rootId = location.rootId,
-                    relativePath = location.relativePath,
-                ),
+                libraryRepository.observeLocalDirectoryListing(serverId, location.rootId, location.relativePath),
                 _localDirectorySortMode,
             ) { listing, sortMode ->
-                listing.copy(
-                    songs = LocalFolderBrowserLogic.sortSongs(listing.songs, sortMode),
-                )
+                listing.copy(songs = LocalFolderBrowserLogic.sortSongs(listing.songs, sortMode))
             }.flowOn(Dispatchers.Default).stateIn(
                 scope = scope,
                 started = SharingStarted.WhileSubscribed(5_000L),
-                initialValue = LocalDirectoryListing(
-                    rootId = location.rootId,
-                    currentPath = location.relativePath,
-                    folders = persistentListOf(),
-                    songs = persistentListOf(),
-                ),
+                initialValue = LocalDirectoryListing(location.rootId, location.relativePath, persistentListOf(), persistentListOf()),
             )
             localDirectoryListingCache[key] = flow
             return flow
@@ -166,41 +154,21 @@ internal class CatalogSyncAndLocalCoordinator(
     val localDirectoryListing: StateFlow<LocalDirectoryListing> = combine(
         activeServer.map { server -> server?.takeIf { it.isLocalFolder }?.id }.distinctUntilChanged(),
         _localFolderLocation,
-    ) { serverId, location ->
-        serverId to location
-    }.flatMapLatest { (serverId, location) ->
+    ) { serverId, location -> serverId to location }.flatMapLatest { (serverId, location) ->
         if (serverId == null) {
-            flowOf(
-                LocalDirectoryListing(
-                    rootId = null,
-                    currentPath = "",
-                    folders = persistentListOf(),
-                    songs = persistentListOf(),
-                ),
-            )
+            flowOf(LocalDirectoryListing(null, "", persistentListOf(), persistentListOf()))
         } else {
             combine(
-                libraryRepository.observeLocalDirectoryListing(
-                    serverId = serverId,
-                    rootId = location.rootId,
-                    relativePath = location.relativePath,
-                ),
+                libraryRepository.observeLocalDirectoryListing(serverId, location.rootId, location.relativePath),
                 _localDirectorySortMode,
             ) { listing, sortMode ->
-                listing.copy(
-                    songs = LocalFolderBrowserLogic.sortSongs(listing.songs, sortMode),
-                )
+                listing.copy(songs = LocalFolderBrowserLogic.sortSongs(listing.songs, sortMode))
             }.flowOn(Dispatchers.Default)
         }
     }.stateIn(
         scope = scope,
         started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = LocalDirectoryListing(
-            rootId = null,
-            currentPath = "",
-            folders = persistentListOf(),
-            songs = persistentListOf(),
-        ),
+        initialValue = LocalDirectoryListing(null, "", persistentListOf(), persistentListOf()),
     )
 
     private val _localTechFilter = MutableStateFlow(LibraryTechFilter())
@@ -437,38 +405,50 @@ internal class CatalogSyncAndLocalCoordinator(
         val token = refreshSlot.nextToken()
         val next = scope.launch(start = CoroutineStart.LAZY) {
             loadLocalListenNowSections(server.id, epoch)
-            scanAndLoadLocalFolder(server, epoch, force = false) { refreshSlot.isCurrentToken(token) }
+            scanAndLoadLocalFolder(server, epoch, mode = LocalScanMode.INCREMENTAL, deduplicate = true) { refreshSlot.isCurrentToken(token) }
             if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
-                localFolderLibraryManager.startWatching(server) {
+                localFolderLibraryManager.startWatching(server) { summary ->
+                    LocalScanTelemetryStore.record(summary)
                     if (sessionCoordinator.isSessionCurrent(epoch, server.id)) loadLocalListenNowSections(server.id, epoch)
                 }
             }
         }
-        refreshSlot.activeJob = next
-        next.start()
+        refreshSlot.activeJob = next; next.start()
     }
 
-    fun launchForceLocalScan(server: ServerConfig, epoch: Long) {
+    fun launchLocalScan(server: ServerConfig, epoch: Long, mode: LocalScanMode = LocalScanMode.INCREMENTAL) {
         refreshSlot.cancelActive()
         val token = refreshSlot.nextToken()
         val next = scope.launch(start = CoroutineStart.LAZY) {
-            scanAndLoadLocalFolder(server, epoch, force = true) { refreshSlot.isCurrentToken(token) }
+            scanAndLoadLocalFolder(server, epoch, mode = mode, deduplicate = false) { refreshSlot.isCurrentToken(token) }
         }
         refreshSlot.activeJob = next; next.start()
     }
 
     suspend fun scanAndLoadLocalFolder(
-        server: ServerConfig, epoch: Long, force: Boolean, isRequestCurrent: () -> Boolean = { true },
+        server: ServerConfig,
+        epoch: Long,
+        mode: LocalScanMode = LocalScanMode.INCREMENTAL,
+        deduplicate: Boolean = false,
+        isRequestCurrent: () -> Boolean = { true },
     ) {
         if (!isRequestCurrent() || !sessionCoordinator.isSessionCurrent(epoch, server.id)) return
+        if (deduplicate) {
+            if (!localScanDedupeGate.tryBeginIncremental(server.id)) return
+        } else {
+            localScanDedupeGate.beginManual(server.id)
+        }
+        val forceFull = mode == LocalScanMode.FULL
         isRefreshing.value = true
         _localScanStatus.value = getString(R.string.bm_local_scanning_status, emptyArray())
         try {
-            localFolderLibraryManager.scanFolder(server, force = force)
+            val summary = localFolderLibraryManager.scanFolder(server, mode = mode, force = forceFull).getOrNull()
+            summary?.let(LocalScanTelemetryStore::record)
             if (isRequestCurrent() && sessionCoordinator.isSessionCurrent(epoch, server.id)) {
-                loadLocalListenNowSections(server.id, epoch, force = force)
+                loadLocalListenNowSections(server.id, epoch, force = forceFull || summary?.changed == true)
             }
         } finally {
+            localScanDedupeGate.finish(server.id)
             if (isRequestCurrent() && sessionCoordinator.isSessionCurrent(epoch, server.id)) {
                 isRefreshing.value = false; _localScanStatus.value = null
             }
@@ -478,27 +458,39 @@ internal class CatalogSyncAndLocalCoordinator(
     fun onAppForegrounded() {
         val server = activeServer.value ?: return
         if (!server.isLocalFolder) return
+        if (!localScanDedupeGate.tryBeginIncremental(server.id)) return
         val epoch = sessionCoordinator.currentEpoch()
         scope.launch {
-            val summary = localFolderLibraryManager.scanFolder(server, force = false).getOrNull()
-            if (summary != null && summary.changed && sessionCoordinator.isSessionCurrent(epoch, server.id)) {
-                loadLocalListenNowSections(server.id, epoch)
+            try {
+                val summary = localFolderLibraryManager.scanFolder(server, mode = LocalScanMode.INCREMENTAL, force = false).getOrNull()
+                summary?.let(LocalScanTelemetryStore::record)
+                if (summary != null && summary.changed && sessionCoordinator.isSessionCurrent(epoch, server.id)) {
+                    loadLocalListenNowSections(server.id, epoch)
+                }
+            } finally {
+                localScanDedupeGate.finish(server.id)
             }
         }
     }
 
-    fun rescanActiveLocalFolder() {
+    fun rescanActiveLocalFolder(mode: LocalScanMode = LocalScanMode.INCREMENTAL) {
         val server = activeServer.value?.takeIf { it.isLocalFolder } ?: return
-        rescanLocalFolder(server)
+        rescanLocalFolder(server, mode)
     }
 
-    fun rescanLocalFolder(server: ServerConfig) {
+    fun rescanLocalFolder(server: ServerConfig, mode: LocalScanMode = LocalScanMode.INCREMENTAL) {
         if (!server.isLocalFolder) return
         if (activeServer.value?.id == server.id) {
-            launchForceLocalScan(server, sessionCoordinator.currentEpoch())
+            launchLocalScan(server, sessionCoordinator.currentEpoch(), mode)
         } else {
             scope.launch {
-                localFolderLibraryManager.scanFolder(server, force = true)
+                localScanDedupeGate.beginManual(server.id)
+                try {
+                    localFolderLibraryManager.scanFolder(server, mode = mode, force = (mode == LocalScanMode.FULL))
+                        .getOrNull()?.let(LocalScanTelemetryStore::record)
+                } finally {
+                    localScanDedupeGate.finish(server.id)
+                }
             }
         }
     }

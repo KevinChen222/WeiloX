@@ -234,6 +234,7 @@ data class SettingsNavigationActions(
     val onSetBackgroundCatalogSyncEnabled: (ServerId, Boolean) -> Unit = { _, _ -> },
     val onRebuildCatalogIndex: () -> Unit = {},
     val onRescanActiveLocalFolder: () -> Unit = {},
+    val onFullRescanActiveLocalFolder: () -> Unit = onRescanActiveLocalFolder,
     val onSignOut: () -> Unit = {},
 )
 
@@ -286,6 +287,7 @@ internal fun bindSettingsNavigationActions(
     onOpenLicenses = onOpenLicenses,
     onSetBackgroundCatalogSyncEnabled = serverSessionViewModel::setBackgroundCatalogSyncEnabled,
     onRebuildCatalogIndex = libraryBrowseViewModel::rebuildActiveServerCatalogIndex,
-    onRescanActiveLocalFolder = libraryBrowseViewModel::rescanActiveLocalFolder,
+    onRescanActiveLocalFolder = { libraryBrowseViewModel.rescanActiveLocalFolder(com.amplayer.navidrome.local.LocalScanMode.INCREMENTAL) },
+    onFullRescanActiveLocalFolder = { libraryBrowseViewModel.rescanActiveLocalFolder(com.amplayer.navidrome.local.LocalScanMode.FULL) },
     onSignOut = serverSessionViewModel::signOutActiveServer,
 )

@@ -41,6 +41,17 @@ interface LocalFolderBrowseDao {
     @Upsert
     suspend fun upsertNodes(nodes: List<LocalFolderNodeEntity>)
 
+    @Query("SELECT * FROM local_folder_nodes WHERE serverId = :serverId AND rootId = :rootId")
+    suspend fun getNodesForRoot(serverId: String, rootId: String): List<LocalFolderNodeEntity>
+
+    @Query(
+        """
+        DELETE FROM local_folder_nodes
+        WHERE serverId = :serverId AND rootId = :rootId AND relativePath IN (:relativePaths)
+        """,
+    )
+    suspend fun deleteNodesByPaths(serverId: String, rootId: String, relativePaths: List<String>)
+
     @Query("DELETE FROM local_folder_nodes WHERE serverId = :serverId AND rootId = :rootId")
     suspend fun deleteNodesForRoot(serverId: String, rootId: String)
 

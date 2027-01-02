@@ -968,7 +968,7 @@ class LibraryBrowseViewModel internal constructor(
         val server = activeServer.value ?: return
         val epoch = sessionCoordinator.currentEpoch()
         when {
-            server.isLocalFolder -> syncAndLocalCoordinator.launchForceLocalScan(server, epoch)
+            server.isLocalFolder -> syncAndLocalCoordinator.launchLocalScan(server, epoch)
             server.isPlugin -> {
                 pluginCoordinator.launchPluginHomeRefresh(server, epoch, force = true)
                 if (pluginLibraryState.value.isLoggedIn) {
@@ -1025,8 +1025,8 @@ class LibraryBrowseViewModel internal constructor(
     fun ensureStarredFresh(force: Boolean = false) = syncAndLocalCoordinator.ensureStarredFresh(force)
     fun refreshAllSongs(force: Boolean = false) = syncAndLocalCoordinator.refreshAllSongs(force)
     fun onAppForegrounded() = syncAndLocalCoordinator.onAppForegrounded()
-    fun rescanActiveLocalFolder() = syncAndLocalCoordinator.rescanActiveLocalFolder()
-    fun rescanLocalFolder(server: ServerConfig) = syncAndLocalCoordinator.rescanLocalFolder(server)
+    fun rescanActiveLocalFolder(mode: com.amplayer.navidrome.local.LocalScanMode = com.amplayer.navidrome.local.LocalScanMode.INCREMENTAL) = syncAndLocalCoordinator.rescanActiveLocalFolder(mode)
+    fun rescanLocalFolder(server: ServerConfig, mode: com.amplayer.navidrome.local.LocalScanMode = com.amplayer.navidrome.local.LocalScanMode.INCREMENTAL) = syncAndLocalCoordinator.rescanLocalFolder(server, mode)
     fun rebuildActiveServerCatalogIndex() = syncAndLocalCoordinator.rebuildActiveServerCatalogIndex()
     internal fun observeLocalDirectoryListingFor(
         serverId: ServerId,

@@ -74,6 +74,8 @@ data class Album(
     val musicBrainzId: String? = null,
     val sourcePayloadJson: String? = null,
     val releaseTypes: ImmutableList<String> = persistentListOf(),
+    val description: String? = null,
+    val isExplicit: Boolean? = null,
 ) {
     init {
         require(id.isNotBlank()) { "Album id must not be blank" }

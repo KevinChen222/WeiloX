@@ -61,6 +61,8 @@ class DatabaseMappersTest {
             musicBrainzId = "mb-alb-1",
             sourcePayloadJson = """{"albumKey":"alb-ext-1","sourceTag":"demo"}""",
             releaseTypes = persistentListOf("album", "live"),
+            description = "Editorial liner notes for RAM",
+            isExplicit = true,
         )
 
         val foreignRef = AlbumArtistCrossRef(
@@ -256,5 +258,28 @@ class DatabaseMappersTest {
             genreRefs = orderedSong.toGenreCrossRefs(),
         ).toDomain()
         assertEquals(orderedSong, restoredOrdered)
+    }
+
+    @Test
+    fun `album tri-state isExplicit and nullable description round-trip accurately`() {
+        val cases = listOf(
+            null to null,
+            "Clean version" to false,
+            "Explicit deluxe notes" to true,
+        )
+        for ((desc, explicit) in cases) {
+            val album = Album(
+                id = "alb-tri-$explicit",
+                serverId = serverA,
+                title = "Tri-State",
+                displayArtist = "Artist",
+                description = desc,
+                isExplicit = explicit,
+            )
+            val restored = AlbumWithRelations(album = album.toEntity(), artistRefs = emptyList()).toDomain()
+            assertEquals(desc, restored.description)
+            assertEquals(explicit, restored.isExplicit)
+            assertEquals(album, restored)
+        }
     }
 }

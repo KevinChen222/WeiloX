@@ -11,7 +11,7 @@ import com.amplayer.navidrome.core.model.LOCAL_SERVER_ID_PREFIX
  * `artists × albums × songs × 6` tables.
  *
  * Strictly protects:
- * 1. All `local:%` local folder libraries and locally scanned lyrics.
+ * 1. All `local:%` local folder libraries, local scan index caches (`local_scan_*_cache`), and locally scanned lyrics.
  * 2. `offline_downloads` and referenced songs / albums / artists.
  * 3. `device-playlist:` device playlists, their ordered entries, and referenced songs / albums / artists.
  * 4. `playback_queue_state`, `playback_queue_items`, and referenced songs / albums / artists.

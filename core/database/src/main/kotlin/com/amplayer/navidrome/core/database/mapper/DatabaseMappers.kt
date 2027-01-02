@@ -55,6 +55,8 @@ fun Album.toEntity(): AlbumEntity = AlbumEntity(
     musicBrainzId = musicBrainzId,
     sourcePayloadJson = if (serverId.isPluginId) PluginPayloadSanitizer.sanitize(sourcePayloadJson) else sourcePayloadJson,
     releaseTypes = releaseTypes.toList(),
+    description = description,
+    isExplicit = isExplicit,
 )
 
 fun Album.toArtistCrossRefs(): List<AlbumArtistCrossRef> {
@@ -129,6 +131,8 @@ fun AlbumWithRelations.toDomain(): Album {
         musicBrainzId = album.musicBrainzId,
         sourcePayloadJson = album.sourcePayloadJson,
         releaseTypes = if (album.releaseTypes.isEmpty()) persistentListOf() else album.releaseTypes.toImmutableList(),
+        description = album.description,
+        isExplicit = album.isExplicit,
     )
 }
 
@@ -550,28 +554,7 @@ fun PlaylistEntity.toDomain(): Playlist = Playlist(
     sourcePayloadJson = sourcePayloadJson,
 )
 
-fun Genre.toEntity(): GenreEntity = GenreEntity(
-    serverId = serverId.value,
-    name = name,
-    songCount = songCount,
-    albumCount = albumCount,
-)
-
-fun GenreEntity.toDomain(): Genre = Genre(
-    name = name,
-    serverId = ServerId(serverId),
-    songCount = songCount,
-    albumCount = albumCount,
-)
-
-fun MusicFolder.toEntity(): MusicFolderEntity = MusicFolderEntity(
-    serverId = serverId.value,
-    id = id,
-    name = name,
-)
-
-fun MusicFolderEntity.toDomain(): MusicFolder = MusicFolder(
-    id = id,
-    serverId = ServerId(serverId),
-    name = name,
-)
+fun Genre.toEntity(): GenreEntity = GenreEntity(serverId = serverId.value, name = name, songCount = songCount, albumCount = albumCount)
+fun GenreEntity.toDomain(): Genre = Genre(name = name, serverId = ServerId(serverId), songCount = songCount, albumCount = albumCount)
+fun MusicFolder.toEntity(): MusicFolderEntity = MusicFolderEntity(serverId = serverId.value, id = id, name = name)
+fun MusicFolderEntity.toDomain(): MusicFolder = MusicFolder(id = id, serverId = ServerId(serverId), name = name)

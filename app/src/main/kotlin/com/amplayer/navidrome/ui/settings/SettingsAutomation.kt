@@ -24,6 +24,22 @@ class SettingsAutomationContributor @Inject constructor() :
     override fun targets(): List<UiTargetDescriptor> = listOf(
         pageTarget("settings", "Settings root screen"),
         pageTarget("settings.local_scanner", "Local folder scanner rules subpage", via = listOf("settings")),
+        UiTargetDescriptor(
+            id = TARGET_LOCAL_SCANNER_INCREMENTAL_RESCAN,
+            category = "settings",
+            description = "Trigger incremental local folder rescan from scanner rules",
+            supportedActions = listOf("read", UiNavActions.CLICK, UiNavActions.SCROLL),
+            supportedVia = listOf("settings", "settings.local_scanner"),
+            type = AutomationTargetType.BUTTON.wireName,
+        ),
+        UiTargetDescriptor(
+            id = TARGET_LOCAL_SCANNER_FULL_RESCAN,
+            category = "settings",
+            description = "Trigger full local folder rescan rebuilding all metadata from scanner rules",
+            supportedActions = listOf("read", UiNavActions.CLICK, UiNavActions.SCROLL),
+            supportedVia = listOf("settings", "settings.local_scanner"),
+            type = AutomationTargetType.BUTTON.wireName,
+        ),
         pageTarget("settings.backup", "Backup and restore subpage", via = listOf("settings")),
         pageTarget("settings.appearance", "Appearance and personalization subpage", via = listOf("settings")),
         UiTargetDescriptor(
@@ -328,96 +344,26 @@ class SettingsAutomationContributor @Inject constructor() :
                     entryParams = mapOf("subPage" to page.subPageParam),
                 )
             } + listOf(
-            NavigationNodeEdge(
-                nodeId = "settings.backup.export",
-                parentId = "settings.backup",
-                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
-            ),
-            NavigationNodeEdge(
-                nodeId = "settings.backup.import",
-                parentId = "settings.backup",
-                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
-            ),
-            NavigationNodeEdge(
-                nodeId = "settings.about.check_updates",
-                parentId = "settings.about",
-                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
-            ),
-            NavigationNodeEdge(
-                nodeId = "settings.about.include_prereleases",
-                parentId = "settings.about",
-                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
-            ),
-            NavigationNodeEdge(
-                nodeId = TARGET_PLAY_PAUSE_FADE_ENABLED,
-                parentId = "settings.personalization",
-                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
-            ),
-            NavigationNodeEdge(
-                nodeId = TARGET_THEME_MODE,
-                parentId = "settings.appearance",
-                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
-            ),
-            NavigationNodeEdge(
-                nodeId = TARGET_ANIMATED_ARTWORK_ENABLED,
-                parentId = "settings.appearance",
-                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
-            ),
-            NavigationNodeEdge(
-                nodeId = TARGET_ANIMATED_ARTWORK_WIFI_ONLY,
-                parentId = "settings.appearance",
-                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
-            ),
-            NavigationNodeEdge(
-                nodeId = TARGET_ANIMATED_ARTWORK_EXTERNAL_ENABLED,
-                parentId = "settings.appearance",
-                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
-            ),
-            NavigationNodeEdge(
-                nodeId = TARGET_ANIMATED_ARTWORK_EXTERNAL_URL,
-                parentId = "settings.appearance",
-                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
-            ),
-            NavigationNodeEdge(
-                nodeId = TARGET_PLAY_PAUSE_FADE_DURATION_MS,
-                parentId = "settings.personalization",
-                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
-            ),
-            NavigationNodeEdge(
-                nodeId = TARGET_PLAY_PAUSE_FADE_RESET,
-                parentId = "settings.personalization",
-                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
-            ),
-            NavigationNodeEdge(
-                nodeId = TARGET_USB_EXCLUSIVE_TOGGLE,
-                parentId = "settings.audio_output",
-                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
-            ),
-            NavigationNodeEdge(
-                nodeId = TARGET_USB_DEVICE_PICKER,
-                parentId = "settings.audio_output",
-                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
-            ),
-            NavigationNodeEdge(
-                nodeId = TARGET_USB_RELEASE,
-                parentId = "settings.audio_output",
-                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
-            ),
-            NavigationNodeEdge(
-                nodeId = TARGET_DSD_MODE,
-                parentId = "settings.audio_output",
-                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
-            ),
-            NavigationNodeEdge(
-                nodeId = TARGET_PAUSE_ON_DIRECT_FAIL,
-                parentId = "settings.audio_output",
-                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
-            ),
-            NavigationNodeEdge(
-                nodeId = TARGET_SCROBBLE_HISTORY_SYNC,
-                parentId = "settings.playback_audio",
-                entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
-            ),
+            NavigationNodeEdge(nodeId = TARGET_LOCAL_SCANNER_INCREMENTAL_RESCAN, parentId = "settings.local_scanner", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            NavigationNodeEdge(nodeId = TARGET_LOCAL_SCANNER_FULL_RESCAN, parentId = "settings.local_scanner", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            NavigationNodeEdge(nodeId = "settings.backup.export", parentId = "settings.backup", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            NavigationNodeEdge(nodeId = "settings.backup.import", parentId = "settings.backup", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            NavigationNodeEdge(nodeId = "settings.about.check_updates", parentId = "settings.about", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            NavigationNodeEdge(nodeId = "settings.about.include_prereleases", parentId = "settings.about", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            NavigationNodeEdge(nodeId = TARGET_PLAY_PAUSE_FADE_ENABLED, parentId = "settings.personalization", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            NavigationNodeEdge(nodeId = TARGET_THEME_MODE, parentId = "settings.appearance", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            NavigationNodeEdge(nodeId = TARGET_ANIMATED_ARTWORK_ENABLED, parentId = "settings.appearance", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            NavigationNodeEdge(nodeId = TARGET_ANIMATED_ARTWORK_WIFI_ONLY, parentId = "settings.appearance", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            NavigationNodeEdge(nodeId = TARGET_ANIMATED_ARTWORK_EXTERNAL_ENABLED, parentId = "settings.appearance", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            NavigationNodeEdge(nodeId = TARGET_ANIMATED_ARTWORK_EXTERNAL_URL, parentId = "settings.appearance", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            NavigationNodeEdge(nodeId = TARGET_PLAY_PAUSE_FADE_DURATION_MS, parentId = "settings.personalization", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            NavigationNodeEdge(nodeId = TARGET_PLAY_PAUSE_FADE_RESET, parentId = "settings.personalization", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            NavigationNodeEdge(nodeId = TARGET_USB_EXCLUSIVE_TOGGLE, parentId = "settings.audio_output", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            NavigationNodeEdge(nodeId = TARGET_USB_DEVICE_PICKER, parentId = "settings.audio_output", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            NavigationNodeEdge(nodeId = TARGET_USB_RELEASE, parentId = "settings.audio_output", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            NavigationNodeEdge(nodeId = TARGET_DSD_MODE, parentId = "settings.audio_output", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            NavigationNodeEdge(nodeId = TARGET_PAUSE_ON_DIRECT_FAIL, parentId = "settings.audio_output", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
+            NavigationNodeEdge(nodeId = TARGET_SCROBBLE_HISTORY_SYNC, parentId = "settings.playback_audio", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
             NavigationNodeEdge(nodeId = TARGET_ENCRYPTED_SEGMENT_CACHE_QUOTA, parentId = "settings.storage", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
             NavigationNodeEdge(nodeId = TARGET_ENCRYPTED_SEGMENT_CACHE_CLEAR, parentId = "settings.storage", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
             NavigationNodeEdge(nodeId = TARGET_ENCRYPTED_SEGMENT_CACHE_USAGE, parentId = "settings.storage", entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET),
@@ -473,6 +419,8 @@ class SettingsAutomationContributor @Inject constructor() :
     )
 
     companion object {
+        const val TARGET_LOCAL_SCANNER_INCREMENTAL_RESCAN: String = "settings.local_scanner.incremental_rescan"
+        const val TARGET_LOCAL_SCANNER_FULL_RESCAN: String = "settings.local_scanner.full_rescan"
         const val TARGET_THEME_MODE: String = "settings.appearance.theme_mode"
         const val TARGET_USB_EXCLUSIVE_TOGGLE: String = "settings.audio_output.usb_exclusive_toggle"
         const val TARGET_USB_DEVICE_PICKER: String = "settings.audio_output.usb_device_picker"

@@ -13,6 +13,9 @@ interface LocalRootDao {
     @Query("SELECT * FROM local_root_snapshots WHERE serverId = :serverId")
     suspend fun snapshots(serverId: String): List<LocalRootSnapshotEntity>
 
+    @Query("SELECT * FROM local_root_snapshots WHERE serverId = :serverId AND rootId = :rootId LIMIT 1")
+    suspend fun getSnapshot(serverId: String, rootId: String): LocalRootSnapshotEntity?
+
     @Upsert
     suspend fun upsertSnapshot(snapshot: LocalRootSnapshotEntity)
 
@@ -30,6 +33,19 @@ interface LocalRootDao {
 
     @Query("DELETE FROM local_root_entries WHERE serverId = :serverId AND rootId = :rootId")
     suspend fun deleteEntries(serverId: String, rootId: String)
+
+    @Query(
+        """
+        DELETE FROM local_root_entries
+        WHERE serverId = :serverId AND rootId = :rootId AND kind = :kind AND scanId IN (:scanIds)
+        """,
+    )
+    suspend fun deleteEntriesByScanIds(
+        serverId: String,
+        rootId: String,
+        kind: String,
+        scanIds: List<String>,
+    )
 
     @Query("DELETE FROM local_root_entries WHERE serverId = :serverId")
     suspend fun deleteEntries(serverId: String)
@@ -52,6 +68,9 @@ interface LocalRootDao {
 
     @Query("SELECT COUNT(*) FROM artists WHERE serverId = :serverId")
     suspend fun countArtists(serverId: String): Int
+
+    @Query("SELECT EXISTS(SELECT 1 FROM album_list_entries WHERE serverId = :serverId LIMIT 1)")
+    suspend fun hasAlbumListEntries(serverId: String): Boolean
 
     @Query("SELECT songId FROM playlist_song_cross_ref WHERE serverId = :serverId AND playlistId = :playlistId ORDER BY position")
     suspend fun getOrderedSongIds(serverId: String, playlistId: String): List<String>

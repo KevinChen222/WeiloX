@@ -181,11 +181,11 @@ internal object SourceServerIdRemapSql {
         "INSERT OR IGNORE INTO albums (serverId, id, title, sortName, displayArtist, artistId, coverArtId, year, " +
             "genres, songCount, durationSec, playCount, isStarred, starredAtEpochMs, createdAtEpochMs, isCompilation, " +
             "discTitles, musicFolderId, copyright, recordLabel, catalogNumber, releaseVersion, originalReleaseDate, " +
-            "musicBrainzId, sourcePayloadJson, releaseTypes) " +
+            "musicBrainzId, sourcePayloadJson, releaseTypes, description, isExplicit) " +
             "SELECT ?, id, title, sortName, displayArtist, artistId, coverArtId, year, " +
             "genres, songCount, durationSec, playCount, isStarred, starredAtEpochMs, createdAtEpochMs, isCompilation, " +
             "discTitles, musicFolderId, copyright, recordLabel, catalogNumber, releaseVersion, originalReleaseDate, " +
-            "musicBrainzId, sourcePayloadJson, releaseTypes FROM albums WHERE serverId = ?",
+            "musicBrainzId, sourcePayloadJson, releaseTypes, description, isExplicit FROM albums WHERE serverId = ?",
         "INSERT OR IGNORE INTO songs (serverId, id, title, albumId, albumTitle, displayArtist, artistId, " +
             "displayAlbumArtist, coverArtId, trackNumber, discNumber, year, durationMs, sizeBytes, suffix, contentType, " +
             "bitRateKbps, bitDepth, samplingRateHz, channelCount, playCount, isStarred, starredAtEpochMs, userRating, " +
@@ -274,6 +274,35 @@ internal object SourceServerIdRemapSql {
             "SELECT ?, songId, sourceFingerprint, payloadJson, isSupported, " +
             "validatedAtEpochMs, lastAccessedAtEpochMs, approxBytes FROM remote_track_probe_cache WHERE serverId = ?") to
             "DELETE FROM remote_track_probe_cache WHERE serverId = ?",
+        ("INSERT OR IGNORE INTO local_root_snapshots " +
+            "(serverId, rootId, uri, pendingReconnect, lastScannedAtEpochMs, configHash, revisionHash) " +
+            "SELECT ?, rootId, uri, pendingReconnect, lastScannedAtEpochMs, configHash, revisionHash " +
+            "FROM local_root_snapshots WHERE serverId = ?") to
+            "DELETE FROM local_root_snapshots WHERE serverId = ?",
+        ("INSERT OR IGNORE INTO local_root_entries " +
+            "(serverId, rootId, kind, scanId, itemId, copyright) " +
+            "SELECT ?, rootId, kind, scanId, itemId, copyright FROM local_root_entries WHERE serverId = ?") to
+            "DELETE FROM local_root_entries WHERE serverId = ?",
+        ("INSERT OR IGNORE INTO local_folder_nodes " +
+            "(serverId, rootId, relativePath, parentPath, name, songCount, subfolderCount, coverSongId, updatedAtEpochMs) " +
+            "SELECT ?, rootId, relativePath, parentPath, name, songCount, subfolderCount, coverSongId, updatedAtEpochMs " +
+            "FROM local_folder_nodes WHERE serverId = ?") to
+            "DELETE FROM local_folder_nodes WHERE serverId = ?",
+        ("INSERT OR IGNORE INTO local_scan_audio_cache " +
+            "(serverId, rootId, uriString, sizeBytes, lastModifiedMs, encodingMarker, parserVersion, metadataJson, updatedAtMs) " +
+            "SELECT ?, rootId, uriString, sizeBytes, lastModifiedMs, encodingMarker, parserVersion, metadataJson, updatedAtMs " +
+            "FROM local_scan_audio_cache WHERE serverId = ?") to
+            "DELETE FROM local_scan_audio_cache WHERE serverId = ?",
+        ("INSERT OR IGNORE INTO local_scan_sidecar_cache " +
+            "(serverId, rootId, uriString, sizeBytes, lastModifiedMs, kind, parserVersion, payloadJson, updatedAtMs) " +
+            "SELECT ?, rootId, uriString, sizeBytes, lastModifiedMs, kind, parserVersion, payloadJson, updatedAtMs " +
+            "FROM local_scan_sidecar_cache WHERE serverId = ?") to
+            "DELETE FROM local_scan_sidecar_cache WHERE serverId = ?",
+        ("INSERT OR IGNORE INTO local_scan_lyrics_cache " +
+            "(serverId, rootId, songId, sourceKind, stampKey, sidecarUri, updatedAtMs) " +
+            "SELECT ?, rootId, songId, sourceKind, stampKey, sidecarUri, updatedAtMs " +
+            "FROM local_scan_lyrics_cache WHERE serverId = ?") to
+            "DELETE FROM local_scan_lyrics_cache WHERE serverId = ?",
     )
 
     private val OFFLINE_DOWNLOADS_INSERT: String =

@@ -17,6 +17,8 @@ data class LocalRootSnapshotStatus(
     val songCount: Int,
     val pendingReconnect: Boolean,
     val lastScannedAtEpochMs: Long?,
+    val configHash: String = "",
+    val revisionHash: String = "",
 )
 
 data class LocalCatalogCounts(val songs: Int, val albums: Int, val artists: Int)
@@ -38,4 +40,6 @@ data class LocalRootCatalog(
     val songs: List<Song>,
     val albums: List<Album>,
     val playlists: List<LocalRootPlaylist>,
+    val configHash: String = "",
+    val revisionHash: String = "",
 )

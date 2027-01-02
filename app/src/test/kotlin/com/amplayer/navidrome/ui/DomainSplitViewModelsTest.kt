@@ -49,6 +49,8 @@ import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.local.LocalFolderScanSummary
 import com.amplayer.navidrome.local.LocalFolderStats
+import com.amplayer.navidrome.local.LocalScanMode
+import com.amplayer.navidrome.ui.browse.LocalScanTelemetryStore
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.collections.immutable.ImmutableList
@@ -332,9 +334,9 @@ class DomainSplitViewModelsTest {
             val playbackController = FakePlaybackController()
             val localBridge = FakeLocalFolderBridge(
                 onClearCache = { eventLog += "clearCache:${it.value}" },
-                onScanFolder = { srv, force ->
-                    eventLog += "scan:${srv.id.value}:force=$force"
-                    Result.success(LocalFolderScanSummary(0, 0, 0, changed = false))
+                onScanFolderWithMode = { srv, mode, force ->
+                    eventLog += "scan:${srv.id.value}:mode=${mode.name}:force=$force"
+                    Result.success(LocalFolderScanSummary(0, 0, 0, changed = false, mode = mode))
                 },
             )
             val libraryRepo = FakeLibraryRepository()
@@ -373,12 +375,18 @@ class DomainSplitViewModelsTest {
             }
             assertTrue(sessionVm.isSessionReady.value)
 
-            // Rescanning an INACTIVE local folder server must still execute scanFolder
+            // Rescanning an INACTIVE local folder server defaults to INCREMENTAL and supports explicit FULL mode
             browseVm.rescanLocalFolder(localServer)
             withTimeout(2_000L) {
-                while ("scan:local-1:force=true" !in eventLog) delay(10L)
+                while ("scan:local-1:mode=INCREMENTAL:force=false" !in eventLog) delay(10L)
             }
-            assertTrue("scan:local-1:force=true" in eventLog)
+            assertTrue("scan:local-1:mode=INCREMENTAL:force=false" in eventLog)
+
+            browseVm.rescanLocalFolder(localServer, LocalScanMode.FULL)
+            withTimeout(2_000L) {
+                while ("scan:local-1:mode=FULL:force=true" !in eventLog) delay(10L)
+            }
+            assertTrue("scan:local-1:mode=FULL:force=true" in eventLog)
 
             // Resetting an existing local folder URI must clearServerCache BEFORE saveLocalFolderServer
             eventLog.clear()
@@ -393,6 +401,78 @@ class DomainSplitViewModelsTest {
             }
             assertEquals(listOf("clearCache:local-1", "saveLocal"), eventLog)
         } finally {
+            vmScope.cancel()
+        }
+    }
+
+    @Test
+    fun `cold start local session deduplicates back-to-back onAppForegrounded and records scan telemetry`() = runBlocking {
+        val vmScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        LocalScanTelemetryStore.resetForTesting()
+        try {
+            val scanCount = java.util.concurrent.atomic.AtomicInteger(0)
+            val serverRepo = FakeServerRepository(initialServers = listOf(localServer.copy(isActive = true)))
+            val playbackController = FakePlaybackController()
+            val localBridge = FakeLocalFolderBridge(
+                onScanFolderWithMode = { _, mode, _ ->
+                    scanCount.incrementAndGet()
+                    Result.success(
+                        LocalFolderScanSummary(
+                            songCount = 10,
+                            albumCount = 2,
+                            artistCount = 2,
+                            changed = false,
+                            mode = mode,
+                            durationMs = 17L,
+                            parsedFiles = 0,
+                            skippedFiles = 10,
+                            removedFiles = 0,
+                        ),
+                    )
+                },
+            )
+            val libraryRepo = FakeLibraryRepository()
+            val coordinator = ServerSessionCoordinator(
+                disconnectAllConnections = serverRepo::disconnectAllConnections,
+                stopLocalWatching = localBridge::stopWatching,
+                currentPlaybackServerId = { playbackController.playbackState.value.currentSong?.serverId },
+                stopAndClearPlaybackQueue = playbackController::stopAndClearQueue,
+            )
+            val browseVm = LibraryBrowseViewModel(
+                serverRepository = serverRepo,
+                libraryRepository = libraryRepo,
+                playbackPersistenceRepository = FakePlaybackPersistenceRepository(),
+                playbackController = playbackController,
+                localFolderLibraryManager = localBridge,
+                sessionCoordinator = coordinator,
+                scopeOverride = vmScope,
+            )
+
+            // Wait for cold-start activateLocalFolderSession scan to run
+            withTimeout(2_000L) {
+                while (scanCount.get() < 1) delay(10L)
+            }
+            // Immediate ON_RESUME within < 3_000 ms must be deduplicated
+            browseVm.onAppForegrounded()
+            delay(100L)
+            assertEquals(1, scanCount.get())
+
+            // Telemetry store must reflect the completed incremental scan
+            val telemetry = LocalScanTelemetryStore.snapshot()
+            assertEquals("incremental", telemetry.mode)
+            assertEquals(17L, telemetry.durationMs)
+            assertEquals(0, telemetry.parsedFiles)
+            assertEquals(10, telemetry.skippedFiles)
+            assertEquals(0, telemetry.removedFiles)
+
+            // Explicit manual full rescan bypasses dedupe window
+            browseVm.rescanActiveLocalFolder(LocalScanMode.FULL)
+            withTimeout(2_000L) {
+                while (scanCount.get() < 2) delay(10L)
+            }
+            assertEquals("full", LocalScanTelemetryStore.snapshot().mode)
+        } finally {
+            LocalScanTelemetryStore.resetForTesting()
             vmScope.cancel()
         }
     }
@@ -922,10 +1002,14 @@ class DomainSplitViewModelsTest {
         private val onScanFolder: suspend (ServerConfig, Boolean) -> Result<LocalFolderScanSummary> = { _, _ ->
             Result.success(LocalFolderScanSummary(0, 0, 0, changed = false))
         },
+        private val onScanFolderWithMode: (suspend (ServerConfig, LocalScanMode, Boolean) -> Result<LocalFolderScanSummary>)? = null,
     ) : LocalFolderSessionBridge {
         override fun observeFolderStats(serverId: ServerId): Flow<List<LocalFolderStats>> = flowOf(emptyList())
         override suspend fun scanFolder(server: ServerConfig, force: Boolean): Result<LocalFolderScanSummary> =
-            onScanFolder(server, force)
+            onScanFolderWithMode?.invoke(server, if (force) LocalScanMode.FULL else LocalScanMode.INCREMENTAL, force)
+                ?: onScanFolder(server, force)
+        override suspend fun scanFolder(server: ServerConfig, mode: LocalScanMode, force: Boolean): Result<LocalFolderScanSummary> =
+            onScanFolderWithMode?.invoke(server, mode, force) ?: onScanFolder(server, force)
         override fun startWatching(server: ServerConfig, onLibraryUpdated: suspend (LocalFolderScanSummary) -> Unit) = Unit
         override fun stopWatching() = Unit
         override fun clearServerCache(serverId: ServerId) = onClearCache(serverId)

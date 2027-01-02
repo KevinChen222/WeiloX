@@ -4,27 +4,41 @@ import android.content.Context
 import android.database.Cursor
 import android.net.Uri
 import android.os.Environment
-import android.system.Os
 import android.provider.DocumentsContract
+import android.system.Os
 import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
-internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> Cursor?) {
-    constructor(context: Context) : this({ uri, projection ->
-        context.contentResolver.query(uri, projection, null, null, null)
-    })
+internal class LocalFolderDiscovery(
+    private val query: (Uri, Array<String>) -> Cursor?,
+    private val walkDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    constructor(context: Context) : this(
+        query = { uri, projection ->
+            context.contentResolver.query(uri, projection, null, null, null)
+        },
+    )
+
     suspend fun enumerate(
         folder: LocalFolderEntry,
         parseCue: Boolean,
     ): DiscoveredFolder? {
+        val outputLock = Any()
         val audio = mutableListOf<DiscoveredAudioFile>()
         val lyrics = HashMap<String, SidecarLyricsEntry>()
         val sidecars = mutableListOf<LocalLibrarySidecar>()
         val complete = try {
-            enumerateSingleFolder(folder, audio, lyrics, sidecars, parseCue)
+            enumerateSingleFolder(folder, outputLock, audio, lyrics, sidecars, parseCue)
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
@@ -35,7 +49,7 @@ internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> C
             audioFiles = audio.distinctBy { it.uriString }
                 .sortedWith(compareBy({ it.relativeKey }, { it.uriString }))
                 .map { it.copy(relativeKey = "${folder.rootId}/${it.relativeKey}") },
-            sidecarLyricsByAudioUri = lyrics,
+            sidecarLyricsByAudioUri = lyrics.toSortedMap(),
             librarySidecars = sidecars.distinctBy { it.uri }.sortedBy { it.uri }
                 .map { it.copy(rootId = folder.rootId) },
         )
@@ -43,6 +57,7 @@ internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> C
 
     private suspend fun enumerateSingleFolder(
         folder: LocalFolderEntry,
+        outputLock: Any,
         audioOut: MutableList<DiscoveredAudioFile>,
         sidecarsOut: MutableMap<String, SidecarLyricsEntry>,
         librarySidecarsOut: MutableList<LocalLibrarySidecar>,
@@ -57,6 +72,7 @@ internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> C
             val rootName = folder.displayName.ifBlank {
                 LocalFolderManifestCodec.extractFriendlyFolderName(trimmed)
             }
+            val semaphore = Semaphore(SAF_WALK_PARALLELISM)
             walkSafTree(
                 sourceFolderUri = trimmed,
                 treeUri = treeUri,
@@ -64,6 +80,8 @@ internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> C
                 relativeDir = "",
                 parentFolderName = rootName,
                 depth = 0,
+                semaphore = semaphore,
+                outputLock = outputLock,
                 audioOut = audioOut,
                 sidecarsOut = sidecarsOut,
                 librarySidecarsOut = librarySidecarsOut,
@@ -109,6 +127,13 @@ internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> C
         return Environment.getExternalStorageState(dir) in setOf(Environment.MEDIA_MOUNTED, Environment.MEDIA_MOUNTED_READ_ONLY)
     }
 
+    private data class SafDirectorySnapshot(
+        val subdirs: List<Pair<String, String>>,
+        val audio: List<DiscoveredAudioFile>,
+        val lyrics: Map<String, SidecarLyricsEntry>,
+        val sidecars: List<LocalLibrarySidecar>,
+    )
+
     private suspend fun walkSafTree(
         sourceFolderUri: String,
         treeUri: Uri,
@@ -116,14 +141,68 @@ internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> C
         relativeDir: String,
         parentFolderName: String,
         depth: Int,
+        semaphore: Semaphore,
+        outputLock: Any,
         audioOut: MutableList<DiscoveredAudioFile>,
         sidecarsOut: MutableMap<String, SidecarLyricsEntry>,
         librarySidecarsOut: MutableList<LocalLibrarySidecar>,
         parseCue: Boolean,
     ): Boolean {
+        currentCoroutineContext().ensureActive()
+        if (depth > MAX_SCAN_DEPTH) return true
+
+        // Acquire bounded semaphore ONLY for this directory's SAF query & cursor drain (never across child waits).
+        val snapshot = semaphore.withPermit {
+            readSingleSafDirectory(
+                sourceFolderUri = sourceFolderUri,
+                treeUri = treeUri,
+                parentDocId = parentDocId,
+                relativeDir = relativeDir,
+                parentFolderName = parentFolderName,
+                parseCue = parseCue,
+            )
+        } ?: return false
+
+        synchronized(outputLock) {
+            audioOut += snapshot.audio
+            sidecarsOut.putAll(snapshot.lyrics)
+            librarySidecarsOut += snapshot.sidecars
+        }
+
+        val subdirs = snapshot.subdirs
+        if (subdirs.isEmpty()) return true
+        if (subdirs.size == 1) {
+            val (subDocId, subName) = subdirs[0]
+            val nextRel = if (relativeDir.isEmpty()) subName else "$relativeDir/$subName"
+            return walkSafTree(
+                sourceFolderUri, treeUri, subDocId, nextRel, subName, depth + 1,
+                semaphore, outputLock, audioOut, sidecarsOut, librarySidecarsOut, parseCue,
+            )
+        }
+        val childResults = coroutineScope {
+            subdirs.map { (subDocId, subName) ->
+                val nextRel = if (relativeDir.isEmpty()) subName else "$relativeDir/$subName"
+                async(walkDispatcher) {
+                    walkSafTree(
+                        sourceFolderUri, treeUri, subDocId, nextRel, subName, depth + 1,
+                        semaphore, outputLock, audioOut, sidecarsOut, librarySidecarsOut, parseCue,
+                    )
+                }
+            }.awaitAll()
+        }
+        return childResults.all { it }
+    }
+
+    private suspend fun readSingleSafDirectory(
+        sourceFolderUri: String,
+        treeUri: Uri,
+        parentDocId: String,
+        relativeDir: String,
+        parentFolderName: String,
+        parseCue: Boolean,
+    ): SafDirectorySnapshot? {
         val scanContext = currentCoroutineContext()
         scanContext.ensureActive()
-        if (depth > MAX_SCAN_DEPTH) return true // The scanner intentionally indexes only this depth.
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -136,6 +215,7 @@ internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> C
         val subdirs = mutableListOf<Pair<String, String>>()
         val dirAudio = mutableListOf<RawSafEntry>()
         val dirSacdSidecars = mutableListOf<LocalLibrarySidecar>()
+        val dirSidecars = mutableListOf<LocalLibrarySidecar>()
         val dirLyrics = HashMap<String, SidecarLyricsEntry>()
         val dirImages = mutableListOf<Pair<String, String>>()
 
@@ -145,22 +225,22 @@ internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> C
             throw ce
         } catch (_: Exception) {
             null
-        } ?: return false
+        } ?: return null
 
         cursor.use { c ->
             val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
             val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
             val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-            if (idIdx < 0 || nameIdx < 0 || mimeIdx < 0 || c.hasIncompleteResults()) return false
+            if (idIdx < 0 || nameIdx < 0 || mimeIdx < 0 || c.hasIncompleteResults()) return null
             val sizeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
             val modIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
 
             while (c.moveToNext()) {
                 scanContext.ensureActive()
-                val docId = c.getString(idIdx)?.takeIf(String::isNotBlank) ?: return false
-                val displayName = c.getString(nameIdx)?.takeIf(String::isNotBlank) ?: return false
+                val docId = c.getString(idIdx)?.takeIf(String::isNotBlank) ?: return null
+                val displayName = c.getString(nameIdx)?.takeIf(String::isNotBlank) ?: return null
                 if (displayName.startsWith(".")) continue
-                val mimeType = c.getString(mimeIdx)?.takeIf(String::isNotBlank) ?: return false
+                val mimeType = c.getString(mimeIdx)?.takeIf(String::isNotBlank) ?: return null
                 val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else 0L
                 val lastMod = if (modIdx >= 0 && !c.isNull(modIdx)) c.getLong(modIdx) else 0L
 
@@ -178,7 +258,7 @@ internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> C
                                     parentFolderName = parentFolderName,
                                 )
                             } else if (libraryKind != LocalLibrarySidecarKind.CUE || parseCue) {
-                                librarySidecarsOut += LocalLibrarySidecar(
+                                dirSidecars += LocalLibrarySidecar(
                                     docUri, displayName, relativeDir, sourceFolderUri, libraryKind, LocalFileStamp(size, lastMod),
                                 )
                             }
@@ -199,7 +279,7 @@ internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> C
                     }
                 }
             }
-            if (c.hasIncompleteResults()) return false
+            if (c.hasIncompleteResults()) return null
         }
 
         val audioBaseNames = (dirAudio.map { it.displayName } + dirSacdSidecars.map { it.displayName }).map {
@@ -213,16 +293,18 @@ internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> C
 
         for (sacd in dirSacdSidecars) {
             val base = LocalAudioTagParser.stripAudioExtension(sacd.displayName).lowercase()
-            librarySidecarsOut += sacd.copy(
+            dirSidecars += sacd.copy(
                 folderCoverUri = resolvedCovers.folderCoverUri,
                 sidecarCoverUri = resolvedCovers.sidecarByBaseName[base],
             )
         }
 
+        val resolvedAudio = ArrayList<DiscoveredAudioFile>(dirAudio.size)
+        val resolvedLyrics = HashMap<String, SidecarLyricsEntry>()
         for (item in dirAudio) {
             val relKey = if (relativeDir.isEmpty()) item.displayName else "$relativeDir/${item.displayName}"
             val base = LocalAudioTagParser.stripAudioExtension(item.displayName).lowercase()
-            audioOut += DiscoveredAudioFile(
+            resolvedAudio += DiscoveredAudioFile(
                 uriString = item.uriString,
                 relativeKey = relKey,
                 relativeDir = relativeDir,
@@ -235,25 +317,11 @@ internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> C
                 sidecarCoverUri = resolvedCovers.sidecarByBaseName[base],
                 sourceFolderUri = sourceFolderUri,
             )
-            dirLyrics[base]?.let { sidecarsOut[item.uriString] = it }
+            dirLyrics[base]?.let { resolvedLyrics[item.uriString] = it }
         }
 
-        for ((subDocId, subName) in subdirs) {
-            val nextRel = if (relativeDir.isEmpty()) subName else "$relativeDir/$subName"
-            if (!walkSafTree(
-                sourceFolderUri = sourceFolderUri,
-                treeUri = treeUri,
-                parentDocId = subDocId,
-                relativeDir = nextRel,
-                parentFolderName = subName,
-                depth = depth + 1,
-                audioOut = audioOut,
-                sidecarsOut = sidecarsOut,
-                librarySidecarsOut = librarySidecarsOut,
-                parseCue = parseCue,
-            )) return false
-        }
-        return true
+        subdirs.sortBy { it.second.lowercase() }
+        return SafDirectorySnapshot(subdirs, resolvedAudio, resolvedLyrics, dirSidecars)
     }
 
     private fun android.database.Cursor.hasIncompleteResults(): Boolean =
@@ -422,5 +490,6 @@ internal class LocalFolderDiscovery(private val query: (Uri, Array<String>) -> C
 
     private companion object {
         const val MAX_SCAN_DEPTH = 6
+        const val SAF_WALK_PARALLELISM = 4
     }
 }

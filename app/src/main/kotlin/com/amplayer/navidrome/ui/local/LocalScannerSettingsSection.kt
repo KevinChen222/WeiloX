@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogTextField
@@ -36,6 +37,7 @@ import com.amplayer.navidrome.local.LocalScannerConfig
 import com.amplayer.navidrome.ui.SettingsChip
 import com.amplayer.navidrome.ui.SettingsNavigationRow
 import com.amplayer.navidrome.ui.SettingsToggleRow
+import com.amplayer.navidrome.ui.settings.SettingsAutomationContributor
 import com.amplayer.navidrome.ui.settings.SettingsChoices
 import com.amplayer.navidrome.ui.settings.includingCurrent
 import ui.feice.mochi.basic.MochiButtonStyle
@@ -64,6 +66,7 @@ private fun tagEncodingLabel(key: String, autoLabel: String): String = when (key
 internal fun LocalScannerSettingsSection(
     canRescan: Boolean,
     onRescan: () -> Unit,
+    onFullRescan: () -> Unit = onRescan,
 ) {
     val stateHolder: LocalScannerSettingsViewModel = viewModel()
     val state by stateHolder.state.collectAsStateWithLifecycle()
@@ -128,12 +131,56 @@ internal fun LocalScannerSettingsSection(
                     }
                 }
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+            val rescanEnabled = canRescan && state.canRescan
+            val triggerIncremental = { if (canRescan) stateHolder.rescan(onRescan) }
+            val triggerFull = { if (canRescan) stateHolder.rescan(onFullRescan) }
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    WeiloMochiButton(
+                        onClick = triggerIncremental,
+                        enabled = rescanEnabled,
+                        style = MochiButtonStyle.Tonal,
+                        minHeight = 38.dp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        yieldToScroll = true,
+                        modifier = Modifier.weight(1f).testTag("local_scanner_rescan").automationTarget(
+                            SettingsAutomationContributor.TARGET_LOCAL_SCANNER_INCREMENTAL_RESCAN,
+                            enabled = rescanEnabled,
+                            onClick = triggerIncremental,
+                        ),
+                    ) {
+                        Text(
+                            stringResource(R.string.local_scanner_incremental_rescan),
+                            style = AmTheme.typography.subhead,
+                            color = actionColor(rescanEnabled),
+                        )
+                    }
+                    WeiloMochiButton(
+                        onClick = triggerFull,
+                        enabled = rescanEnabled,
+                        style = MochiButtonStyle.Outlined,
+                        minHeight = 38.dp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        yieldToScroll = true,
+                        modifier = Modifier.weight(1f).testTag("local_scanner_full_rescan").automationTarget(
+                            SettingsAutomationContributor.TARGET_LOCAL_SCANNER_FULL_RESCAN,
+                            enabled = rescanEnabled,
+                            onClick = triggerFull,
+                        ),
+                    ) {
+                        Text(
+                            stringResource(R.string.local_scanner_full_rescan),
+                            style = AmTheme.typography.subhead,
+                            color = if (rescanEnabled) AmTheme.colors.labelPrimary else AmTheme.colors.labelTertiary,
+                        )
+                    }
+                }
                 WeiloMochiButton(
                     onClick = {
                         stateHolder.dismissSaveError()
@@ -150,22 +197,6 @@ internal fun LocalScannerSettingsSection(
                         stringResource(R.string.local_scanner_reset_defaults),
                         style = AmTheme.typography.subhead,
                         color = actionColor(!state.isSaving),
-                    )
-                }
-                val rescanEnabled = canRescan && state.canRescan
-                WeiloMochiButton(
-                    onClick = { if (canRescan) stateHolder.rescan(onRescan) },
-                    enabled = rescanEnabled,
-                    style = MochiButtonStyle.Text,
-                    minHeight = 36.dp,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    yieldToScroll = true,
-                    modifier = Modifier.testTag("local_scanner_rescan"),
-                ) {
-                    Text(
-                        stringResource(R.string.local_scanner_incremental_rescan),
-                        style = AmTheme.typography.subhead,
-                        color = actionColor(rescanEnabled),
                     )
                 }
             }

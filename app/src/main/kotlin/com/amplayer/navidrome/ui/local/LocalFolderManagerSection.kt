@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -38,6 +39,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
@@ -117,6 +119,7 @@ fun LocalFolderManagerCard(
     onRescan: () -> Unit,
     modifier: Modifier = Modifier,
     confirmedRemoval: ConfirmedLocalFolderRemoval? = null,
+    onFullRescan: () -> Unit = onRescan,
 ) {
     val context = LocalContext.current
     val colors = AmTheme.colors
@@ -222,37 +225,17 @@ fun LocalFolderManagerCard(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = androidx.compose.ui.res.stringResource(
-                            com.amplayer.navidrome.R.string.local_folder_configured_header,
-                            folders.size,
-                        ),
+                        text = stringResource(R.string.local_folder_configured_header, folders.size),
                         style = AmTheme.typography.headline,
                         color = colors.labelPrimary,
                     )
                     Text(
                         text = when {
-                            folders.isEmpty() -> androidx.compose.ui.res.stringResource(
-                                com.amplayer.navidrome.R.string.local_folder_summary_empty,
-                            )
-                            isScanning -> androidx.compose.ui.res.stringResource(
-                                com.amplayer.navidrome.R.string.local_folder_summary_scanning,
-                                enabledCount,
-                            )
-                            enabledCount == 0 -> androidx.compose.ui.res.stringResource(
-                                com.amplayer.navidrome.R.string.local_folder_summary_all_disabled,
-                            )
-                            readyCount == enabledCount -> androidx.compose.ui.res.stringResource(
-                                com.amplayer.navidrome.R.string.local_folder_summary_ready,
-                                enabledCount,
-                                folders.size,
-                                readySongs,
-                            )
-                            else -> androidx.compose.ui.res.stringResource(
-                                com.amplayer.navidrome.R.string.local_folder_summary_partial,
-                                enabledCount,
-                                folders.size,
-                                readyCount,
-                            )
+                            folders.isEmpty() -> stringResource(R.string.local_folder_summary_empty)
+                            isScanning -> stringResource(R.string.local_folder_summary_scanning, enabledCount)
+                            enabledCount == 0 -> stringResource(R.string.local_folder_summary_all_disabled)
+                            readyCount == enabledCount -> stringResource(R.string.local_folder_summary_ready, enabledCount, folders.size, readySongs)
+                            else -> stringResource(R.string.local_folder_summary_partial, enabledCount, folders.size, readyCount)
                         },
                         style = AmTheme.typography.caption1.tabularNumbers,
                         color = colors.labelSecondary,
@@ -320,11 +303,7 @@ fun LocalFolderManagerCard(
                     modifier = Modifier.weight(1f).testTag("local_folder_add_button").automationTarget("servers.local.folders.add", enabled = !busy),
                 ) {
                     Text(
-                        text = if (folders.isEmpty()) {
-                            androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.local_folder_add_first)
-                        } else {
-                            androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.local_folder_add_more)
-                        },
+                        text = stringResource(if (folders.isEmpty()) R.string.local_folder_add_first else R.string.local_folder_add_more),
                         style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                         color = if (busy) colors.labelTertiary else colors.brandText,
                         maxLines = 1,
@@ -351,35 +330,52 @@ fun LocalFolderManagerCard(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            WeiloMochiActivityIndicator(
-                                size = 14.dp,
-                                color = colors.brandPrimary,
-                            )
+                            WeiloMochiActivityIndicator(size = 14.dp, color = colors.brandPrimary)
                             Text(
-                                text = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.local_folder_scanning),
+                                text = stringResource(R.string.local_folder_scanning),
                                 style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
                                 color = colors.labelSecondary,
                             )
                         }
                     } else {
                         Text(
-                            text = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.local_folder_rescan),
+                            text = stringResource(R.string.local_folder_incremental_rescan),
                             style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
                             color = if (canRescan) colors.labelPrimary else colors.labelTertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
             }
+            WeiloMochiButton(
+                onClick = {
+                    if (pending == null && pickerSnapshot == null) {
+                        notice = null
+                        onFullRescan()
+                    }
+                },
+                enabled = canRescan,
+                style = MochiButtonStyle.Text,
+                minHeight = 38.dp,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                yieldToScroll = true,
+                modifier = Modifier.fillMaxWidth().testTag("local_folder_full_rescan_button")
+                    .automationTarget("servers.local.folders.full_rescan", enabled = canRescan, onClick = onFullRescan),
+            ) {
+                Text(
+                    text = stringResource(R.string.local_folder_full_rescan),
+                    style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Medium),
+                    color = if (canRescan) colors.labelSecondary else colors.labelTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             val statusNotice = when {
-                pending != null -> androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.local_folder_pending_update)
+                pending != null -> stringResource(R.string.local_folder_pending_update)
                 notice != null -> notice
-                unconfirmed?.isAppliedTo(folders) == false -> androidx.compose.ui.res.stringResource(
-                    com.amplayer.navidrome.R.string.local_folder_unconfirmed_change,
-                )
-                unavailableCount > 0 && !isScanning -> androidx.compose.ui.res.stringResource(
-                    com.amplayer.navidrome.R.string.local_folder_unavailable_notice,
-                    unavailableCount,
-                )
+                unconfirmed?.isAppliedTo(folders) == false -> stringResource(R.string.local_folder_unconfirmed_change)
+                unavailableCount > 0 && !isScanning -> stringResource(R.string.local_folder_unavailable_notice, unavailableCount)
                 else -> null
             }
             if (statusNotice != null) {
@@ -419,24 +415,11 @@ fun LocalFolderItemRow(
         else -> folder.status
     }
     val statusText = when (status) {
-        LocalFolderScanStatus.SCANNING -> if (isScanning) {
-            androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.local_folder_scanning)
-        } else {
-            androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.local_folder_status_waiting_result)
-        }
-        LocalFolderScanStatus.READY -> androidx.compose.ui.res.stringResource(
-            com.amplayer.navidrome.R.string.local_folder_status_song_count,
-            folder.songCount,
-        )
-        LocalFolderScanStatus.DISABLED -> androidx.compose.ui.res.stringResource(
-            com.amplayer.navidrome.R.string.local_folder_status_disabled,
-        )
-        LocalFolderScanStatus.PENDING_RECONNECT -> androidx.compose.ui.res.stringResource(
-            com.amplayer.navidrome.R.string.local_folder_status_pending_reconnect,
-        )
-        LocalFolderScanStatus.IDLE -> androidx.compose.ui.res.stringResource(
-            com.amplayer.navidrome.R.string.local_folder_status_idle,
-        )
+        LocalFolderScanStatus.SCANNING -> stringResource(if (isScanning) R.string.local_folder_scanning else R.string.local_folder_status_waiting_result)
+        LocalFolderScanStatus.READY -> stringResource(R.string.local_folder_status_song_count, folder.songCount)
+        LocalFolderScanStatus.DISABLED -> stringResource(R.string.local_folder_status_disabled)
+        LocalFolderScanStatus.PENDING_RECONNECT -> stringResource(R.string.local_folder_status_pending_reconnect)
+        LocalFolderScanStatus.IDLE -> stringResource(R.string.local_folder_status_idle)
     }
     val statusBg = when (status) {
         LocalFolderScanStatus.SCANNING, LocalFolderScanStatus.PENDING_RECONNECT -> colors.brandContainer

@@ -614,8 +614,8 @@ class OfflineFirstLibraryRepository internal constructor(
         runInTransaction {
             playbackPersistenceDao.deleteQueueItemsByServer(id)
             localFolderBrowseDao.deleteNodesByServer(id)
-            database.localRootDao().deleteEntries(id)
-            database.localRootDao().deleteSnapshots(id)
+            database.localRootDao().apply { deleteEntries(id); deleteSnapshots(id) }
+            database.localScanIndexDao().deleteAllByServer(id)
             playbackPersistenceDao.deleteQueueStateByServer(id)
             playbackPersistenceDao.deleteHistoryByServer(id)
             offlineDownloadDao.deleteAllByServer(id)

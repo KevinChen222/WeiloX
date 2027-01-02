@@ -193,6 +193,8 @@ interface AlbumDao {
                             ?: if (mergedStarred) existing.starredAtEpochMs else null,
                         sourcePayloadJson = entity.sourcePayloadJson?.takeIf { it.isNotBlank() }
                             ?: existing.sourcePayloadJson,
+                        description = entity.description?.takeIf { it.isNotBlank() } ?: existing.description,
+                        isExplicit = entity.isExplicit ?: existing.isExplicit,
                     )
                 }
             }

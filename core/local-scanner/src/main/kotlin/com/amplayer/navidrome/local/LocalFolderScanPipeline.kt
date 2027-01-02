@@ -1,8 +1,10 @@
 package com.amplayer.navidrome.local
 
 import com.amplayer.navidrome.core.database.LocalPlaylistMember
-import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.database.LocalRootScanIndexSnapshot
+import com.amplayer.navidrome.core.database.LocalScanIndexDelta
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
+import com.amplayer.navidrome.core.model.ServerId
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -13,6 +15,7 @@ internal class LocalScanReadException(uri: String) : java.io.IOException("Cannot
 internal class LocalFolderScanPipeline(private val workers: LocalScanWorkers) {
     private val audioCache = LocalScanCache<AudioReadStamp, LocalAudioFileMetadata>()
     private val sidecarCache = LocalScanCache<LocalLibrarySidecar.DecodeStamp, ParsedLibrarySidecar>()
+    private var hydratedFromStore: Boolean = false
     private var published: PublishedScan? = null
 
     suspend fun scan(
@@ -23,20 +26,99 @@ internal class LocalFolderScanPipeline(private val workers: LocalScanWorkers) {
         readSidecar: (LocalLibrarySidecar, LocalScannerConfig) -> ParsedLibrarySidecar?,
         onExternalMembers: (String, List<LocalPlaylistMember>) -> Unit = { _, _ -> },
         publish: suspend (LocalLibraryBuildResult, List<PlaylistWithSongs>) -> Unit,
+    ): LocalFolderScanSummary = scan(
+        serverId = serverId,
+        revision = revision,
+        force = force,
+        mode = LocalScanMode.INCREMENTAL,
+        persistedIndex = null,
+        configHash = "",
+        revisionHash = "",
+        hasUnknownStamps = false,
+        readAudio = readAudio,
+        readSidecar = readSidecar,
+        onExternalMembers = onExternalMembers,
+        publish = { built, playlists, _ -> publish(built, playlists) },
+    )
+
+    suspend fun scan(
+        serverId: ServerId,
+        revision: LocalScanRevision,
+        force: Boolean,
+        mode: LocalScanMode,
+        persistedIndex: LocalRootScanIndexSnapshot?,
+        configHash: String,
+        revisionHash: String,
+        hasUnknownStamps: Boolean,
+        readAudio: (DiscoveredAudioFile, LocalScannerConfig) -> LocalAudioFileMetadata,
+        readSidecar: (LocalLibrarySidecar, LocalScannerConfig) -> ParsedLibrarySidecar?,
+        onExternalMembers: (String, List<LocalPlaylistMember>) -> Unit = { _, _ -> },
+        publish: suspend (LocalLibraryBuildResult, List<PlaylistWithSongs>, LocalScanIndexDelta) -> Unit,
     ): LocalFolderScanSummary {
+        val totalFiles = revision.audioFiles.size + revision.sidecarFiles.size
         val previous = published
-        if (!force && previous?.revision == revision) return previous.summary.copy(changed = false)
+
+        // 1. Warm in-memory fast path (no zero-stamp files, exact revision match).
+        if (mode == LocalScanMode.INCREMENTAL && !force && !hasUnknownStamps && previous?.revision == revision) {
+            return previous.summary.copy(
+                changed = false,
+                mode = mode,
+                durationMs = 0L,
+                parsedFiles = 0,
+                skippedFiles = totalFiles,
+                removedFiles = 0,
+            )
+        }
+
+        // 2. Cold-start persistent snapshot fast path: 0 file opens, 0 parses, 0 Room writes.
+        val rootSnapshot = persistedIndex?.rootSnapshot
+        val folderUri = revision.folders.firstOrNull()?.uri
+        if (mode == LocalScanMode.INCREMENTAL &&
+            !force &&
+            !hasUnknownStamps &&
+            rootSnapshot != null &&
+            !rootSnapshot.pendingReconnect &&
+            rootSnapshot.lastScannedAtEpochMs != null &&
+            configHash.isNotEmpty() &&
+            revisionHash.isNotEmpty() &&
+            rootSnapshot.configHash == configHash &&
+            rootSnapshot.revisionHash == revisionHash &&
+            (folderUri == null || rootSnapshot.uri == folderUri)
+        ) {
+            return LocalFolderScanSummary(
+                songCount = persistedIndex.audioEntries.size,
+                albumCount = 0,
+                artistCount = 0,
+                changed = false,
+                mode = mode,
+                durationMs = 0L,
+                parsedFiles = 0,
+                skippedFiles = totalFiles,
+                removedFiles = 0,
+            )
+        }
+
+        // 3. Hydrate in-memory caches from Room persistent index once on cold start.
+        if (!hydratedFromStore && persistedIndex != null) {
+            audioCache.hydrate(LocalScanLyricsAndDeltaSupport.hydrateAudioEntries(persistedIndex))
+            sidecarCache.hydrate(LocalScanLyricsAndDeltaSupport.hydrateSidecarEntries(persistedIndex))
+            hydratedFromStore = true
+        }
 
         val (config, _, audioFiles, _, sidecarFiles) = revision
-        val audio = audioCache.refresh(audioFiles.map { it.cacheInput(config) }, workers) { index ->
+        val bypassCache = mode == LocalScanMode.FULL
+        val audioInputs = audioFiles.map { it.cacheInput(config) }
+        val audio = audioCache.refresh(audioInputs, workers, bypassCache = bypassCache) { index ->
             readAudio(audioFiles[index], config)
         }
         val physicalFiles = audioFiles.mapIndexed { index, entry ->
             entry.withCurrentLocation(checkNotNull(audio.values[index]))
         }
-        val sidecars = sidecarCache.refresh(sidecarFiles.map { it.cacheInput(config) }, workers) { index ->
+        val sidecarInputs = sidecarFiles.map { it.cacheInput(config) }
+        val sidecars = sidecarCache.refresh(sidecarInputs, workers, bypassCache = bypassCache) { index ->
             readSidecar(sidecarFiles[index], config)
         }
+
         val cueSheets = mutableListOf<LocalCueInput>()
         val playlistFiles = mutableListOf<LocalPlaylistFile>()
         val sacdInputs = mutableListOf<LocalSacdIsoInput>()
@@ -94,17 +176,79 @@ internal class LocalFolderScanPipeline(private val workers: LocalScanWorkers) {
                 ),
             ),
         )
-        val playlists = LocalPlaylistCatalog.build(serverId, playlistFiles, physicalFiles, built.songs, expansion, onExternalMembers)
+        val playlists = LocalPlaylistCatalog.build(
+            serverId, playlistFiles, physicalFiles, built.songs, expansion, onExternalMembers,
+        )
         currentCoroutineContext().ensureActive()
+
+        val nowMs = System.currentTimeMillis()
+        val mediaDelta = if (persistedIndex != null) {
+            LocalScanLyricsAndDeltaSupport.buildMediaIndexDelta(
+                persisted = persistedIndex,
+                audioInputs = audioInputs,
+                audioValues = audio.values,
+                audioParsedIndices = audio.parsedIndices,
+                sidecarInputs = sidecarInputs,
+                sidecarValues = sidecars.values,
+                sidecarParsedIndices = sidecars.parsedIndices,
+                nowMs = nowMs,
+            )
+        } else {
+            LocalScanIndexDelta()
+        }
+
+        val parsedFiles = audio.parsedCount + sidecars.parsedCount
+        val skippedFiles = audio.skippedCount + sidecars.skippedCount
+        val removedFiles = maxOf(
+            audio.removedCount + sidecars.removedCount,
+            mediaDelta.deleteAudioUris.size + mediaDelta.deleteSidecarUris.size,
+        )
+
+        // Single-file zero-stamp isolation: if re-reading unknown-stamp files yielded identical
+        // catalog & lyrics as the previous published build, skip redundant Room publication.
+        if (mode == LocalScanMode.INCREMENTAL &&
+            !force &&
+            hasUnknownStamps &&
+            previous != null &&
+            previous.revision == revision &&
+            previous.built == built &&
+            previous.playlists == playlists &&
+            previous.lyrics == revision.lyrics &&
+            mediaDelta.isEmpty
+        ) {
+            return previous.summary.copy(
+                changed = false,
+                mode = mode,
+                parsedFiles = parsedFiles,
+                skippedFiles = skippedFiles,
+                removedFiles = removedFiles,
+            )
+        }
+
         // Publication can update Room and then fail while saving lyrics. Retry in that case.
         published = null
-        publish(built, playlists)
-        val summary = LocalFolderScanSummary(built.songs.size, built.albums.size, built.artists.size, changed = true)
-        if (audio.reusable && sidecars.reusable) published = PublishedScan(revision, summary)
+        publish(built, playlists, mediaDelta)
+        val summary = LocalFolderScanSummary(
+            songCount = built.songs.size,
+            albumCount = built.albums.size,
+            artistCount = built.artists.size,
+            changed = true,
+            mode = mode,
+            parsedFiles = parsedFiles,
+            skippedFiles = skippedFiles,
+            removedFiles = removedFiles,
+        )
+        published = PublishedScan(revision, summary, built, playlists, revision.lyrics)
         return summary
     }
 
-    private data class PublishedScan(val revision: LocalScanRevision, val summary: LocalFolderScanSummary)
+    private data class PublishedScan(
+        val revision: LocalScanRevision,
+        val summary: LocalFolderScanSummary,
+        val built: LocalLibraryBuildResult,
+        val playlists: List<PlaylistWithSongs>,
+        val lyrics: Map<String, SidecarLyricsEntry>,
+    )
 }
 
 internal data class LocalScanRevision(

@@ -10,6 +10,7 @@ import com.amplayer.navidrome.core.database.dao.CacheFreshnessLedgerDao
 import com.amplayer.navidrome.core.database.dao.GenreDao
 import com.amplayer.navidrome.core.database.dao.LocalFolderBrowseDao
 import com.amplayer.navidrome.core.database.dao.LocalRootDao
+import com.amplayer.navidrome.core.database.dao.LocalScanIndexDao
 import com.amplayer.navidrome.core.database.dao.LyricsCacheDao
 import com.amplayer.navidrome.core.database.dao.MusicFolderDao
 import com.amplayer.navidrome.core.database.dao.OfflineDownloadDao
@@ -34,6 +35,9 @@ import com.amplayer.navidrome.core.database.entity.ListeningHistoryEntity
 import com.amplayer.navidrome.core.database.entity.LocalFolderNodeEntity
 import com.amplayer.navidrome.core.database.entity.LocalRootEntryEntity
 import com.amplayer.navidrome.core.database.entity.LocalRootSnapshotEntity
+import com.amplayer.navidrome.core.database.entity.LocalScanAudioCacheEntity
+import com.amplayer.navidrome.core.database.entity.LocalScanLyricsCacheEntity
+import com.amplayer.navidrome.core.database.entity.LocalScanSidecarCacheEntity
 import com.amplayer.navidrome.core.database.entity.MusicFolderEntity
 import com.amplayer.navidrome.core.database.entity.OfflineDownloadEntity
 import com.amplayer.navidrome.core.database.entity.PendingScrobbleEntity
@@ -88,9 +92,12 @@ import com.amplayer.navidrome.core.database.entity.SourceMigrationLedgerEntity
         LocalRootSnapshotEntity::class,
         LocalRootEntryEntity::class,
         LocalFolderNodeEntity::class,
+        LocalScanAudioCacheEntity::class,
+        LocalScanSidecarCacheEntity::class,
+        LocalScanLyricsCacheEntity::class,
         SourceMigrationLedgerEntity::class,
     ],
-    version = 18,
+    version = 19,
     exportSchema = true,
 )
 @TypeConverters(DatabaseConverters::class)
@@ -112,5 +119,6 @@ abstract class AmPlayerDatabase : RoomDatabase() {
     abstract fun remoteTrackProbeDao(): RemoteTrackProbeDao
     abstract fun localRootDao(): LocalRootDao
     abstract fun localFolderBrowseDao(): LocalFolderBrowseDao
+    abstract fun localScanIndexDao(): LocalScanIndexDao
     abstract fun sourceMigrationLedgerDao(): SourceMigrationLedgerDao
 }

@@ -8,6 +8,7 @@ import com.amplayer.navidrome.core.network.ServerRepository
 import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.amplayer.navidrome.local.LocalFolderScanSummary
 import com.amplayer.navidrome.local.LocalFolderStats
+import com.amplayer.navidrome.local.LocalScanMode
 import java.util.concurrent.CopyOnWriteArrayList
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -16,6 +17,11 @@ import kotlinx.coroutines.flow.Flow
 internal interface LocalFolderSessionBridge {
     fun observeFolderStats(serverId: ServerId): Flow<List<LocalFolderStats>>
     suspend fun scanFolder(server: ServerConfig, force: Boolean): Result<LocalFolderScanSummary>
+    suspend fun scanFolder(
+        server: ServerConfig,
+        mode: LocalScanMode,
+        force: Boolean = (mode == LocalScanMode.FULL),
+    ): Result<LocalFolderScanSummary> = scanFolder(server, force = force)
     fun startWatching(server: ServerConfig, onLibraryUpdated: suspend (LocalFolderScanSummary) -> Unit)
     fun stopWatching()
     fun clearServerCache(serverId: ServerId)
@@ -32,7 +38,17 @@ internal class DefaultLocalFolderSessionBridge(
     override suspend fun scanFolder(
         server: ServerConfig,
         force: Boolean,
-    ): Result<LocalFolderScanSummary> = manager.scanFolder(server, force = force)
+    ): Result<LocalFolderScanSummary> = manager.scanFolder(
+        server = server,
+        force = force,
+        mode = if (force) LocalScanMode.FULL else LocalScanMode.INCREMENTAL,
+    )
+
+    override suspend fun scanFolder(
+        server: ServerConfig,
+        mode: LocalScanMode,
+        force: Boolean,
+    ): Result<LocalFolderScanSummary> = manager.scanFolder(server, force = force, mode = mode)
 
     override fun startWatching(server: ServerConfig, onLibraryUpdated: suspend (LocalFolderScanSummary) -> Unit) =
         manager.startWatching(server, onLibraryUpdated)

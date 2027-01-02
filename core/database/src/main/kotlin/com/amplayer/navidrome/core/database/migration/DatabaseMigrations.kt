@@ -470,6 +470,8 @@ object DatabaseMigrations {
 
     val MIGRATION_17_18: Migration = extendPendingScrobblesMigration
 
+    val MIGRATION_18_19: Migration = localScanIndexAndAlbumMetadataMigration
+
     val ALL: Array<Migration> = arrayOf(
         MIGRATION_1_2,
         MIGRATION_2_3,
@@ -488,5 +490,6 @@ object DatabaseMigrations {
         MIGRATION_15_16,
         MIGRATION_16_17,
         MIGRATION_17_18,
+        MIGRATION_18_19,
     )
 }

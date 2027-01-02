@@ -8,6 +8,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.amplayer.navidrome.core.database.AmPlayerDatabase
 import com.amplayer.navidrome.core.database.DatabaseModuleContract
 import com.amplayer.navidrome.core.database.LibraryRepository
+import com.amplayer.navidrome.core.database.LocalScanIndexStore
 import com.amplayer.navidrome.core.database.LyricsCacheRepository
 import com.amplayer.navidrome.core.database.OfflineDownloadStore
 import com.amplayer.navidrome.core.database.OtherCacheRepository
@@ -19,6 +20,7 @@ import com.amplayer.navidrome.core.database.dao.CacheFreshnessLedgerDao
 import com.amplayer.navidrome.core.database.dao.GenreDao
 import com.amplayer.navidrome.core.database.dao.LocalFolderBrowseDao
 import com.amplayer.navidrome.core.database.dao.LocalRootDao
+import com.amplayer.navidrome.core.database.dao.LocalScanIndexDao
 import com.amplayer.navidrome.core.database.dao.LyricsCacheDao
 import com.amplayer.navidrome.core.database.dao.MusicFolderDao
 import com.amplayer.navidrome.core.database.dao.OfflineDownloadDao
@@ -33,6 +35,7 @@ import com.amplayer.navidrome.core.database.dao.SourceMigrationLedgerDao
 import com.amplayer.navidrome.core.database.dao.SyncMutationDao
 import com.amplayer.navidrome.core.database.migration.DatabaseMigrations
 import com.amplayer.navidrome.core.database.repository.OfflineFirstLibraryRepository
+import com.amplayer.navidrome.core.database.repository.RoomLocalScanIndexStore
 import com.amplayer.navidrome.core.database.repository.RoomLyricsCacheRepository
 import com.amplayer.navidrome.core.database.repository.RoomOfflineDownloadStore
 import com.amplayer.navidrome.core.database.repository.RoomOtherCacheRepository
@@ -135,6 +138,10 @@ object DatabaseModule {
         database.localFolderBrowseDao()
 
     @Provides
+    fun provideLocalScanIndexDao(database: AmPlayerDatabase): LocalScanIndexDao =
+        database.localScanIndexDao()
+
+    @Provides
     fun provideSourceMigrationLedgerDao(database: AmPlayerDatabase): SourceMigrationLedgerDao =
         database.sourceMigrationLedgerDao()
 }
@@ -178,4 +185,10 @@ abstract class LibraryRepositoryModule {
     abstract fun bindOtherCacheRepository(
         impl: RoomOtherCacheRepository,
     ): OtherCacheRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindLocalScanIndexStore(
+        impl: RoomLocalScanIndexStore,
+    ): LocalScanIndexStore
 }

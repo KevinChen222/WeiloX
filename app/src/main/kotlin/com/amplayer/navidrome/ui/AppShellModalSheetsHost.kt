@@ -820,8 +820,8 @@ private fun ServersModalHost(
                 targetServerId = targetId,
             )
         },
-        onRescanLocalFolder = { server ->
-            libraryBrowseViewModel.rescanLocalFolder(server)
+        onRescanLocalFolder = { server, mode ->
+            libraryBrowseViewModel.rescanLocalFolder(server, mode)
         },
         listState = listState,
         routeRuntimeStates = routeRuntimeStates,

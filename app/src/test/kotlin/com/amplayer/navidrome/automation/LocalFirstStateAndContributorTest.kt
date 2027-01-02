@@ -24,7 +24,12 @@ import com.amplayer.navidrome.core.source.NoOpPluginRateLimitInspector
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.SourceCapabilities
+import com.amplayer.navidrome.local.LocalFolderScanSummary
+import com.amplayer.navidrome.local.LocalScanMode
+import com.amplayer.navidrome.ui.browse.LocalScanTelemetrySnapshot
+import com.amplayer.navidrome.ui.browse.LocalScanTelemetryStore
 import com.amplayer.navidrome.ui.server.ServersAndOnboardingAutomationContributor
+import com.amplayer.navidrome.ui.settings.SettingsAutomationContributor
 import java.lang.reflect.Proxy
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -88,6 +93,36 @@ class LocalFirstStateAndContributorTest {
         assertEquals("false", defaultProvider.currentHostState().extras[AppAutomationStateProvider.EXTRA_SUPPORTS_FULL_CATALOG_SYNC])
         activeId = ServerId("local:music")
         assertEquals("true", defaultProvider.currentHostState().extras[AppAutomationStateProvider.EXTRA_SUPPORTS_FULL_CATALOG_SYNC])
+
+        // Local scan telemetry extras expose initial defaults and updated scan metrics
+        LocalScanTelemetryStore.resetForTesting()
+        val emptyTelemetry = defaultProvider.currentHostState().extras
+        assertEquals(LocalScanTelemetrySnapshot.MODE_NONE, emptyTelemetry[AppAutomationStateProvider.EXTRA_LAST_LOCAL_SCAN_MODE])
+        assertEquals("0", emptyTelemetry[AppAutomationStateProvider.EXTRA_LAST_LOCAL_SCAN_DURATION_MS])
+        assertEquals("0", emptyTelemetry[AppAutomationStateProvider.EXTRA_LAST_LOCAL_SCAN_PARSED_FILES])
+        assertEquals("0", emptyTelemetry[AppAutomationStateProvider.EXTRA_LAST_LOCAL_SCAN_SKIPPED_FILES])
+        assertEquals("0", emptyTelemetry[AppAutomationStateProvider.EXTRA_LAST_LOCAL_SCAN_REMOVED_FILES])
+
+        LocalScanTelemetryStore.record(
+            LocalFolderScanSummary(
+                songCount = 120,
+                albumCount = 12,
+                artistCount = 8,
+                changed = true,
+                mode = LocalScanMode.INCREMENTAL,
+                durationMs = 42L,
+                parsedFiles = 3,
+                skippedFiles = 117,
+                removedFiles = 1,
+            ),
+        )
+        val recorded = defaultProvider.currentHostState().extras
+        assertEquals("incremental", recorded[AppAutomationStateProvider.EXTRA_LAST_LOCAL_SCAN_MODE])
+        assertEquals("42", recorded[AppAutomationStateProvider.EXTRA_LAST_LOCAL_SCAN_DURATION_MS])
+        assertEquals("3", recorded[AppAutomationStateProvider.EXTRA_LAST_LOCAL_SCAN_PARSED_FILES])
+        assertEquals("117", recorded[AppAutomationStateProvider.EXTRA_LAST_LOCAL_SCAN_SKIPPED_FILES])
+        assertEquals("1", recorded[AppAutomationStateProvider.EXTRA_LAST_LOCAL_SCAN_REMOVED_FILES])
+        LocalScanTelemetryStore.resetForTesting()
     }
 
     @Test
@@ -118,11 +153,21 @@ class LocalFirstStateAndContributorTest {
             "servers.plugin.auth.web.pane",
             "servers.shares.sheet",
             "servers.local.folders.card",
+            "servers.local.folders.rescan",
+            "servers.local.folders.full_rescan",
             "servers.quick_switcher.trigger",
         )
         for (id in requiredTargets) {
             assertTrue("Expected target '$id'", targets.isKnownTarget(id))
         }
+
+        val settingsContributor = SettingsAutomationContributor()
+        val settingsTargets = TargetRegistry.createForTesting(setOf(settingsContributor))
+        val settingsNav = NavigationRegistry.createForTesting(setOf(settingsContributor))
+        assertTrue(settingsTargets.isKnownTarget(SettingsAutomationContributor.TARGET_LOCAL_SCANNER_INCREMENTAL_RESCAN))
+        assertTrue(settingsTargets.isKnownTarget(SettingsAutomationContributor.TARGET_LOCAL_SCANNER_FULL_RESCAN))
+        assertTrue(settingsNav.hasEdge(SettingsAutomationContributor.TARGET_LOCAL_SCANNER_INCREMENTAL_RESCAN))
+        assertTrue(settingsNav.hasEdge(SettingsAutomationContributor.TARGET_LOCAL_SCANNER_FULL_RESCAN))
 
         val protectedTargets = listOf(
             "servers.legacy_migration.action",
