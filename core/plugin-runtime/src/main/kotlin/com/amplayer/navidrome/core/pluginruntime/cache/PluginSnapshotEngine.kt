@@ -12,7 +12,10 @@ import kotlin.concurrent.write
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
 
-internal enum class SnapshotSlot(val fileName: String) {
+internal enum class SnapshotSlot(
+    val fileName: String,
+    val isPersistent: Boolean = false,
+) {
     HOME_FEED("home_feed.json"),
     DAILY_RECOMMEND_SONGS("daily_recommend_songs.json"),
     USER_PLAYLISTS("user_playlists.json"),
@@ -21,8 +24,13 @@ internal enum class SnapshotSlot(val fileName: String) {
     LIKED_SONGS("liked_songs.json"),
     LIKED_SONG_IDS("liked_song_ids.json"),
     SUBSCRIBED_PODCASTS("subscribed_podcasts.json"),
-    EPISODE_RESUME("episode_resume.json"),
-    RECENT_COLLECTIONS("recent_collections.json"),
+    EPISODE_RESUME("episode_resume.json", isPersistent = true),
+    RECENT_COLLECTIONS("recent_collections.json", isPersistent = true);
+
+    companion object {
+        val PERSISTENT_SLOTS: List<SnapshotSlot> = entries.filter { it.isPersistent }
+        val PERSISTENT_FILE_NAMES: Set<String> = PERSISTENT_SLOTS.mapTo(HashSet()) { it.fileName }
+    }
 }
 
 internal class SnapshotSlotDescriptor<Dto, Domain : Any>(
@@ -37,10 +45,13 @@ internal class SnapshotSlotDescriptor<Dto, Domain : Any>(
 
 /**
  * Generic thread-safe `(pluginId, accountScopeKey, slot)` SWR disk + memory snapshot engine with
- * 4-scope LRU pruning, write-through slot invalidation, and `trimMemory(keepPluginId)` eviction.
+ * separate roots for volatile page caches (`cacheRootDir`) and persistent user state
+ * (`persistentRootDir`), lazy + pre-clear legacy migration, per-root LRU scope pruning, and
+ * `trimMemory(keepPluginId)` eviction.
  */
 internal class PluginSnapshotEngine(
-    private val rootDir: File,
+    private val cacheRootDir: File,
+    private val persistentRootDir: File,
     private val clockMs: () -> Long,
     private val sanitizePayload: (String?) -> String?,
 ) {
@@ -52,6 +63,9 @@ internal class PluginSnapshotEngine(
     private val globalLock = ReentrantReadWriteLock()
     private val pluginLocks = ConcurrentHashMap<String, Any>()
     private val memorySlots = ConcurrentHashMap<MemorySlotKey, CachedEnvelope<Any>>()
+
+    private val hasSameRootDirs: Boolean =
+        cacheRootDir.absoluteFile == persistentRootDir.absoluteFile
 
     val inMemorySlotCount: Int
         get() = memorySlots.size
@@ -160,6 +174,9 @@ internal class PluginSnapshotEngine(
             synchronized(lockFor(safePluginId)) {
                 memorySlots.remove(MemorySlotKey(safePluginId, safeScope, slot))
                 slotFile(safePluginId, safeScope, slot).delete()
+                if (slot.isPersistent && !hasSameRootDirs) {
+                    legacySlotFile(safePluginId, safeScope, slot).delete()
+                }
             }
         }
     }
@@ -171,13 +188,20 @@ internal class PluginSnapshotEngine(
                     memorySlots.remove(key)
                 }
             }
-            if (!rootDir.isDirectory) return@write
-            rootDir.listFiles()?.forEach { pluginDir ->
-                if (!pluginDir.isDirectory) return@forEach
-                pluginDir.listFiles()?.forEach { scopeDir ->
-                    if (!scopeDir.isDirectory) return@forEach
-                    File(scopeDir, slot.fileName).delete()
-                }
+            deleteSlotInRootLocked(rootDirFor(slot), slot)
+            if (slot.isPersistent) {
+                deleteSlotInRootLocked(cacheRootDir, slot)
+            }
+        }
+    }
+
+    private fun deleteSlotInRootLocked(baseDir: File, slot: SnapshotSlot) {
+        if (!baseDir.isDirectory) return
+        baseDir.listFiles()?.forEach { pluginDir ->
+            if (!pluginDir.isDirectory || PluginSnapshotDiskSupport.isPersistentRootChild(pluginDir, persistentRootDir)) return@forEach
+            pluginDir.listFiles()?.forEach { scopeDir ->
+                if (!scopeDir.isDirectory) return@forEach
+                File(scopeDir, slot.fileName).delete()
             }
         }
     }
@@ -202,15 +226,22 @@ internal class PluginSnapshotEngine(
         return evicted
     }
 
+    /**
+     * Reports byte usage of volatile page snapshots under [cacheRootDir] only.
+     * Persistent user state (`RECENT_COLLECTIONS`, `EPISODE_RESUME`) is intentionally excluded
+     * so Settings "Clear Cache" size never accounts for or deletes user history.
+     */
     fun getUsageByServer(): Map<ServerId, Long> = globalLock.read {
-        if (!rootDir.isDirectory) return@read emptyMap()
+        if (!cacheRootDir.isDirectory) return@read emptyMap()
         val result = LinkedHashMap<ServerId, Long>()
-        val children = rootDir.listFiles().orEmpty().sortedBy { it.name }
+        val children = cacheRootDir.listFiles().orEmpty().sortedBy { it.name }
         for (pluginDir in children) {
-            if (!pluginDir.isDirectory) continue
+            if (!pluginDir.isDirectory || PluginSnapshotDiskSupport.isPersistentRootChild(pluginDir, persistentRootDir)) continue
             val pluginId = pluginDir.name.trim().takeIf { it.isNotEmpty() && ':' !in it } ?: continue
             val serverId = runCatching { ServerId.forPlugin(pluginId) }.getOrNull() ?: continue
-            val bytes = synchronized(lockFor(pluginId)) { directoryBytes(pluginDir) }
+            val bytes = synchronized(lockFor(pluginId)) {
+                PluginSnapshotDiskSupport.directoryBytes(pluginDir, persistentRootDir, excludePersistentFiles = true)
+            }
             if (bytes > 0L) {
                 result[serverId] = bytes
             }
@@ -218,37 +249,88 @@ internal class PluginSnapshotEngine(
         result
     }
 
-    fun clearAll(): Long = globalLock.write {
-        val freed = if (rootDir.isDirectory) directoryBytes(rootDir) else 0L
-        memorySlots.clear()
-        rootDir.listFiles().orEmpty().forEach { it.deleteRecursively() }
+    fun clearAll(includePersistent: Boolean = false): Long = globalLock.write {
+        if (!includePersistent) {
+            PluginSnapshotDiskSupport.rescueAllLegacyPersistent(cacheRootDir, persistentRootDir)
+        }
+        if (includePersistent) {
+            memorySlots.clear()
+        } else {
+            memorySlots.keys.removeIf { !it.slot.isPersistent }
+        }
+        var freed = 0L
+        if (cacheRootDir.isDirectory) {
+            for (child in cacheRootDir.listFiles().orEmpty()) {
+                if (PluginSnapshotDiskSupport.isPersistentRootChild(child, persistentRootDir)) continue
+                freed += PluginSnapshotDiskSupport.directoryBytes(child, persistentRootDir, excludePersistentFiles = !includePersistent)
+                child.deleteRecursively()
+            }
+        }
+        if (includePersistent && persistentRootDir.isDirectory) {
+            freed += PluginSnapshotDiskSupport.directoryBytes(persistentRootDir, persistentRootDir, excludePersistentFiles = false)
+            persistentRootDir.listFiles().orEmpty().forEach { it.deleteRecursively() }
+        }
         freed
     }
 
-    fun clearPlugin(pluginId: String): Long {
+    fun clearPlugin(pluginId: String, includePersistent: Boolean = false): Long {
         val safePluginId = sanitizeSegmentOrNull(pluginId) ?: return 0L
         return globalLock.read {
             synchronized(lockFor(safePluginId)) {
-                memorySlots.keys.removeIf { it.pluginId == safePluginId }
-                val dir = File(rootDir, safePluginId)
-                if (!dir.exists()) return@synchronized 0L
-                val freed = directoryBytes(dir)
-                dir.deleteRecursively()
+                if (!includePersistent) {
+                    PluginSnapshotDiskSupport.rescueLegacyPersistentPlugin(cacheRootDir, persistentRootDir, safePluginId)
+                }
+                memorySlots.keys.removeIf {
+                    it.pluginId == safePluginId && (includePersistent || !it.slot.isPersistent)
+                }
+                var freed = 0L
+                val cacheDir = File(cacheRootDir, safePluginId)
+                if (cacheDir.exists()) {
+                    freed += PluginSnapshotDiskSupport.directoryBytes(cacheDir, persistentRootDir, excludePersistentFiles = !includePersistent)
+                    cacheDir.deleteRecursively()
+                }
+                if (includePersistent) {
+                    val persistentDir = File(persistentRootDir, safePluginId)
+                    if (persistentDir.exists()) {
+                        freed += PluginSnapshotDiskSupport.directoryBytes(persistentDir, persistentRootDir, excludePersistentFiles = false)
+                        persistentDir.deleteRecursively()
+                    }
+                }
                 freed
             }
         }
     }
 
-    fun clearScope(pluginId: String, accountScopeKey: String): Long {
+    fun clearScope(
+        pluginId: String,
+        accountScopeKey: String,
+        includePersistent: Boolean = false,
+    ): Long {
         val safePluginId = sanitizeSegmentOrNull(pluginId) ?: return 0L
         val safeScope = sanitizeSegmentOrNull(accountScopeKey) ?: return 0L
         return globalLock.read {
             synchronized(lockFor(safePluginId)) {
-                memorySlots.keys.removeIf { it.pluginId == safePluginId && it.scopeKey == safeScope }
-                val scopeDir = File(File(rootDir, safePluginId), safeScope)
-                if (!scopeDir.exists()) return@synchronized 0L
-                val freed = directoryBytes(scopeDir)
-                scopeDir.deleteRecursively()
+                if (!includePersistent) {
+                    PluginSnapshotDiskSupport.rescueLegacyPersistentScope(cacheRootDir, persistentRootDir, safePluginId, safeScope)
+                }
+                memorySlots.keys.removeIf {
+                    it.pluginId == safePluginId &&
+                        it.scopeKey == safeScope &&
+                        (includePersistent || !it.slot.isPersistent)
+                }
+                var freed = 0L
+                val cacheScopeDir = File(File(cacheRootDir, safePluginId), safeScope)
+                if (cacheScopeDir.exists()) {
+                    freed += PluginSnapshotDiskSupport.directoryBytes(cacheScopeDir, persistentRootDir, excludePersistentFiles = !includePersistent)
+                    cacheScopeDir.deleteRecursively()
+                }
+                if (includePersistent) {
+                    val persistentScopeDir = File(File(persistentRootDir, safePluginId), safeScope)
+                    if (persistentScopeDir.exists()) {
+                        freed += PluginSnapshotDiskSupport.directoryBytes(persistentScopeDir, persistentRootDir, excludePersistentFiles = false)
+                        persistentScopeDir.deleteRecursively()
+                    }
+                }
                 freed
             }
         }
@@ -260,6 +342,9 @@ internal class PluginSnapshotEngine(
         safeScope: String,
         descriptor: SnapshotSlotDescriptor<Dto, Domain>,
     ): Pair<Domain, Long>? {
+        if (descriptor.slot.isPersistent) {
+            PluginSnapshotDiskSupport.rescueLegacyPersistentFile(cacheRootDir, persistentRootDir, safePluginId, safeScope, descriptor.slot)
+        }
         val file = slotFile(safePluginId, safeScope, descriptor.slot)
         if (!file.isFile) return null
         val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() }
@@ -294,8 +379,16 @@ internal class PluginSnapshotEngine(
         val encoded = json.encodeToString(SnapshotEnvelopeDto.serializer(descriptor.serializer), envelope)
         val target = slotFile(safePluginId, safeScope, descriptor.slot)
         runCatching {
-            atomicWriteText(target, encoded)
-            pruneExcessScopesLocked(safePluginId, keepScope = safeScope)
+            PluginSnapshotDiskSupport.atomicWriteText(target, cacheRootDir, encoded)
+            if (descriptor.slot.isPersistent && !hasSameRootDirs) {
+                legacySlotFile(safePluginId, safeScope, descriptor.slot).takeIf { it.isFile }?.delete()
+            }
+            pruneExcessScopesLocked(
+                baseDir = rootDirFor(descriptor.slot),
+                safePluginId = safePluginId,
+                keepScope = safeScope,
+                isPersistent = descriptor.slot.isPersistent,
+            )
         }
     }
 
@@ -328,60 +421,41 @@ internal class PluginSnapshotEngine(
         )
     }
 
-    private fun pruneExcessScopesLocked(safePluginId: String, keepScope: String) {
-        val pluginDir = File(rootDir, safePluginId)
+    private fun pruneExcessScopesLocked(
+        baseDir: File,
+        safePluginId: String,
+        keepScope: String,
+        isPersistent: Boolean,
+    ) {
+        val maxScopes = if (isPersistent) MAX_PERSISTENT_SCOPES_PER_PLUGIN else MAX_SCOPES_PER_PLUGIN
+        val pluginDir = File(baseDir, safePluginId)
         val scopeDirs = pluginDir.listFiles()?.filter { it.isDirectory }.orEmpty()
-        if (scopeDirs.size <= MAX_SCOPES_PER_PLUGIN) return
+        if (scopeDirs.size <= maxScopes) return
         val victims = scopeDirs
             .filter { it.name != keepScope }
-            .sortedBy { latestModifiedMs(it) }
-            .take((scopeDirs.size - MAX_SCOPES_PER_PLUGIN).coerceAtLeast(0))
+            .sortedBy(PluginSnapshotDiskSupport::latestModifiedMs)
+            .take((scopeDirs.size - maxScopes).coerceAtLeast(0))
         for (victim in victims) {
             victim.deleteRecursively()
-            memorySlots.keys.removeIf { it.pluginId == safePluginId && it.scopeKey == victim.name }
+            memorySlots.keys.removeIf {
+                it.pluginId == safePluginId &&
+                    it.scopeKey == victim.name &&
+                    it.slot.isPersistent == isPersistent
+            }
         }
     }
 
     private fun lockFor(safePluginId: String): Any =
         pluginLocks.computeIfAbsent(safePluginId) { Any() }
 
+    private fun rootDirFor(slot: SnapshotSlot): File =
+        if (slot.isPersistent) persistentRootDir else cacheRootDir
+
     private fun slotFile(safePluginId: String, safeScope: String, slot: SnapshotSlot): File =
-        File(File(File(rootDir, safePluginId), safeScope), slot.fileName)
+        File(File(File(rootDirFor(slot), safePluginId), safeScope), slot.fileName)
 
-    private fun atomicWriteText(target: File, content: String) {
-        val parent = target.parentFile ?: rootDir
-        if (!parent.exists()) parent.mkdirs()
-        val temp = File(parent, "${target.name}.tmp.${System.nanoTime()}")
-        try {
-            temp.writeText(content, Charsets.UTF_8)
-            if (!temp.renameTo(target)) {
-                target.writeText(content, Charsets.UTF_8)
-                temp.delete()
-            }
-        } catch (t: Throwable) {
-            temp.delete()
-            throw t
-        }
-    }
-
-    private fun directoryBytes(dir: File): Long {
-        if (!dir.exists()) return 0L
-        var total = 0L
-        val stack = ArrayDeque<File>()
-        stack.add(dir)
-        while (stack.isNotEmpty()) {
-            val current = stack.removeLast()
-            val children = current.listFiles() ?: continue
-            for (child in children) {
-                if (child.isDirectory) {
-                    stack.add(child)
-                } else if (child.isFile && !child.name.contains(".tmp.")) {
-                    total += child.length().coerceAtLeast(0L)
-                }
-            }
-        }
-        return total
-    }
+    private fun legacySlotFile(safePluginId: String, safeScope: String, slot: SnapshotSlot): File =
+        File(File(File(cacheRootDir, safePluginId), safeScope), slot.fileName)
 
     fun countEntriesForPlugin(pluginId: String): Int {
         val safePluginId = sanitizeSegmentOrNull(pluginId) ?: return 0
@@ -390,27 +464,10 @@ internal class PluginSnapshotEngine(
             if (key.pluginId == safePluginId) keys.add("${key.scopeKey}/${key.slot.fileName}")
         }
         globalLock.read {
-            val pluginDir = File(rootDir, safePluginId)
-            if (pluginDir.isDirectory) {
-                pluginDir.listFiles().orEmpty().filter { it.isDirectory }.forEach { scopeDir ->
-                    scopeDir.listFiles().orEmpty().forEach { file ->
-                        if (file.isFile && file.name.endsWith(".json") && !file.name.contains(".tmp.")) {
-                            keys.add("${scopeDir.name}/${file.name}")
-                        }
-                    }
-                }
-            }
+            PluginSnapshotDiskSupport.collectDiskEntries(File(cacheRootDir, safePluginId), keys)
+            PluginSnapshotDiskSupport.collectDiskEntries(File(persistentRootDir, safePluginId), keys)
         }
         return keys.size
-    }
-
-    private fun latestModifiedMs(dir: File): Long {
-        var latest = dir.lastModified()
-        dir.listFiles()?.forEach { child ->
-            val mod = child.lastModified()
-            if (mod > latest) latest = mod
-        }
-        return latest
     }
 
     private data class MemorySlotKey(
@@ -427,32 +484,12 @@ internal class PluginSnapshotEngine(
     companion object {
         private const val CURRENT_SCHEMA_VERSION: Int = 1
         private const val MAX_SCOPES_PER_PLUGIN: Int = 4
+        private const val MAX_PERSISTENT_SCOPES_PER_PLUGIN: Int = 8
 
-        // Preserves a single non-edge '@' so multi-instance snapshot directories ("pkg@home")
-        // round-trip bijectively via ServerId.forPlugin(dir.name) without colliding with "pkg_home".
-        private val UNSAFE_SEGMENT_CHAR_REGEX = Regex("[^A-Za-z0-9._@-]")
-
-        internal fun sanitizeSegment(raw: String): String {
-            val cleaned = raw.trim().replace(UNSAFE_SEGMENT_CHAR_REGEX, "_")
-            val firstAt = cleaned.indexOf('@')
-            val validAt = firstAt < 0 || (
-                firstAt > 0 &&
-                    firstAt < cleaned.lastIndex &&
-                    cleaned.indexOf('@', firstAt + 1) < 0
-                )
-            require(
-                cleaned.isNotEmpty() &&
-                    cleaned != "." &&
-                    cleaned != ".." &&
-                    !cleaned.contains("..") &&
-                    validAt,
-            ) {
-                "Invalid snapshot cache segment"
-            }
-            return cleaned
-        }
+        internal fun sanitizeSegment(raw: String): String =
+            PluginSnapshotDiskSupport.sanitizeSegment(raw)
 
         internal fun sanitizeSegmentOrNull(raw: String): String? =
-            runCatching { sanitizeSegment(raw) }.getOrNull()
+            PluginSnapshotDiskSupport.sanitizeSegmentOrNull(raw)
     }
 }

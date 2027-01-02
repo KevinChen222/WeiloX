@@ -1,5 +1,7 @@
 package com.amplayer.navidrome.ui.local
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -22,14 +25,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
-import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
+import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChipGroup
-import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
@@ -201,56 +203,64 @@ internal fun LocalTechSongRow(
         onPlayLater = null,
         isDownloadSupported = false,
     ) {
+        val rowInteraction = remember { MutableInteractionSource() }
+        val rowIndication = amTrackRowPressIndication()
         Row(
             modifier = modifier
                 .fillMaxWidth()
-                .heightIn(min = 56.dp)
-                .weiloTrackRowPressFeedback(shape = AmShapes.ArtworkThumb)
-                .amContextMenuAnchorTrigger(
-                    onTap = onClick,
-                    isInScrollableContainer = true,
-                    anchorId = "local_song_${song.id}",
-                    onOpenMenuLabel = song.title,
-                    onOpenMenu = onOpenMenu,
-                )
-                .padding(vertical = 7.dp),
+                .heightIn(min = 56.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AmCoverArtwork(
-                request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
-                contentDescription = song.title,
-                shape = AmShapes.ArtworkThumb,
-                deferColdLoad = deferColdLoad,
-                modifier = Modifier.size(44.dp),
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = song.title,
-                    style = AmTheme.typography.body.copy(
-                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                    ),
-                    color = if (isCurrent) colors.brandText else colors.labelPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 56.dp)
+                    .clip(AmShapes.ArtworkThumb)
+                    .clickable(
+                        interactionSource = rowInteraction,
+                        indication = rowIndication,
+                        onClick = onClick,
+                    )
+                    .padding(vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AmCoverArtwork(
+                    request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
+                    contentDescription = song.title,
+                    shape = AmShapes.ArtworkThumb,
+                    deferColdLoad = deferColdLoad,
+                    modifier = Modifier.size(44.dp),
                 )
-                if (subtitle.isNotEmpty()) {
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = subtitle,
-                        style = AmTheme.typography.caption1.tabularNumbers,
-                        color = colors.labelSecondary,
+                        text = song.title,
+                        style = AmTheme.typography.body.copy(
+                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = if (isCurrent) colors.brandText else colors.labelPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (subtitle.isNotEmpty()) {
+                        Text(
+                            text = subtitle,
+                            style = AmTheme.typography.caption1.tabularNumbers,
+                            color = colors.labelSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-            }
-            if (isCurrent) {
-                AmNowPlayingEqualizerBars(isPlaying = isPlaying)
-                Spacer(modifier = Modifier.width(4.dp))
+                if (isCurrent) {
+                    AmNowPlayingEqualizerBars(isPlaying = isPlaying)
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
             }
             AmTrackMoreButton(
                 contentDescription = song.title,
                 tint = colors.labelSecondary,
+                anchorId = "local_song_${song.id}",
                 onOpenMenu = onOpenMenu,
             )
         }

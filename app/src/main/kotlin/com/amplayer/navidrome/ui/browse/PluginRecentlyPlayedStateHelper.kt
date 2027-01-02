@@ -24,6 +24,7 @@ internal data class RecentAuthTransitionDecision(
     val preservedRecentItems: ImmutableList<HomeShelfItem>,
     val preservedEpisodeResumeMap: ImmutableMap<String, EpisodeResumeProgress>,
     val isAnonToAuthCarryOver: Boolean,
+    val isIdentityEnrichmentCarryOver: Boolean = false,
 )
 
 /**
@@ -49,7 +50,8 @@ internal class PluginRecentlyPlayedStateHelper(
     private val mutexByServer = ConcurrentHashMap<ServerId, Mutex>()
     private val timestampsByServer = ConcurrentHashMap<ServerId, ConcurrentHashMap<String, RecentItemTimestamp>>()
     private val sequence = AtomicLong(0L)
-    private val lastAuthenticatedAccountKeyByServer = ConcurrentHashMap<ServerId, String>()
+    private val lastAuthenticatedIdentityByServer =
+        ConcurrentHashMap<ServerId, PluginLibraryCoordinator.PluginRecentAccountIdentity>()
 
     fun mutexFor(serverId: ServerId): Mutex =
         mutexByServer.computeIfAbsent(serverId) { Mutex() }
@@ -60,7 +62,7 @@ internal class PluginRecentlyPlayedStateHelper(
 
     fun clearAll() {
         timestampsByServer.clear()
-        lastAuthenticatedAccountKeyByServer.clear()
+        lastAuthenticatedIdentityByServer.clear()
     }
 
     fun currentAccountIdentity(
@@ -70,10 +72,7 @@ internal class PluginRecentlyPlayedStateHelper(
     ): PluginLibraryCoordinator.PluginRecentAccountIdentity {
         val installed = pluginManager?.installedPlugins?.value?.firstOrNull { it.serverId == serverId }
         if (installed != null) {
-            return PluginLibraryCoordinator.PluginRecentAccountIdentity(
-                isLoggedIn = installed.authState.loggedIn,
-                accountKey = normalizeAccountKey(installed.authState),
-            )
+            return fromAuthState(installed.authState)
         }
         return if (state.serverId == serverId) {
             PluginLibraryCoordinator.PluginRecentAccountIdentity(isLoggedIn = state.isLoggedIn, accountKey = null)
@@ -93,7 +92,7 @@ internal class PluginRecentlyPlayedStateHelper(
             return shouldPreserveAcrossAuthTransition(
                 previous = expectedIdentity,
                 next = currentAccountIdentity(serverId, pluginManager, state),
-                lastAuthenticatedAccountKey = lastAuthenticatedAccountKeyByServer[serverId],
+                lastAuthenticatedIdentity = lastAuthenticatedIdentityByServer[serverId],
             )
         }
         if (state.serverId != serverId) return true
@@ -123,12 +122,12 @@ internal class PluginRecentlyPlayedStateHelper(
         nextIdentity: PluginLibraryCoordinator.PluginRecentAccountIdentity,
         currentState: PluginLibraryState,
     ): RecentAuthTransitionDecision {
-        val lastAuthenticatedAccount = lastAuthenticatedAccountKeyByServer[serverId]
+        val lastAuthenticatedIdentity = lastAuthenticatedIdentityByServer[serverId]
         val preserveRecent = if (isSameServer) {
             shouldPreserveAcrossAuthTransition(
                 previous = previousIdentity,
                 next = nextIdentity,
-                lastAuthenticatedAccountKey = lastAuthenticatedAccount,
+                lastAuthenticatedIdentity = lastAuthenticatedIdentity,
             )
         } else {
             // Preserve items recorded on the same server before observer's initial emission.
@@ -138,9 +137,26 @@ internal class PluginRecentlyPlayedStateHelper(
             previousIdentity?.isLoggedIn == false &&
             nextIdentity.isLoggedIn &&
             preserveRecent
+        val isIdentityEnrichmentCarryOver = isSameServer &&
+            previousIdentity != null &&
+            previousIdentity.isLoggedIn &&
+            nextIdentity.isLoggedIn &&
+            previousIdentity.accountKey != nextIdentity.accountKey &&
+            preserveRecent
 
         if (nextIdentity.isLoggedIn && nextIdentity.accountKey != null) {
-            lastAuthenticatedAccountKeyByServer[serverId] = nextIdentity.accountKey
+            lastAuthenticatedIdentityByServer.compute(serverId) { _, existing ->
+                if (existing != null &&
+                    !existing.accountId.isNullOrBlank() &&
+                    nextIdentity.accountId.isNullOrBlank() &&
+                    !existing.nickname.isNullOrBlank() &&
+                    existing.nickname == nextIdentity.nickname
+                ) {
+                    existing
+                } else {
+                    nextIdentity
+                }
+            }
         }
 
         val preservedRecentItems = if (preserveRecent) {
@@ -158,6 +174,7 @@ internal class PluginRecentlyPlayedStateHelper(
             preservedRecentItems = preservedRecentItems,
             preservedEpisodeResumeMap = preservedEpisodeResumeMap,
             isAnonToAuthCarryOver = isAnonToAuthCarryOver,
+            isIdentityEnrichmentCarryOver = isIdentityEnrichmentCarryOver,
         )
     }
 
@@ -277,22 +294,76 @@ internal class PluginRecentlyPlayedStateHelper(
                 null
             }
 
+        fun fromAuthState(authState: PluginAuthState?): PluginLibraryCoordinator.PluginRecentAccountIdentity {
+            if (authState?.loggedIn != true) {
+                return PluginLibraryCoordinator.PluginRecentAccountIdentity(
+                    isLoggedIn = false,
+                    accountKey = null,
+                    accountId = null,
+                    nickname = null,
+                )
+            }
+            val accountId = authState.account?.id?.trim()?.takeIf { it.isNotEmpty() }
+            val nickname = authState.account?.nickname?.trim()?.takeIf { it.isNotEmpty() }
+            return PluginLibraryCoordinator.PluginRecentAccountIdentity(
+                isLoggedIn = true,
+                accountKey = accountId ?: nickname,
+                accountId = accountId,
+                nickname = nickname,
+            )
+        }
+
         fun shouldPreserveAcrossAuthTransition(
             previous: PluginLibraryCoordinator.PluginRecentAccountIdentity?,
             next: PluginLibraryCoordinator.PluginRecentAccountIdentity,
             lastAuthenticatedAccountKey: String?,
+        ): Boolean = shouldPreserveAcrossAuthTransition(
+            previous = previous,
+            next = next,
+            lastAuthenticatedIdentity = lastAuthenticatedAccountKey?.let {
+                PluginLibraryCoordinator.PluginRecentAccountIdentity(
+                    isLoggedIn = true,
+                    accountKey = it,
+                )
+            },
+        )
+
+        fun shouldPreserveAcrossAuthTransition(
+            previous: PluginLibraryCoordinator.PluginRecentAccountIdentity?,
+            next: PluginLibraryCoordinator.PluginRecentAccountIdentity,
+            lastAuthenticatedIdentity: PluginLibraryCoordinator.PluginRecentAccountIdentity?,
         ): Boolean {
             if (previous == null) return true
             if (previous.isLoggedIn && !next.isLoggedIn) return false
             if (!previous.isLoggedIn && !next.isLoggedIn) return true
             if (!previous.isLoggedIn && next.isLoggedIn) {
-                return lastAuthenticatedAccountKey == null ||
+                return lastAuthenticatedIdentity == null ||
                     next.accountKey == null ||
-                    lastAuthenticatedAccountKey == next.accountKey
+                    isSameAccountOrEnrichment(lastAuthenticatedIdentity, next)
             }
             val prevAccount = previous.accountKey
             val nextAccount = next.accountKey
-            return prevAccount == null || nextAccount == null || prevAccount == nextAccount
+            if (prevAccount == null || nextAccount == null) return true
+            return isSameAccountOrEnrichment(previous, next)
+        }
+
+        private fun isSameAccountOrEnrichment(
+            first: PluginLibraryCoordinator.PluginRecentAccountIdentity,
+            second: PluginLibraryCoordinator.PluginRecentAccountIdentity,
+        ): Boolean {
+            val firstId = first.accountId?.trim()?.takeIf { it.isNotEmpty() }
+            val secondId = second.accountId?.trim()?.takeIf { it.isNotEmpty() }
+            if (firstId != null && secondId != null) {
+                return firstId == secondId
+            }
+            val firstNick = first.nickname?.trim()?.takeIf { it.isNotEmpty() }
+            val secondNick = second.nickname?.trim()?.takeIf { it.isNotEmpty() }
+            if (firstNick != null && secondNick != null && firstNick == secondNick) {
+                return true
+            }
+            val firstKey = first.accountKey?.trim()?.takeIf { it.isNotEmpty() }
+            val secondKey = second.accountKey?.trim()?.takeIf { it.isNotEmpty() }
+            return firstKey != null && secondKey != null && firstKey == secondKey
         }
 
         fun toPluginShelfItemOrNull(item: HomeShelfItem): PluginShelfItem? = when (item) {

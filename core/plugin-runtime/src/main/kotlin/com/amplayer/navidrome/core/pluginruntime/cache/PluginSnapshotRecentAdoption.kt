@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.pluginruntime.cache
 
+import com.amplayer.navidrome.core.source.EpisodeResumeProgress
 import com.amplayer.navidrome.core.source.PluginShelfItem
 import com.amplayer.navidrome.core.source.PluginSnapshotEntry
 import java.util.concurrent.ConcurrentHashMap
@@ -133,5 +134,101 @@ internal fun adoptProvisionalRecentCollectionsInternal(
             deleteSlot(pluginId, fromScope)
         }
         loadSnapshot(pluginId, targetScopeKey)
+    }
+}
+
+/**
+ * Safely merges persistent user state (`RECENT_COLLECTIONS` + `EPISODE_RESUME`) from a legacy or
+ * provisional same-account scope (such as a `nickname`-only scope prior to `account.id` resolution)
+ * into [targetScopeKey], then deletes the consumed source slots.
+ *
+ * Callers MUST verify that [fromScopeKey] and [targetScopeKey] belong to the same account
+ * (never two distinct concrete `account.id`s).
+ */
+internal fun migrateScopePersistentStateInternal(
+    pluginId: String,
+    fromScopeKey: String,
+    targetScopeKey: String,
+    adoptionLocks: ConcurrentHashMap<String, Any>,
+    loadRecentSnapshot: (String, String) -> CachedPluginSnapshot<ImmutableList<PluginShelfItem>>?,
+    saveRecentMerged: (String, String, List<PluginShelfItem>) -> ImmutableList<PluginShelfItem>,
+    deleteRecentSlot: (String, String) -> Unit,
+    loadEpisodeResume: (String, String) -> Map<String, EpisodeResumeProgress>,
+    saveEpisodeResumeMerged: (String, String, Map<String, EpisodeResumeProgress>) -> Unit,
+    deleteEpisodeResumeSlot: (String, String) -> Unit,
+    maxRecentItems: Int = PluginSnapshotCacheStore.MAX_RECENT_COLLECTIONS,
+    maxEpisodeEntries: Int = PluginSnapshotCacheStore.MAX_EPISODE_RESUME_ENTRIES,
+): Boolean {
+    if (fromScopeKey == targetScopeKey) return false
+    if (PluginSnapshotCacheStore.isAnonymousOrGuestScope(targetScopeKey)) return false
+    val lock = adoptionLocks.computeIfAbsent(pluginId) { Any() }
+    return synchronized(lock) {
+        var migrated = false
+
+        val fromRecent = loadRecentSnapshot(pluginId, fromScopeKey)
+        if (fromRecent != null && fromRecent.value.isNotEmpty()) {
+            val existingTarget = loadRecentSnapshot(pluginId, targetScopeKey)
+            val sources = ArrayList<RecentCollectionMergeSource>(2)
+            sources.add(
+                RecentCollectionMergeSource(
+                    items = fromRecent.value,
+                    savedAtEpochMs = fromRecent.savedAtEpochMs,
+                    isProvisional = true,
+                    sourceOrder = 0,
+                ),
+            )
+            if (existingTarget != null && existingTarget.value.isNotEmpty()) {
+                sources.add(
+                    RecentCollectionMergeSource(
+                        items = existingTarget.value,
+                        savedAtEpochMs = existingTarget.savedAtEpochMs,
+                        isProvisional = false,
+                        sourceOrder = 1,
+                    ),
+                )
+            }
+            sources.sortWith(
+                compareByDescending<RecentCollectionMergeSource> { it.savedAtEpochMs }
+                    .thenByDescending { it.isProvisional }
+                    .thenBy { it.sourceOrder },
+            )
+            val merged = buildList(maxRecentItems) {
+                val seen = HashSet<String>(maxRecentItems)
+                for (src in sources) {
+                    for (item in src.items) {
+                        if (size >= maxRecentItems) break
+                        if (seen.add(recentCollectionKey(item))) add(item)
+                    }
+                    if (size >= maxRecentItems) break
+                }
+            }.toImmutableList()
+            saveRecentMerged(pluginId, targetScopeKey, merged)
+            deleteRecentSlot(pluginId, fromScopeKey)
+            migrated = true
+        }
+
+        val fromResume = loadEpisodeResume(pluginId, fromScopeKey)
+        if (fromResume.isNotEmpty()) {
+            val targetResume = loadEpisodeResume(pluginId, targetScopeKey)
+            val combined = LinkedHashMap<String, EpisodeResumeProgress>(fromResume.size + targetResume.size)
+            combined.putAll(targetResume)
+            for ((episodeId, candidate) in fromResume) {
+                val current = combined[episodeId]
+                if (current == null || candidate.updatedAtMs > current.updatedAtMs) {
+                    combined[episodeId] = candidate
+                }
+            }
+            val bounded = combined.values
+                .sortedByDescending { it.updatedAtMs }
+                .take(maxEpisodeEntries)
+            val boundedMap = LinkedHashMap<String, EpisodeResumeProgress>(bounded.size).apply {
+                for (entry in bounded) put(entry.episodeId, entry)
+            }
+            saveEpisodeResumeMerged(pluginId, targetScopeKey, boundedMap)
+            deleteEpisodeResumeSlot(pluginId, fromScopeKey)
+            migrated = true
+        }
+
+        migrated
     }
 }

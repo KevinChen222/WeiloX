@@ -82,6 +82,8 @@ internal class PluginLibraryCoordinator(
     internal data class PluginRecentAccountIdentity(
         val isLoggedIn: Boolean,
         val accountKey: String?,
+        val accountId: String? = null,
+        val nickname: String? = null,
     )
 
     private data class ObservedPluginAuthSnapshot(
@@ -276,10 +278,7 @@ internal class PluginLibraryCoordinator(
                         val supportsUserAuth = capabilities.supportsUserAuth ||
                             installedPlugin?.authSpec?.hasAnyAuthMethod == true
                         val isLoggedIn = installedPlugin?.authState?.loggedIn == true
-                        val accountIdentity = PluginRecentAccountIdentity(
-                            isLoggedIn = isLoggedIn,
-                            accountKey = PluginRecentlyPlayedStateHelper.normalizeAccountKey(installedPlugin?.authState),
-                        )
+                        val accountIdentity = PluginRecentlyPlayedStateHelper.fromAuthState(installedPlugin?.authState)
                         val sections = source?.librarySections?.takeIf { it.isNotEmpty() }
                             ?: installedPlugin?.librarySections
                             ?: persistentListOf()
@@ -385,8 +384,9 @@ internal class PluginLibraryCoordinator(
                             isLoggedIn = nextKey.isLoggedIn,
                             sourceReady = nextKey.sourceReady,
                             force = isAuthTransitionOnSameServer,
-                            persistPreservedRecentToStorage = transition.isAnonToAuthCarryOver &&
-                                transition.preservedRecentItems.isNotEmpty(),
+                            persistPreservedRecentToStorage = (
+                                transition.isAnonToAuthCarryOver || transition.isIdentityEnrichmentCarryOver
+                                ) && transition.preservedRecentItems.isNotEmpty(),
                         )
                     } else {
                         val pluginUpgradedOrCapabilitiesChanged =

@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
@@ -49,7 +50,6 @@ import com.amplayer.navidrome.core.database.SearchSource
 import com.amplayer.navidrome.core.database.SearchUiResult
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.ui.common.RootTabLargeTitleHeader
-import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
 import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
@@ -517,6 +517,25 @@ internal fun LazyListScope.catalogActiveSearchItems(
                 contentType = { _, _ -> "search_song_row" },
             ) { index, song ->
                 val isCurrent = song.id == currentPlayingSongId
+                val openSongMenu: (Float, Rect) -> Unit = { anchorY, anchorBounds ->
+                    contextMenu?.showSongMenu(
+                        song = song,
+                        anchorYFraction = anchorY,
+                        anchorBoundsInRoot = anchorBounds,
+                        onPlayNext = onPlayNextSong,
+                        onPlayLater = onPlayLaterSong,
+                        showQueueActions = true,
+                        onToggleStar = songActions::toggleStar,
+                        onAddToPlaylist = { target ->
+                            dismissKeyboard()
+                            playlistActions.add(listOf(target))
+                        },
+                        onGoToAlbum = songActions::goToAlbum,
+                        onGoToArtists = songActions::goToArtists,
+                        onShowMediaInfo = songActions::showMediaInfo,
+                        onRateSong = songActions.rateSongCallbackFor(song),
+                    )
+                }
                 TrackSwipeActionRow(
                     itemKey = "sr_sg_${index}_${song.id}",
                     song = song,
@@ -528,68 +547,19 @@ internal fun LazyListScope.catalogActiveSearchItems(
                         playlistActions.add(listOf(song))
                     },
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weiloTrackRowPressFeedback()
-                            .amContextMenuAnchorTrigger(
-                                onTap = {
-                                    dismissKeyboard()
-                                    onCommitSearch(searchQuery)
-                                    onPlaySong(song)
-                                },
-                                onOpenMenu = { anchorY, anchorBounds ->
-                                    contextMenu?.showSongMenu(
-                                        song = song,
-                                        anchorYFraction = anchorY,
-                                        anchorBoundsInRoot = anchorBounds,
-                                        onPlayNext = onPlayNextSong,
-                                        onPlayLater = onPlayLaterSong,
-                                        showQueueActions = true,
-                                        onToggleStar = songActions::toggleStar,
-                                        onAddToPlaylist = { target ->
-                                            dismissKeyboard()
-                                            playlistActions.add(listOf(target))
-                                        },
-                                        onGoToAlbum = songActions::goToAlbum,
-                                        onGoToArtists = songActions::goToArtists,
-                                        onShowMediaInfo = songActions::showMediaInfo,
-                                        onRateSong = songActions.rateSongCallbackFor(song),
-                                    )
-                                },
-                            )
-                            .padding(horizontal = 20.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        AmCoverArtwork(
-                            request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
-                            contentDescription = song.title,
-                            shape = AmShapes.ArtworkThumb,
-                            modifier = Modifier.size(44.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = song.title,
-                                style = AmTheme.typography.body.copy(
-                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                ),
-                                color = if (isCurrent) colors.brandText else colors.labelPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = stringResource(R.string.bm_search_song_subtitle, song.displayArtist),
-                                style = AmTheme.typography.caption1,
-                                color = colors.labelSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (isCurrent) {
-                            AmNowPlayingEqualizerBars(isPlaying = isPlaying)
-                        }
-                    }
+                    SearchSongResultRow(
+                        song = song,
+                        subtitle = stringResource(R.string.bm_search_song_subtitle, song.displayArtist),
+                        isCurrent = isCurrent,
+                        isPlaying = isPlaying,
+                        moreButtonTag = "catalog_search_song_more_${song.id}",
+                        onTap = {
+                            dismissKeyboard()
+                            onCommitSearch(searchQuery)
+                            onPlaySong(song)
+                        },
+                        onOpenMenu = openSongMenu,
+                    )
                 }
                 if (index < searchState.results.songs.lastIndex) {
                     AmHairlineDivider(startIndent = 76.dp)

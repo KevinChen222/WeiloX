@@ -503,8 +503,24 @@ class PluginSnapshotCacheStoreTest {
                 loadedBAfterOwnPlay!!.data.filterIsInstance<PluginShelfItem.AlbumItem>().map { it.album.id },
             )
 
-            // Logout / clearSnapshotCache wipes all scopes cleanly and re-enables fresh cold-start adoption.
+            // Volatile clearSnapshotCache clears page caches while PRESERVING persistent recent history.
+            store.saveHomeFeed(
+                pluginId,
+                scopeA,
+                PluginHomeShelfFeed(
+                    dailyRecommendPlaylists = persistentListOf(
+                        Playlist(id = "home_a", serverId = serverId, name = "Home A"),
+                    ),
+                ),
+            )
             delegate.clearSnapshotCache(serverId)
+            assertNull("Volatile home feed must be cleared", store.loadHomeFeed(pluginId, scopeA))
+            assertFalse("Persistent recent history for user_a must survive volatile cache clear", store.loadRecentCollections(pluginId, scopeA).isEmpty())
+            assertFalse("Persistent recent history for user_b must survive volatile cache clear", store.loadRecentCollections(pluginId, scopeB).isEmpty())
+
+            // Full plugin uninstall data deletion wipes BOTH volatile & persistent scopes and resets adoption state.
+            store.deletePluginData(pluginId)
+            delegate.onPluginDataDeleted(pluginId)
             assertTrue(store.loadRecentCollections(pluginId, scopeA).isEmpty())
             assertTrue(store.loadRecentCollections(pluginId, scopeB).isEmpty())
             assertTrue(store.loadRecentCollections(pluginId, guestScope).isEmpty())

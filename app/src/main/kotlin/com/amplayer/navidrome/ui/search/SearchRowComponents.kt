@@ -353,6 +353,34 @@ internal fun LazyListScope.pluginSearchSongItems(
         val playlistActions = LocalPlaylistActions.current
         val songActions = LocalSongActions.current
         val isCurrent = song.id == currentPlayingSongId
+        val openSongMenu: (Float, Rect) -> Unit = { anchorY, anchorBounds ->
+            contextMenu?.showSongMenu(
+                song = song,
+                anchorYFraction = anchorY,
+                anchorBoundsInRoot = anchorBounds,
+                onPlayNext = onPlayNextSong,
+                onPlayLater = onPlayLaterSong,
+                showQueueActions = true,
+                onToggleStar = songActions::toggleStar,
+                onAddToPlaylist = { target ->
+                    onDismissKeyboard()
+                    playlistActions.add(listOf(target))
+                },
+                onGoToAlbum = songActions::goToAlbum,
+                onGoToPodcast = songActions::goToPodcast,
+                onGoToArtists = songActions::goToArtists,
+                onShowMediaInfo = songActions::showMediaInfo,
+                onRateSong = songActions.rateSongCallbackFor(song),
+            )
+        }
+        val subtitle = buildString {
+            append(song.displayArtist)
+            val albumName = song.albumTitle?.trim().orEmpty()
+            if (albumName.isNotEmpty()) {
+                if (isNotEmpty()) append(" · ")
+                append(albumName)
+            }
+        }.ifBlank { stringResource(R.string.bm_search_scope_songs) }
         TrackSwipeActionRow(
             itemKey = "${keyPrefix}_${index}_${song.id}",
             song = song,
@@ -364,72 +392,23 @@ internal fun LazyListScope.pluginSearchSongItems(
                 playlistActions.add(listOf(song))
             },
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().weiloTrackRowPressFeedback()
-                    .automationTarget("search.result.item", AutomationTargetType.BUTTON, label = song.title, dataId = song.id, entryId = "${keyPrefix}_${index}_${song.id}", onClick = { onTapSong(song) })
-                    .amContextMenuAnchorTrigger(
-                        onTap = { onTapSong(song) },
-                        onOpenMenu = { anchorY, anchorBounds ->
-                            contextMenu?.showSongMenu(
-                                song = song,
-                                anchorYFraction = anchorY,
-                                anchorBoundsInRoot = anchorBounds,
-                                onPlayNext = onPlayNextSong,
-                                onPlayLater = onPlayLaterSong,
-                                showQueueActions = true,
-                                onToggleStar = songActions::toggleStar,
-                                onAddToPlaylist = { target ->
-                                    onDismissKeyboard()
-                                    playlistActions.add(listOf(target))
-                                },
-                                onGoToAlbum = songActions::goToAlbum,
-                                onGoToPodcast = songActions::goToPodcast,
-                                onGoToArtists = songActions::goToArtists,
-                                onShowMediaInfo = songActions::showMediaInfo,
-                                onRateSong = songActions.rateSongCallbackFor(song),
-                            )
-                        },
-                    )
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                AmCoverArtwork(
-                    request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
-                    contentDescription = song.title,
-                    shape = AmShapes.ArtworkThumb,
-                    modifier = Modifier.size(44.dp),
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = song.title,
-                        style = AmTheme.typography.body.copy(
-                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                        ),
-                        color = if (isCurrent) colors.brandText else colors.labelPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val sub = buildString {
-                        append(song.displayArtist)
-                        val albumName = song.albumTitle?.trim().orEmpty()
-                        if (albumName.isNotEmpty()) {
-                            if (isNotEmpty()) append(" · ")
-                            append(albumName)
-                        }
-                    }.ifBlank { stringResource(R.string.bm_search_scope_songs) }
-                    Text(
-                        text = sub,
-                        style = AmTheme.typography.caption1,
-                        color = colors.labelSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (isCurrent) {
-                    AmNowPlayingEqualizerBars(isPlaying = isPlaying)
-                }
-            }
+            SearchSongResultRow(
+                song = song,
+                subtitle = subtitle,
+                isCurrent = isCurrent,
+                isPlaying = isPlaying,
+                moreButtonTag = "search_song_more_${song.id}",
+                onTap = { onTapSong(song) },
+                onOpenMenu = openSongMenu,
+                modifier = Modifier.automationTarget(
+                    "search.result.item",
+                    AutomationTargetType.BUTTON,
+                    label = song.title,
+                    dataId = song.id,
+                    entryId = "${keyPrefix}_${index}_${song.id}",
+                    onClick = { onTapSong(song) },
+                ),
+            )
         }
         if (index < songs.lastIndex) {
             AmHairlineDivider(startIndent = 76.dp)

@@ -3,7 +3,6 @@ package com.amplayer.navidrome.core.pluginruntime.cache
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
-import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.CacheRuntimePolicy
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.PluginPayloadSanitizer
@@ -20,17 +19,13 @@ import com.amplayer.navidrome.core.source.PluginSnapshotEntry
 import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import java.io.File
 import java.security.MessageDigest
-import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.collections.immutable.ImmutableList
-import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
-import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.builtins.serializer
 
 /**
  * Result returned when loading a cached plugin UI snapshot, pairing the cached domain value with
@@ -50,177 +45,58 @@ data class CachedPluginSnapshot<T>(
 }
 
 /**
- * Declarative per-`(pluginId, accountScopeKey)` SWR disk snapshot store rooted under
- * `context.cacheDir/plugin_snapshots/<pluginId>/`, backed by [PluginSnapshotEngine].
+ * Declarative per-`(pluginId, accountScopeKey)` SWR disk snapshot store backed by
+ * [PluginSnapshotEngine]. Volatile page snapshots live under `context.cacheDir/plugin_snapshots/`,
+ * while persistent user state (`RECENT_COLLECTIONS`, `EPISODE_RESUME`) lives under
+ * `context.filesDir/plugin_user_state/` so OS/Settings cache clears never erase user history.
  */
 class PluginSnapshotCacheStore(
     rootDir: File,
+    persistentRootDir: File = defaultPersistentRootDir(rootDir),
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val zoneIdProvider: () -> ZoneId = ZoneId::systemDefault,
 ) {
     private val engine = PluginSnapshotEngine(
-        rootDir = rootDir,
+        cacheRootDir = rootDir,
+        persistentRootDir = persistentRootDir,
         clockMs = clockMs,
         sanitizePayload = ::sanitizePayloadJson,
     )
+    private val descriptors = PluginSnapshotDescriptors(clockMs = clockMs, zoneIdProvider = zoneIdProvider)
     private val recentAdoptionLocks = ConcurrentHashMap<String, Any>()
 
     internal val inMemorySlotCount: Int
         get() = engine.inMemorySlotCount
 
-    private val homeFeedDescriptor = SnapshotSlotDescriptor(
-        slot = SnapshotSlot.HOME_FEED,
-        serializer = SnapshotHomeFeedDto.serializer(),
-        ttlKind = CacheResourceKind.HOME_DYNAMIC_FEED,
-        toDto = { feed: PluginHomeShelfFeed, sanitize -> feed.toDto(sanitize) },
-        toDomain = { pluginId, dto -> dto.toDomain(ServerId.forPlugin(pluginId)) },
-    )
-
-    private val dailyRecommendSongsDescriptor = SnapshotSlotDescriptor(
-        slot = SnapshotSlot.DAILY_RECOMMEND_SONGS,
-        serializer = SnapshotDailyRecommendSongsDto.serializer(),
-        ttlKind = CacheResourceKind.HOME_DYNAMIC_FEED,
-        toDto = { daily: PluginDailyRecommendSongs, sanitize -> daily.toDto(sanitize) },
-        toDomain = { pluginId, dto -> dto.toDomain(ServerId.forPlugin(pluginId)) },
-        postCheckFreshness = { loaded ->
-            val zone = zoneIdProvider()
-            val savedDay = Instant.ofEpochMilli(loaded.savedAtEpochMs).atZone(zone).minusHours(4L).toLocalDate()
-            val nowDay = Instant.ofEpochMilli(clockMs()).atZone(zone).minusHours(4L).toLocalDate()
-            if (savedDay == nowDay) loaded else loaded.copy(isFresh = false)
-        },
-    )
-
-    private val userPlaylistsDescriptor = SnapshotSlotDescriptor(
-        slot = SnapshotSlot.USER_PLAYLISTS,
-        serializer = SnapshotUserPlaylistsDto.serializer(),
-        ttlKind = CacheResourceKind.FAVORITES_AND_PLAYLISTS,
-        shouldSave = { page: PluginUserPlaylistsPage -> page.page == 1 },
-        toDto = { page, sanitize -> page.toDto(sanitize) },
-        toDomain = { pluginId, dto -> dto.toDomain(ServerId.forPlugin(pluginId)) },
-    )
-
-    private val savedAlbumsDescriptor = SnapshotSlotDescriptor(
-        slot = SnapshotSlot.SAVED_ALBUMS,
-        serializer = SnapshotCatalogPageDto.serializer(SnapshotAlbumDto.serializer()),
-        ttlKind = CacheResourceKind.FAVORITES_AND_PLAYLISTS,
-        shouldSave = { page: PluginCatalogPage<Album> -> page.page == 1 },
-        toDto = { page, sanitize ->
-            SnapshotCatalogPageDto(items = page.items.map { it.toDto(sanitize) }, isEnd = page.isEnd)
-        },
-        toDomain = { pluginId, dto ->
-            val sid = ServerId.forPlugin(pluginId)
-            PluginCatalogPage(items = dto.items.mapNotNull { it.toDomain(sid) }.toImmutableList(), page = 1, isEnd = dto.isEnd)
-        },
-    )
-
-    private val followedArtistsDescriptor = SnapshotSlotDescriptor(
-        slot = SnapshotSlot.FOLLOWED_ARTISTS,
-        serializer = SnapshotCatalogPageDto.serializer(SnapshotArtistDto.serializer()),
-        ttlKind = CacheResourceKind.FAVORITES_AND_PLAYLISTS,
-        shouldSave = { page: PluginCatalogPage<Artist> -> page.page == 1 },
-        toDto = { page, sanitize ->
-            SnapshotCatalogPageDto(items = page.items.map { it.toDto(sanitize) }, isEnd = page.isEnd)
-        },
-        toDomain = { pluginId, dto ->
-            val sid = ServerId.forPlugin(pluginId)
-            PluginCatalogPage(items = dto.items.mapNotNull { it.toDomain(sid) }.toImmutableList(), page = 1, isEnd = dto.isEnd)
-        },
-    )
-
-    private val likedSongsDescriptor = SnapshotSlotDescriptor(
-        slot = SnapshotSlot.LIKED_SONGS,
-        serializer = SnapshotCatalogPageDto.serializer(SnapshotSongDto.serializer()),
-        ttlKind = CacheResourceKind.FAVORITES_AND_PLAYLISTS,
-        shouldSave = { page: PluginCatalogPage<Song> -> page.page == 1 },
-        toDto = { page, sanitize ->
-            SnapshotCatalogPageDto(items = page.items.map { it.toDto(sanitize) }, isEnd = page.isEnd)
-        },
-        toDomain = { pluginId, dto ->
-            val sid = ServerId.forPlugin(pluginId)
-            PluginCatalogPage(items = dto.items.mapNotNull { it.toDomain(sid) }.toImmutableList(), page = 1, isEnd = dto.isEnd)
-        },
-    )
-
-    private val likedSongIdsDescriptor = SnapshotSlotDescriptor(
-        slot = SnapshotSlot.LIKED_SONG_IDS,
-        serializer = ListSerializer(String.serializer()),
-        ttlKind = CacheResourceKind.FAVORITES_AND_PLAYLISTS,
-        toDto = { ids: ImmutableSet<String>, _ -> ids.toList() },
-        toDomain = { _, list -> list.toImmutableSet() },
-    )
-
-    private val subscribedPodcastsDescriptor = SnapshotSlotDescriptor(
-        slot = SnapshotSlot.SUBSCRIBED_PODCASTS,
-        serializer = SnapshotCatalogPageDto.serializer(SnapshotPodcastDto.serializer()),
-        ttlKind = CacheResourceKind.FAVORITES_AND_PLAYLISTS,
-        shouldSave = { page: PluginCatalogPage<Podcast> -> page.page == 1 },
-        toDto = { page, sanitize ->
-            SnapshotCatalogPageDto(items = page.items.map { it.toDto(sanitize) }, isEnd = page.isEnd)
-        },
-        toDomain = { pluginId, dto ->
-            val sid = ServerId.forPlugin(pluginId)
-            PluginCatalogPage(items = dto.items.mapNotNull { it.toDomain(sid) }.toImmutableList(), page = 1, isEnd = dto.isEnd)
-        },
-    )
-
-    private val episodeResumeDescriptor = SnapshotSlotDescriptor(
-        slot = SnapshotSlot.EPISODE_RESUME,
-        serializer = ListSerializer(SnapshotEpisodeResumeDto.serializer()),
-        ttlKind = null,
-        toDto = { map: Map<String, EpisodeResumeProgress>, _ ->
-            map.values.sortedByDescending { it.updatedAtMs }.take(MAX_EPISODE_RESUME_ENTRIES).map { it.toDto() }
-        },
-        toDomain = { _, dtos ->
-            LinkedHashMap<String, EpisodeResumeProgress>(dtos.size).apply {
-                for (dto in dtos) {
-                    val domain = dto.toDomain() ?: continue
-                    put(domain.episodeId, domain)
-                    if (size >= MAX_EPISODE_RESUME_ENTRIES) break
-                }
-            }
-        },
-    )
-
-    private val recentCollectionsDescriptor = SnapshotSlotDescriptor(
-        slot = SnapshotSlot.RECENT_COLLECTIONS,
-        serializer = ListSerializer(SnapshotShelfItemDto.serializer()),
-        ttlKind = null,
-        toDto = { list: ImmutableList<PluginShelfItem>, sanitize -> list.map { it.toDto(sanitize) } },
-        toDomain = { pluginId, dtos ->
-            val sid = ServerId.forPlugin(pluginId)
-            dtos.mapNotNull { it.toDomain(sid) }.take(MAX_RECENT_COLLECTIONS).toImmutableList()
-        },
-    )
-
     // ==================== Slot Load & Save ====================
 
     fun loadHomeFeed(pluginId: String, accountScopeKey: String, preset: CacheRefreshPreset = CacheRuntimePolicy.refreshPreset) =
-        engine.load(pluginId, accountScopeKey, homeFeedDescriptor, preset)
+        engine.load(pluginId, accountScopeKey, descriptors.homeFeed, preset)
     fun loadHomeFeed(serverId: ServerId, authState: PluginAuthState, preset: CacheRefreshPreset = CacheRuntimePolicy.refreshPreset) =
         serverId.pluginIdOrNull?.let { loadHomeFeed(it, accountScopeKey(authState), preset) }
     fun saveHomeFeed(pluginId: String, accountScopeKey: String, feed: PluginHomeShelfFeed) =
-        engine.save(pluginId, accountScopeKey, homeFeedDescriptor, feed)
+        engine.save(pluginId, accountScopeKey, descriptors.homeFeed, feed)
     fun saveHomeFeed(serverId: ServerId, authState: PluginAuthState, feed: PluginHomeShelfFeed) {
         serverId.pluginIdOrNull?.let { saveHomeFeed(it, accountScopeKey(authState), feed) }
     }
     fun clearHomeFeedSnapshots() = engine.clearSlotAcrossAllPlugins(SnapshotSlot.HOME_FEED)
 
     fun loadDailyRecommendSongs(pluginId: String, accountScopeKey: String, preset: CacheRefreshPreset = CacheRuntimePolicy.refreshPreset) =
-        engine.load(pluginId, accountScopeKey, dailyRecommendSongsDescriptor, preset)
+        engine.load(pluginId, accountScopeKey, descriptors.dailyRecommendSongs, preset)
     fun loadDailyRecommendSongs(serverId: ServerId, authState: PluginAuthState, preset: CacheRefreshPreset = CacheRuntimePolicy.refreshPreset) =
         serverId.pluginIdOrNull?.let { loadDailyRecommendSongs(it, accountScopeKey(authState), preset) }
     fun saveDailyRecommendSongs(pluginId: String, accountScopeKey: String, songs: PluginDailyRecommendSongs) =
-        engine.save(pluginId, accountScopeKey, dailyRecommendSongsDescriptor, songs)
+        engine.save(pluginId, accountScopeKey, descriptors.dailyRecommendSongs, songs)
     fun saveDailyRecommendSongs(serverId: ServerId, authState: PluginAuthState, songs: PluginDailyRecommendSongs) {
         serverId.pluginIdOrNull?.let { saveDailyRecommendSongs(it, accountScopeKey(authState), songs) }
     }
 
     fun loadUserPlaylists(pluginId: String, accountScopeKey: String, preset: CacheRefreshPreset = CacheRuntimePolicy.refreshPreset) =
-        engine.load(pluginId, accountScopeKey, userPlaylistsDescriptor, preset)
+        engine.load(pluginId, accountScopeKey, descriptors.userPlaylists, preset)
     fun loadUserPlaylists(serverId: ServerId, authState: PluginAuthState, preset: CacheRefreshPreset = CacheRuntimePolicy.refreshPreset) =
         serverId.pluginIdOrNull?.let { loadUserPlaylists(it, accountScopeKey(authState), preset) }
     fun saveUserPlaylists(pluginId: String, accountScopeKey: String, page: PluginUserPlaylistsPage) =
-        engine.save(pluginId, accountScopeKey, userPlaylistsDescriptor, page)
+        engine.save(pluginId, accountScopeKey, descriptors.userPlaylists, page)
     fun saveUserPlaylists(serverId: ServerId, authState: PluginAuthState, page: PluginUserPlaylistsPage) {
         serverId.pluginIdOrNull?.let { saveUserPlaylists(it, accountScopeKey(authState), page) }
     }
@@ -228,11 +104,11 @@ class PluginSnapshotCacheStore(
         engine.deleteSlot(pluginId, accountScopeKey, SnapshotSlot.USER_PLAYLISTS)
 
     fun loadSavedAlbums(pluginId: String, accountScopeKey: String, preset: CacheRefreshPreset = CacheRuntimePolicy.refreshPreset) =
-        engine.load(pluginId, accountScopeKey, savedAlbumsDescriptor, preset)
+        engine.load(pluginId, accountScopeKey, descriptors.savedAlbums, preset)
     fun loadSavedAlbums(serverId: ServerId, authState: PluginAuthState, preset: CacheRefreshPreset = CacheRuntimePolicy.refreshPreset) =
         serverId.pluginIdOrNull?.let { loadSavedAlbums(it, accountScopeKey(authState), preset) }
     fun saveSavedAlbums(pluginId: String, accountScopeKey: String, page: PluginCatalogPage<Album>) =
-        engine.save(pluginId, accountScopeKey, savedAlbumsDescriptor, page)
+        engine.save(pluginId, accountScopeKey, descriptors.savedAlbums, page)
     fun saveSavedAlbums(serverId: ServerId, authState: PluginAuthState, page: PluginCatalogPage<Album>) {
         serverId.pluginIdOrNull?.let { saveSavedAlbums(it, accountScopeKey(authState), page) }
     }
@@ -240,11 +116,11 @@ class PluginSnapshotCacheStore(
         engine.deleteSlot(pluginId, accountScopeKey, SnapshotSlot.SAVED_ALBUMS)
 
     fun loadFollowedArtists(pluginId: String, accountScopeKey: String, preset: CacheRefreshPreset = CacheRuntimePolicy.refreshPreset) =
-        engine.load(pluginId, accountScopeKey, followedArtistsDescriptor, preset)
+        engine.load(pluginId, accountScopeKey, descriptors.followedArtists, preset)
     fun loadFollowedArtists(serverId: ServerId, authState: PluginAuthState, preset: CacheRefreshPreset = CacheRuntimePolicy.refreshPreset) =
         serverId.pluginIdOrNull?.let { loadFollowedArtists(it, accountScopeKey(authState), preset) }
     fun saveFollowedArtists(pluginId: String, accountScopeKey: String, page: PluginCatalogPage<Artist>) =
-        engine.save(pluginId, accountScopeKey, followedArtistsDescriptor, page)
+        engine.save(pluginId, accountScopeKey, descriptors.followedArtists, page)
     fun saveFollowedArtists(serverId: ServerId, authState: PluginAuthState, page: PluginCatalogPage<Artist>) {
         serverId.pluginIdOrNull?.let { saveFollowedArtists(it, accountScopeKey(authState), page) }
     }
@@ -252,11 +128,11 @@ class PluginSnapshotCacheStore(
         engine.deleteSlot(pluginId, accountScopeKey, SnapshotSlot.FOLLOWED_ARTISTS)
 
     fun loadLikedSongs(pluginId: String, accountScopeKey: String, preset: CacheRefreshPreset = CacheRuntimePolicy.refreshPreset) =
-        engine.load(pluginId, accountScopeKey, likedSongsDescriptor, preset)
+        engine.load(pluginId, accountScopeKey, descriptors.likedSongs, preset)
     fun loadLikedSongs(serverId: ServerId, authState: PluginAuthState, preset: CacheRefreshPreset = CacheRuntimePolicy.refreshPreset) =
         serverId.pluginIdOrNull?.let { loadLikedSongs(it, accountScopeKey(authState), preset) }
     fun saveLikedSongs(pluginId: String, accountScopeKey: String, page: PluginCatalogPage<Song>) =
-        engine.save(pluginId, accountScopeKey, likedSongsDescriptor, page)
+        engine.save(pluginId, accountScopeKey, descriptors.likedSongs, page)
     fun saveLikedSongs(serverId: ServerId, authState: PluginAuthState, page: PluginCatalogPage<Song>) {
         serverId.pluginIdOrNull?.let { saveLikedSongs(it, accountScopeKey(authState), page) }
     }
@@ -266,21 +142,21 @@ class PluginSnapshotCacheStore(
     }
 
     fun loadLikedSongIds(pluginId: String, accountScopeKey: String, preset: CacheRefreshPreset = CacheRuntimePolicy.refreshPreset) =
-        engine.load(pluginId, accountScopeKey, likedSongIdsDescriptor, preset)
+        engine.load(pluginId, accountScopeKey, descriptors.likedSongIds, preset)
     fun loadLikedSongIds(serverId: ServerId, authState: PluginAuthState, preset: CacheRefreshPreset = CacheRuntimePolicy.refreshPreset) =
         serverId.pluginIdOrNull?.let { loadLikedSongIds(it, accountScopeKey(authState), preset) }
     fun saveLikedSongIds(pluginId: String, accountScopeKey: String, ids: Set<String>) =
-        engine.save(pluginId, accountScopeKey, likedSongIdsDescriptor, ids.toImmutableSet())
+        engine.save(pluginId, accountScopeKey, descriptors.likedSongIds, ids.toImmutableSet())
     fun saveLikedSongIds(serverId: ServerId, authState: PluginAuthState, ids: Set<String>) {
         serverId.pluginIdOrNull?.let { saveLikedSongIds(it, accountScopeKey(authState), ids) }
     }
 
     fun loadSubscribedPodcasts(pluginId: String, accountScopeKey: String, preset: CacheRefreshPreset = CacheRuntimePolicy.refreshPreset) =
-        engine.load(pluginId, accountScopeKey, subscribedPodcastsDescriptor, preset)
+        engine.load(pluginId, accountScopeKey, descriptors.subscribedPodcasts, preset)
     fun loadSubscribedPodcasts(serverId: ServerId, authState: PluginAuthState, preset: CacheRefreshPreset = CacheRuntimePolicy.refreshPreset) =
         serverId.pluginIdOrNull?.let { loadSubscribedPodcasts(it, accountScopeKey(authState), preset) }
     fun saveSubscribedPodcasts(pluginId: String, accountScopeKey: String, page: PluginCatalogPage<Podcast>) =
-        engine.save(pluginId, accountScopeKey, subscribedPodcastsDescriptor, page)
+        engine.save(pluginId, accountScopeKey, descriptors.subscribedPodcasts, page)
     fun saveSubscribedPodcasts(serverId: ServerId, authState: PluginAuthState, page: PluginCatalogPage<Podcast>) {
         serverId.pluginIdOrNull?.let { saveSubscribedPodcasts(it, accountScopeKey(authState), page) }
     }
@@ -290,7 +166,7 @@ class PluginSnapshotCacheStore(
     // ==================== Podcast Episode Resume Progress ====================
 
     fun loadEpisodeResumeMap(pluginId: String, accountScopeKey: String): Map<String, EpisodeResumeProgress> =
-        engine.load(pluginId, accountScopeKey, episodeResumeDescriptor, CacheRuntimePolicy.refreshPreset)?.value ?: emptyMap()
+        engine.load(pluginId, accountScopeKey, descriptors.episodeResume, CacheRuntimePolicy.refreshPreset)?.value ?: emptyMap()
 
     fun loadEpisodeResumeMap(serverId: ServerId, authState: PluginAuthState): Map<String, EpisodeResumeProgress> =
         serverId.pluginIdOrNull?.let { loadEpisodeResumeMap(it, accountScopeKey(authState)) } ?: emptyMap()
@@ -302,7 +178,7 @@ class PluginSnapshotCacheStore(
     ): Map<String, EpisodeResumeProgress> = engine.mutate(
         pluginId = pluginId,
         accountScopeKey = accountScopeKey,
-        descriptor = episodeResumeDescriptor,
+        descriptor = descriptors.episodeResume,
         defaultValue = LinkedHashMap(),
     ) { existing ->
         val merged = LinkedHashMap<String, EpisodeResumeProgress>(existing.size + 1)
@@ -322,10 +198,39 @@ class PluginSnapshotCacheStore(
     ): Map<String, EpisodeResumeProgress> =
         serverId.pluginIdOrNull?.let { saveEpisodeResumeProgress(it, accountScopeKey(authState), progress) } ?: emptyMap()
 
+    internal fun saveEpisodeResumeMap(
+        pluginId: String,
+        accountScopeKey: String,
+        progressByEpisodeId: Map<String, EpisodeResumeProgress>,
+    ) {
+        engine.save(pluginId, accountScopeKey, descriptors.episodeResume, LinkedHashMap(progressByEpisodeId))
+    }
+
+    /**
+     * Migrates persistent user state (`RECENT_COLLECTIONS` and `EPISODE_RESUME`) from
+     * [fromScopeKey] to [targetScopeKey] (e.g. same-account `nickname` -> `account.id` upgrade).
+     */
+    fun migrateScopePersistentState(
+        pluginId: String,
+        fromScopeKey: String,
+        targetScopeKey: String,
+    ): Boolean = migrateScopePersistentStateInternal(
+        pluginId = pluginId,
+        fromScopeKey = fromScopeKey,
+        targetScopeKey = targetScopeKey,
+        adoptionLocks = recentAdoptionLocks,
+        loadRecentSnapshot = ::loadRecentCollectionsSnapshot,
+        saveRecentMerged = ::saveRecentCollections,
+        deleteRecentSlot = { id, scope -> engine.deleteSlot(id, scope, SnapshotSlot.RECENT_COLLECTIONS) },
+        loadEpisodeResume = ::loadEpisodeResumeMap,
+        saveEpisodeResumeMerged = ::saveEpisodeResumeMap,
+        deleteEpisodeResumeSlot = { id, scope -> engine.deleteSlot(id, scope, SnapshotSlot.EPISODE_RESUME) },
+    )
+
     // ==================== Recently Played Collections ====================
 
     fun loadRecentCollectionsSnapshot(pluginId: String, accountScopeKey: String): CachedPluginSnapshot<ImmutableList<PluginShelfItem>>? =
-        engine.load(pluginId, accountScopeKey, recentCollectionsDescriptor, CacheRuntimePolicy.refreshPreset)
+        engine.load(pluginId, accountScopeKey, descriptors.recentCollections, CacheRuntimePolicy.refreshPreset)
 
     /**
      * Adopts any [SnapshotSlot.RECENT_COLLECTIONS] records written into provisional cold-start
@@ -360,12 +265,12 @@ class PluginSnapshotCacheStore(
         items: List<PluginShelfItem>,
     ): ImmutableList<PluginShelfItem> {
         val deduped = dedupeRecentCollections(items)
-        engine.save(pluginId, accountScopeKey, recentCollectionsDescriptor, deduped)
+        engine.save(pluginId, accountScopeKey, descriptors.recentCollections, deduped)
         return deduped
     }
 
     fun recordRecentCollection(pluginId: String, accountScopeKey: String, item: PluginShelfItem): ImmutableList<PluginShelfItem> =
-        engine.mutate(pluginId, accountScopeKey, recentCollectionsDescriptor, persistentListOf(), strictSegments = true) { existing ->
+        engine.mutate(pluginId, accountScopeKey, descriptors.recentCollections, persistentListOf(), strictSegments = true) { existing ->
             prependRecentCollection(existing, item) to true
         }
 
@@ -396,7 +301,7 @@ class PluginSnapshotCacheStore(
     fun removeRecentCollection(pluginId: String, accountScopeKey: String, kind: String, id: String): ImmutableList<PluginShelfItem> {
         val normalizedKind = kind.trim().lowercase(Locale.ROOT).removeSuffix(":")
         val targetKey = if (normalizedKind.isEmpty() || id.startsWith("$normalizedKind:")) id else "$normalizedKind:$id"
-        return engine.mutate(pluginId, accountScopeKey, recentCollectionsDescriptor, persistentListOf(), strictSegments = true) { existing ->
+        return engine.mutate(pluginId, accountScopeKey, descriptors.recentCollections, persistentListOf(), strictSegments = true) { existing ->
             val updated = existing.filterNot { recentCollectionKey(it) == targetKey }.toImmutableList()
             updated to (updated.size != existing.size)
         }
@@ -417,11 +322,31 @@ class PluginSnapshotCacheStore(
     fun countEntriesForPlugin(pluginId: String): Int = engine.countEntriesForPlugin(pluginId)
 
     fun clearSnapshotCache(serverId: ServerId? = null): Long =
-        if (serverId == null) engine.clearAll() else (serverId.pluginIdOrNull?.let(::clearPlugin) ?: 0L)
+        if (serverId == null) {
+            engine.clearAll(includePersistent = false)
+        } else {
+            serverId.pluginIdOrNull?.let(::clearPluginVolatileCaches) ?: 0L
+        }
 
-    fun clearPlugin(pluginId: String): Long = engine.clearPlugin(pluginId)
+    fun clearVolatileCaches(): Long = engine.clearAll(includePersistent = false)
 
-    fun clearScope(pluginId: String, accountScopeKey: String): Long = engine.clearScope(pluginId, accountScopeKey)
+    fun clearPluginVolatileCaches(pluginId: String): Long =
+        engine.clearPlugin(pluginId, includePersistent = false)
+
+    fun clearScopeVolatileCaches(pluginId: String, accountScopeKey: String): Long =
+        engine.clearScope(pluginId, accountScopeKey, includePersistent = false)
+
+    fun deletePluginData(pluginId: String): Long =
+        engine.clearPlugin(pluginId, includePersistent = true)
+
+    fun clearPlugin(pluginId: String, includePersistent: Boolean = false): Long =
+        engine.clearPlugin(pluginId, includePersistent = includePersistent)
+
+    fun clearScope(
+        pluginId: String,
+        accountScopeKey: String,
+        includePersistent: Boolean = false,
+    ): Long = engine.clearScope(pluginId, accountScopeKey, includePersistent = includePersistent)
 
     internal fun sanitizePayloadJson(raw: String?): String? =
         PluginPayloadSanitizer.sanitize(
@@ -432,10 +357,15 @@ class PluginSnapshotCacheStore(
 
     companion object {
         const val SNAPSHOT_DIR_NAME: String = "plugin_snapshots"
+        const val PERSISTENT_STATE_DIR_NAME: String = "plugin_user_state"
+        private const val FALLBACK_PERSISTENT_SUBDIR_NAME: String = "@user_state"
         const val MAX_RECENT_COLLECTIONS: Int = 24
         const val MAX_EPISODE_RESUME_ENTRIES: Int = 200
         private const val MAX_SNAPSHOT_PAYLOAD_CHARS: Int = 16_384
         private const val MAX_PAYLOAD_ARRAY_ELEMENTS: Int = 16
+
+        internal fun defaultPersistentRootDir(cacheRootDir: File): File =
+            File(cacheRootDir, FALLBACK_PERSISTENT_SUBDIR_NAME)
 
         fun accountScopeKey(loggedIn: Boolean, accountId: String?): String {
             val normalizedAccount = if (loggedIn) {

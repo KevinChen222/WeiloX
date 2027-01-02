@@ -61,6 +61,7 @@ import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
+import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
@@ -535,21 +536,14 @@ internal fun LazyGridScope.pluginCustomLibrarySectionGridItems(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
+                            val rowInteraction = remember { MutableInteractionSource() }
+                            val rowIndication = amTrackRowPressIndication()
                             Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(AmHardwareShapes.ListThumb)
-                                    .weiloTrackRowPressFeedback(shape = AmHardwareShapes.ListThumb)
-                                    .amContextMenuAnchorTrigger(
-                                        onTap = {
-                                            if (section.itemType == PluginItemType.PODCAST_EPISODE || song.isPodcastEpisode) {
-                                                onPlayPodcastEpisode(song)
-                                            } else {
-                                                onPlaySongsAtIndex(tracks, index, false)
-                                            }
-                                        },
-                                        onOpenMenu = openMenu,
-                                    )
+                                modifier = Modifier.weight(1f).clip(AmHardwareShapes.ListThumb)
+                                    .clickable(interactionSource = rowInteraction, indication = rowIndication) {
+                                        if (section.itemType == PluginItemType.PODCAST_EPISODE || song.isPodcastEpisode) onPlayPodcastEpisode(song)
+                                        else onPlaySongsAtIndex(tracks, index, false)
+                                    }
                                     .padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),

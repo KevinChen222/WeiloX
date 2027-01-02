@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,7 +31,6 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
-import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import androidx.compose.runtime.Composable
@@ -68,7 +68,6 @@ import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.RegisterAutomationScrollContainer
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
-import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
@@ -79,6 +78,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
+import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
@@ -694,63 +694,57 @@ fun LibrarySongsScreen(
                         onAddToPlaylist = { playlistActions.add(listOf(song)) },
                         modifier = Modifier.padding(end = indexBarReserve),
                     ) {
+                        val rowInteraction = remember { MutableInteractionSource() }
+                        val rowIndication = amTrackRowPressIndication(tint = colors.labelPrimary, alpha = 0.11f)
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("library_song_row_${song.id}")
-                                .weiloTrackRowPressFeedback(
-                                    shape = AmShapes.ArtworkCard,
-                                    tint = colors.labelPrimary,
-                                    alpha = 0.11f,
-                                )
-                                .amContextMenuAnchorTrigger(
-                                    onTap = {
-                                        haptics.tick()
-                                        launchPlaybackWindow(
-                                            targetIndex = index,
-                                            targetSong = song,
-                                            shuffle = false,
-                                        )
-                                    },
-                                    onOpenMenu = { anchorY, anchorBounds -> openSongMenu(anchorY, anchorBounds) },
-                                )
-                                .padding(start = rowStartPadding, end = rowEndPadding, top = 8.dp, bottom = 8.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("library_song_row_${song.id}").padding(start = rowStartPadding, end = rowEndPadding),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            AmCoverArtwork(
-                                request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
-                                contentDescription = song.title,
-                                shape = AmShapes.ArtworkThumb,
-                                deferColdLoad = isNavTransitioning,
-                                modifier = Modifier.size(44.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = song.title,
-                                    style = AmTheme.typography.body.copy(
-                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                    ),
-                                    color = if (isCurrent) colors.brandText else colors.labelPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                            Row(
+                                modifier = Modifier.weight(1f).clip(AmShapes.ArtworkCard)
+                                    .clickable(interactionSource = rowInteraction, indication = rowIndication) {
+                                        haptics.tick()
+                                        launchPlaybackWindow(targetIndex = index, targetSong = song, shuffle = false)
+                                    }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                AmCoverArtwork(
+                                    request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
+                                    contentDescription = song.title,
+                                    shape = AmShapes.ArtworkThumb,
+                                    deferColdLoad = isNavTransitioning,
+                                    modifier = Modifier.size(44.dp),
                                 )
-                                Text(
-                                    text = subtitle,
-                                    style = AmTheme.typography.caption1,
-                                    color = colors.labelSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (isCurrent) {
-                                AmNowPlayingEqualizerBars(isPlaying = isPlaying)
-                            } else if (song.durationMs > 0L) {
-                                Text(
-                                    text = formatPlayerTime(song.durationMs),
-                                    style = AmTheme.typography.caption1.tabularNumbers,
-                                    color = colors.labelTertiary,
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = song.title,
+                                        style = AmTheme.typography.body.copy(
+                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                        ),
+                                        color = if (isCurrent) colors.brandText else colors.labelPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = subtitle,
+                                        style = AmTheme.typography.caption1,
+                                        color = colors.labelSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (isCurrent) {
+                                    AmNowPlayingEqualizerBars(isPlaying = isPlaying)
+                                } else if (song.durationMs > 0L) {
+                                    Text(
+                                        text = formatPlayerTime(song.durationMs),
+                                        style = AmTheme.typography.caption1.tabularNumbers,
+                                        color = colors.labelTertiary,
+                                    )
+                                }
                             }
                             val moreActionsLabel = stringResource(R.string.bm_more_actions)
                             AmTrackMoreButton(
