@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "id": "weilox.navidrome",
   "name": "@i18n:plugin.name",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "author": "WeiloX",
   "description": "@i18n:plugin.description",
   "kind": "primary",
@@ -77,6 +77,30 @@
       "name": "@i18n:var.musicFolderId.name",
       "hint": "@i18n:var.musicFolderId.hint",
       "type": "text"
+    },
+    {
+      "key": "animatedArtworkMode",
+      "name": "@i18n:var.animatedArtworkMode.name",
+      "hint": "@i18n:var.animatedArtworkMode.hint",
+      "type": "select",
+      "options": [
+        { "value": "auto", "label": "@i18n:var.animatedArtworkMode.auto" },
+        { "value": "custom_endpoint", "label": "@i18n:var.animatedArtworkMode.customEndpoint" },
+        { "value": "off", "label": "@i18n:var.animatedArtworkMode.off" }
+      ]
+    },
+    {
+      "key": "animatedArtworkPath",
+      "name": "@i18n:var.animatedArtworkPath.name",
+      "hint": "@i18n:var.animatedArtworkPath.hint",
+      "type": "text"
+    },
+    {
+      "key": "animatedArtworkToken",
+      "name": "@i18n:var.animatedArtworkToken.name",
+      "hint": "@i18n:var.animatedArtworkToken.hint",
+      "type": "password",
+      "secret": true
     }
   ]
 }

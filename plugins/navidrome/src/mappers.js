@@ -19,6 +19,12 @@ function nonBlankString(val) {
   return s.length > 0 ? s : null;
 }
 
+function httpUrlString(val) {
+  const s = nonBlankString(val);
+  if (!s || !/^https?:\/\//i.test(s)) return null;
+  return s;
+}
+
 function idString(val) {
   if (val === undefined || val === null || typeof val === "boolean") return null;
   if (typeof val === "number") {
@@ -555,6 +561,26 @@ function mapAlbum(dto) {
   const mbid = nonBlankString(dto.musicBrainzId);
   if (mbid) out.musicBrainzId = mbid;
 
+  const animatedUrlFields = [
+    "animatedCoverUrl",
+    "animatedArtworkUrl",
+    "tallVideoUrl",
+    "tallUrl",
+    "portraitVideoUrl",
+    "squareVideoUrl",
+    "squareUrl",
+    "videoCoverUrl",
+    "motionCoverUrl",
+    "previewFrameUrl",
+    "previewUrl",
+    "posterUrl"
+  ];
+  for (let i = 0; i < animatedUrlFields.length; i++) {
+    const field = animatedUrlFields[i];
+    const url = httpUrlString(dto[field]);
+    if (url) out[field] = url;
+  }
+
   return out;
 }
 
@@ -892,6 +918,7 @@ function mapStarredItems(dto) {
 
 const exported = {
   nonBlankString,
+  httpUrlString,
   idString,
   parseIsoTimestampMs,
   toNormalizedReleaseDate,
