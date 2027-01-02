@@ -29,7 +29,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
@@ -73,17 +72,19 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidmenu.LocalLiquidMenuDragSession
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
-import com.amplayer.navidrome.core.model.AudioQualityBadge
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.AlbumWithSongs
 import com.amplayer.navidrome.ui.album.ALBUM_CONTENT_HORIZONTAL_PADDING
 import com.amplayer.navidrome.ui.album.ALBUM_HERO_COVER_WIDTH_FRACTION
+import com.amplayer.navidrome.ui.album.AlbumDetailCollectionActions
 import com.amplayer.navidrome.ui.album.AlbumDetailFooterBlock
 import com.amplayer.navidrome.ui.album.AlbumDetailNonContentStatusBlock
 import com.amplayer.navidrome.ui.album.AlbumDetailRefreshErrorBanner
 import com.amplayer.navidrome.ui.album.AlbumDetailTopBar
 import com.amplayer.navidrome.ui.album.AlbumDiscHeader
+import com.amplayer.navidrome.ui.album.AlbumDownloadState
+import com.amplayer.navidrome.ui.album.AlbumHeroPresentationState
 import com.amplayer.navidrome.ui.album.AlbumHeroSection
 import com.amplayer.navidrome.ui.album.AlbumSongsPaginationFooter
 import com.amplayer.navidrome.ui.album.AlbumTrackRowIdentity
@@ -102,14 +103,17 @@ import com.amplayer.navidrome.ui.artwork.rememberAlbumDetailScrollOffsetProvider
 import com.amplayer.navidrome.ui.artwork.resolveAlbumBackdropWithAnimatedHandoff
 import com.amplayer.navidrome.ui.artwork.resolveAlbumDetailInkPalette
 import com.amplayer.navidrome.ui.common.DetailLazyListPrefetchEffect
+import com.amplayer.navidrome.ui.common.DetailPaginationState
+import com.amplayer.navidrome.ui.common.DetailPlaybackState
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.NativeArtworkViewerOverlay
 import com.amplayer.navidrome.ui.common.NativeArtworkViewerTarget
 import com.amplayer.navidrome.ui.common.NoOpSongActions
+import com.amplayer.navidrome.ui.common.SongActions
 import com.amplayer.navidrome.ui.navigation.ALBUM_BACKDROP_CROSSFADE_GATE_TIMEOUT_MS
 import com.amplayer.navidrome.ui.navigation.ALBUM_PALETTE_GATE_TIMEOUT_MS
-import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
+import com.amplayer.navidrome.ui.navigation.DetailZoomTransitionState
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomHeroPreview
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomSuppressDynamicStageBacking
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
@@ -119,11 +123,8 @@ import com.amplayer.navidrome.ui.navigation.isAlbumListSettledAtTop
 import com.amplayer.navidrome.ui.navigation.resolveAlbumDetailBackdropFreezeState
 import com.amplayer.navidrome.ui.navigation.shouldHoldColdAlbumBackdropGate
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
-import com.amplayer.navidrome.ui.plugin.PluginAuthTab
-import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
+import com.amplayer.navidrome.ui.plugin.DetailLoadStatusState
 import kotlinx.collections.immutable.ImmutableList
-import kotlinx.collections.immutable.ImmutableSet
-import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -145,48 +146,40 @@ import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 fun AlbumDetailScreen(
     albumSummary: Album?,
     albumDetail: AlbumWithSongs?,
-    isLoading: Boolean,
-    errorMessage: String? = null,
-    errorRemediation: PluginErrorRemediation? = null,
-    onRetry: (() -> Unit)? = null,
-    onOpenPluginAuth: ((PluginAuthTab?) -> Unit)? = null,
-    hasMoreSongs: Boolean = false,
-    isLoadingMoreSongs: Boolean = false,
-    loadMoreSongsError: String? = null,
-    onLoadMoreSongs: (() -> Unit)? = null,
-    currentPlayingSongId: String?,
-    isPlaying: Boolean,
+    loadStatus: DetailLoadStatusState = DetailLoadStatusState(),
+    pagination: DetailPaginationState = DetailPaginationState(),
+    playbackState: DetailPlaybackState = DetailPlaybackState(),
     onBack: () -> Unit,
-    onPlayAlbum: (Album, List<Song>, startIndex: Int, shuffle: Boolean) -> Unit,
-    onPlaySingleSongOnly: ((Song) -> Unit)? = LocalSongActions.current.takeUnless { it === NoOpSongActions }?.let { it::playSingleSongOnly },
-    onPlayNext: (Song) -> Unit = LocalSongActions.current::playNext,
-    onPlayLater: (Song) -> Unit = LocalSongActions.current::playLater,
-    onToggleStar: (Song) -> Unit = LocalSongActions.current::toggleStar,
-    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit = LocalSongActions.current::goToArtists,
-    onShowMediaInfo: (Song) -> Unit = LocalSongActions.current::showMediaInfo,
-    offlineMode: Boolean = false,
-    downloadedSongIds: ImmutableSet<String> = persistentSetOf(),
-    onDownloadAlbum: ((Album, List<Song>) -> Unit)? = null,
-    onDownloadSong: ((Song) -> Unit)? = LocalSongActions.current.takeUnless { it === NoOpSongActions }?.let { it::downloadSong },
-    onToggleFavoriteAlbum: ((Album) -> Unit)? = null,
-    onPlayAlbumNext: ((List<Song>) -> Unit)? = null,
-    onPlayAlbumLater: ((List<Song>) -> Unit)? = null,
-    onOpenLyricsShare: ((Song) -> Unit)? = null,
+    collectionActions: AlbumDetailCollectionActions,
+    songActions: SongActions = LocalSongActions.current,
+    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit = songActions::goToArtists,
+    downloadState: AlbumDownloadState = AlbumDownloadState(),
+    heroPresentation: AlbumHeroPresentationState = AlbumHeroPresentationState(),
+    zoomTransition: DetailZoomTransitionState = DetailZoomTransitionState(),
     handleSystemBack: Boolean = true,
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
-    albumDescription: String? = null,
-    albumQualityBadge: AudioQualityBadge? = null,
-    isZoomTransitioning: Boolean = false,
-    hideHeroArtworkProvider: (() -> Boolean)? = null,
-    hideHeroShadowProvider: (() -> Boolean)? = null,
-    topChromeAlphaProvider: (() -> Float)? = null,
-    onHeroArtworkLocalBoundsChanged: ((Rect) -> Unit)? = null,
-    zoomController: AlbumZoomController? = null,
-    heroShadowStrengthProvider: () -> Float = {
-        zoomController?.let { computeAlbumHeroShadowStrength(it.progress) } ?: 1f
-    },
     modifier: Modifier = Modifier,
 ) {
+    val (isLoading, errorMessage, errorRemediation, onRetry, onOpenPluginAuth) = loadStatus
+    val (hasMoreSongs, isLoadingMoreSongs, loadMoreSongsError, onLoadMoreSongs) = pagination
+    val (currentPlayingSongId, isPlaying) = playbackState
+    val (onPlayAlbum, onToggleFavoriteAlbum, onPlayAlbumNext, onPlayAlbumLater, onOpenLyricsShare) = collectionActions
+    val (offlineMode, downloadedSongIds, onDownloadAlbum, onDownloadSong) = downloadState
+    val (albumDescription, albumQualityBadge) = heroPresentation
+    val (
+        isZoomTransitioning,
+        hideHeroArtworkProvider,
+        hideHeroShadowProvider,
+        topChromeAlphaProvider,
+        onHeroArtworkLocalBoundsChanged,
+        zoomController,
+        customHeroShadowStrengthProvider,
+    ) = zoomTransition
+    val onPlaySingleSongOnly = resolveAlbumSingleSongPlayCallback(songActions)
+    val heroShadowStrengthProvider: () -> Float = customHeroShadowStrengthProvider ?: remember(zoomController) {
+        { zoomController?.let { computeAlbumHeroShadowStrength(it.progress) } ?: 1f }
+    }
+
     if (handleSystemBack) {
         BackHandler(onBack = onBack)
     }
@@ -656,13 +649,13 @@ fun AlbumDetailScreen(
                                             playlistActions = playlistActions,
                                             onPlay = { onPlayAlbum(album, songs, targetIndex, false) },
                                             onPlaySingleSongOnly = onPlaySingleSongOnly,
-                                            onPlayNext = onPlayNext,
-                                            onPlayLater = onPlayLater,
-                                            onToggleStar = onToggleStar,
+                                            onPlayNext = songActions::playNext,
+                                            onPlayLater = songActions::playLater,
+                                            onToggleStar = songActions::toggleStar,
                                             onDownloadSong = onDownloadSong,
                                             onScrollToTop = { coroutineScope.launch { listState.animateScrollToItem(0) } },
                                             onGoToArtists = onGoToArtists,
-                                            onShowMediaInfo = onShowMediaInfo,
+                                            onShowMediaInfo = songActions::showMediaInfo,
                                             onOpenLyricsShare = onOpenLyricsShare,
                                             trackNumberSlotWidth = trackNumberSlotWidth,
                                         )
@@ -707,7 +700,7 @@ fun AlbumDetailScreen(
                 pinnedTitleAlphaState = pinnedTitleAlphaState, topChromeAlphaProvider = topChromeAlphaProvider,
                 activeGlassBackdrop = activeGlassBackdrop, appMenuBackdrop = appMenuBackdrop, glassTier = glassTier,
                 contextMenu = contextMenu, toastController = toastController, playlistActions = playlistActions,
-                onBack = onBack, onPlayNext = onPlayNext, onPlayLater = onPlayLater, onPlayAlbumNext = onPlayAlbumNext,
+                onBack = onBack, onPlayNext = songActions::playNext, onPlayLater = songActions::playLater, onPlayAlbumNext = onPlayAlbumNext,
                 onPlayAlbumLater = onPlayAlbumLater, onDownloadAlbum = onDownloadAlbum,
                 onToggleFavoriteAlbum = onToggleFavoriteAlbum, onGoToArtists = onGoToArtists,
             )
@@ -836,5 +829,9 @@ internal fun computeAlbumTopScrimAlpha(
     val safeRamp = if (rampPx.isFinite() && rampPx > 1f) rampPx else 1f
     return (effectiveOffset / safeRamp).coerceIn(0f, 1f)
 }
+
+internal fun resolveAlbumSingleSongPlayCallback(
+    songActions: SongActions,
+): ((Song) -> Unit)? = songActions.takeUnless { it === NoOpSongActions }?.let { it::playSingleSongOnly }
 
 internal const val ALBUM_LOAD_MORE_PREFETCH_THRESHOLD: Int = 15

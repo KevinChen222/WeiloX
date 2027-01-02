@@ -61,9 +61,13 @@ import com.amplayer.navidrome.core.model.AlbumWithSongs
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.ui.AlbumDetailScreen
 import com.amplayer.navidrome.ui.PlaylistDetailScreen
+import com.amplayer.navidrome.ui.album.AlbumDetailCollectionActions
 import com.amplayer.navidrome.ui.common.AmTrackMoreButtonDefaults
+import com.amplayer.navidrome.ui.common.DetailPlaybackState
+import com.amplayer.navidrome.ui.common.SongActions
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.playlists.PlaylistActions
+import com.amplayer.navidrome.ui.plugin.DetailLoadStatusState
 import kotlin.math.abs
 import kotlinx.collections.immutable.toImmutableList
 import org.junit.Assert.assertEquals
@@ -101,16 +105,17 @@ class TrackMoreButtonAccessibilityUiTest {
                     AlbumDetailScreen(
                         albumSummary = albumDetail.album,
                         albumDetail = albumDetail,
-                        isLoading = false,
-                        currentPlayingSongId = "sg-3",
-                        isPlaying = true,
+                        loadStatus = DetailLoadStatusState(isLoading = false),
+                        playbackState = DetailPlaybackState(currentPlayingSongId = "sg-3", isPlaying = true),
                         onBack = {},
-                        onPlayAlbum = { _, _, _, _ -> playAlbumCalls += 1 },
-                        onPlayNext = { playNextSongs += it.id },
-                        onPlayLater = {},
-                        onToggleStar = {},
-                        onGoToArtists = { _, _ -> },
-                        onShowMediaInfo = {},
+                        collectionActions = AlbumDetailCollectionActions(
+                            onPlayAlbum = { _, _, _, _ -> playAlbumCalls += 1 },
+                        ),
+                        songActions = object : SongActions {
+                            override fun playNext(song: Song) {
+                                playNextSongs += song.id
+                            }
+                        },
                         handleSystemBack = false,
                     )
                 }
@@ -231,17 +236,15 @@ class TrackMoreButtonAccessibilityUiTest {
                     PlaylistDetailScreen(
                         playlistSummary = playlistDetail.playlist,
                         playlistDetail = playlistDetail,
-                        isLoading = false,
-                        currentPlayingSongId = "sg-3",
-                        isPlaying = true,
+                        loadStatus = DetailLoadStatusState(isLoading = false),
+                        playbackState = DetailPlaybackState(currentPlayingSongId = "sg-3", isPlaying = true),
                         onBack = {},
                         onPlayPlaylist = { _, _, _, _ -> playPlaylistCalls += 1 },
-                        onPlayNext = { playNextSongs += it.id },
-                        onPlayLater = {},
-                        onToggleStar = {},
-                        onGoToAlbum = { _, _ -> },
-                        onGoToArtists = { _, _ -> },
-                        onShowMediaInfo = {},
+                        songActions = object : SongActions {
+                            override fun playNext(song: Song) {
+                                playNextSongs += song.id
+                            }
+                        },
                         handleSystemBack = false,
                     )
                 }

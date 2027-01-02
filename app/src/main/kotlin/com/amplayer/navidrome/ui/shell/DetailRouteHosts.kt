@@ -24,20 +24,30 @@ import com.amplayer.navidrome.ui.ArtistDetailScreen
 import com.amplayer.navidrome.ui.LibraryBrowseViewModel
 import com.amplayer.navidrome.ui.PlayerSheetState
 import com.amplayer.navidrome.ui.PlaylistDetailScreen
+import com.amplayer.navidrome.ui.PodcastDetailActions
 import com.amplayer.navidrome.ui.PodcastDetailScreen
+import com.amplayer.navidrome.ui.PodcastEpisodeDisplayState
+import com.amplayer.navidrome.ui.PodcastSubscribeState
 import com.amplayer.navidrome.ui.UiSettingsViewModel
+import com.amplayer.navidrome.ui.album.AlbumDetailCollectionActions
+import com.amplayer.navidrome.ui.album.AlbumDownloadState
+import com.amplayer.navidrome.ui.album.AlbumHeroPresentationState
 import com.amplayer.navidrome.ui.artist.ArtistDetailActions
 import com.amplayer.navidrome.ui.artist.ArtistDetailAlbumsPaginationState
 import com.amplayer.navidrome.ui.artist.ArtistDetailContentState
 import com.amplayer.navidrome.ui.artist.ArtistDetailSongsState
+import com.amplayer.navidrome.ui.common.DetailPaginationState
+import com.amplayer.navidrome.ui.common.DetailPlaybackState
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
 import com.amplayer.navidrome.ui.navigation.BrowseDetailScrollStates
 import com.amplayer.navidrome.ui.navigation.BrowseNavigator
+import com.amplayer.navidrome.ui.navigation.DetailZoomTransitionState
 import com.amplayer.navidrome.ui.player.PlayerSourceProbeViewModel
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
+import com.amplayer.navidrome.ui.plugin.DetailLoadStatusState
 import com.amplayer.navidrome.ui.plugin.withPluginLikedOverlay
 import com.amplayer.navidrome.ui.rememberAlbumQualityBadge
 import kotlinx.collections.immutable.ImmutableList
@@ -98,47 +108,38 @@ internal fun AlbumDetailRouteHost(
     )
 
     AlbumDetailScreen(
-        albumSummary = albumRouteState.summary,
-        albumDetail = effectiveAlbumDetail,
-        isLoading = albumRouteState.isLoading,
-        errorMessage = albumRouteState.errorMessage,
-        errorRemediation = albumRouteState.errorRemediation,
-        onRetry = { libraryBrowseViewModel.refreshAlbumRoute(serverId, albumId) },
-        onOpenPluginAuth = if (serverId.isPluginId) {
-            { tab ->
-                pluginAuthLauncher?.open(
-                    initialTab = tab,
-                    serverId = serverId,
-                    onAuthChanged = { libraryBrowseViewModel.refreshAlbumRoute(serverId, albumId) },
-                )
-            }
-        } else {
-            null
-        },
-        hasMoreSongs = serverId.isPluginId && albumPagination.hasMoreSongs,
-        isLoadingMoreSongs = serverId.isPluginId && albumPagination.isLoadingMoreSongs,
-        loadMoreSongsError = if (serverId.isPluginId) albumPagination.songsLoadMoreError else null,
-        onLoadMoreSongs = if (serverId.isPluginId) { { libraryBrowseViewModel.loadMorePluginAlbumSongs(serverId, albumId) } } else null,
-        currentPlayingSongId = trackIndicator.songId,
-        isPlaying = trackIndicator.isPlaying,
+        albumSummary = albumRouteState.summary, albumDetail = effectiveAlbumDetail,
+        loadStatus = DetailLoadStatusState(
+            isLoading = albumRouteState.isLoading, errorMessage = albumRouteState.errorMessage, errorRemediation = albumRouteState.errorRemediation,
+            onRetry = { libraryBrowseViewModel.refreshAlbumRoute(serverId, albumId) },
+            onOpenPluginAuth = if (serverId.isPluginId) { { tab -> pluginAuthLauncher?.open(initialTab = tab, serverId = serverId, onAuthChanged = { libraryBrowseViewModel.refreshAlbumRoute(serverId, albumId) }) } } else null,
+        ),
+        pagination = DetailPaginationState(
+            hasMore = serverId.isPluginId && albumPagination.hasMoreSongs, isLoadingMore = serverId.isPluginId && albumPagination.isLoadingMoreSongs,
+            loadMoreError = if (serverId.isPluginId) albumPagination.songsLoadMoreError else null,
+            onLoadMore = if (serverId.isPluginId) { { libraryBrowseViewModel.loadMorePluginAlbumSongs(serverId, albumId) } } else null,
+        ),
+        playbackState = DetailPlaybackState(currentPlayingSongId = trackIndicator.songId, isPlaying = trackIndicator.isPlaying),
         onBack = onBack,
-        onPlayAlbum = libraryBrowseViewModel::playAlbum,
+        collectionActions = AlbumDetailCollectionActions(
+            onPlayAlbum = libraryBrowseViewModel::playAlbum,
+            onToggleFavoriteAlbum = if (canFavoriteAlbum) libraryBrowseViewModel::toggleFavoriteAlbum else null,
+            onPlayAlbumNext = libraryBrowseViewModel::playAlbumNext, onPlayAlbumLater = libraryBrowseViewModel::playAlbumLater,
+        ),
         onGoToArtists = onGoToArtists,
-        offlineMode = offlineMode, downloadedSongIds = downloadedSongIds,
-        onDownloadAlbum = if (canDownloadAlbum) downloadsViewModel::downloadAlbum else null,
-        onDownloadSong = if (canDownloadAlbum) downloadsViewModel::downloadSong else null,
-        onToggleFavoriteAlbum = if (canFavoriteAlbum) libraryBrowseViewModel::toggleFavoriteAlbum else null,
-        onPlayAlbumNext = libraryBrowseViewModel::playAlbumNext,
-        onPlayAlbumLater = libraryBrowseViewModel::playAlbumLater,
+        downloadState = AlbumDownloadState(
+            offlineMode = offlineMode, downloadedSongIds = downloadedSongIds,
+            onDownloadAlbum = if (canDownloadAlbum) downloadsViewModel::downloadAlbum else null,
+            onDownloadSong = if (canDownloadAlbum) downloadsViewModel::downloadSong else null,
+        ),
+        heroPresentation = AlbumHeroPresentationState(
+            albumDescription = effectiveAlbumDetail?.album?.description ?: albumRouteState.summary?.description, albumQualityBadge = albumQualityBadge,
+        ),
+        zoomTransition = DetailZoomTransitionState(
+            isZoomTransitioning = isZoomTransitioning, hideHeroArtworkProvider = hideHeroArtworkProvider, hideHeroShadowProvider = hideHeroShadowProvider,
+            topChromeAlphaProvider = topChromeAlphaProvider, onHeroArtworkLocalBoundsChanged = onHeroArtworkLocalBoundsChanged, zoomController = zoomController,
+        ),
         handleSystemBack = false, onScrollMinimizedChanged = navState::updateDockMinimized,
-        albumDescription = effectiveAlbumDetail?.album?.description ?: albumRouteState.summary?.description,
-        albumQualityBadge = albumQualityBadge,
-        isZoomTransitioning = isZoomTransitioning,
-        hideHeroArtworkProvider = hideHeroArtworkProvider,
-        hideHeroShadowProvider = hideHeroShadowProvider,
-        topChromeAlphaProvider = topChromeAlphaProvider,
-        onHeroArtworkLocalBoundsChanged = onHeroArtworkLocalBoundsChanged,
-        zoomController = zoomController,
     )
 }
 
@@ -341,41 +342,22 @@ internal fun PlaylistDetailRouteHost(
     val playlistActions = LocalPlaylistActions.current
 
     PlaylistDetailScreen(
-        playlistSummary = playlistRouteState.summary,
-        playlistDetail = effectivePlaylistDetail,
-        isLoading = playlistRouteState.isLoading,
-        currentPlayingSongId = trackIndicator.songId,
-        isPlaying = trackIndicator.isPlaying,
-        onBack = navigator::popRoute,
-        onPlayPlaylist = libraryBrowseViewModel::playPlaylist,
+        playlistSummary = playlistRouteState.summary, playlistDetail = effectivePlaylistDetail,
+        loadStatus = DetailLoadStatusState(
+            isLoading = playlistRouteState.isLoading, errorMessage = playlistRouteState.errorMessage, errorRemediation = playlistRouteState.errorRemediation,
+            onRetry = { libraryBrowseViewModel.refreshPlaylistRoute(serverId, playlistId) },
+            onOpenPluginAuth = if (serverId.isPluginId) { { tab -> pluginAuthLauncher?.open(initialTab = tab, serverId = serverId, onAuthChanged = { libraryBrowseViewModel.refreshPlaylistRoute(serverId, playlistId) }) } } else null,
+        ),
+        playbackState = DetailPlaybackState(currentPlayingSongId = trackIndicator.songId, isPlaying = trackIndicator.isPlaying),
+        onBack = navigator::popRoute, onPlayPlaylist = libraryBrowseViewModel::playPlaylist,
         onRemoveSongFromPlaylist = playlistActions::removeFromPlaylist,
-        pluginMutations = pluginMutations,
-        trackDownloadState = trackDownloadState,
-        errorMessage = playlistRouteState.errorMessage,
-        errorRemediation = playlistRouteState.errorRemediation,
-        onRetry = { libraryBrowseViewModel.refreshPlaylistRoute(serverId, playlistId) },
-        onOpenPluginAuth = if (serverId.isPluginId) {
-            { tab ->
-                pluginAuthLauncher?.open(
-                    initialTab = tab,
-                    serverId = serverId,
-                    onAuthChanged = { libraryBrowseViewModel.refreshPlaylistRoute(serverId, playlistId) },
-                )
-            }
-        } else {
-            null
-        },
-        onScrollMinimizedChanged = navState::updateDockMinimized,
-        handleSystemBack = false,
-        listState = listState,
-        hasMoreSongs = isRemotePluginPlaylist && playlistPagination.hasMoreSongs,
-        isLoadingMoreSongs = isRemotePluginPlaylist && playlistPagination.isLoadingMoreSongs,
-        loadMoreSongsError = if (isRemotePluginPlaylist) playlistPagination.songsLoadMoreError else null,
-        onLoadMoreSongs = if (isRemotePluginPlaylist) {
-            { libraryBrowseViewModel.loadMorePluginPlaylistSongs(serverId, playlistId) }
-        } else {
-            null
-        },
+        pluginMutations = pluginMutations, trackDownloadState = trackDownloadState,
+        onScrollMinimizedChanged = navState::updateDockMinimized, handleSystemBack = false, listState = listState,
+        pagination = DetailPaginationState(
+            hasMore = isRemotePluginPlaylist && playlistPagination.hasMoreSongs, isLoadingMore = isRemotePluginPlaylist && playlistPagination.isLoadingMoreSongs,
+            loadMoreError = if (isRemotePluginPlaylist) playlistPagination.songsLoadMoreError else null,
+            onLoadMore = if (isRemotePluginPlaylist) { { libraryBrowseViewModel.loadMorePluginPlaylistSongs(serverId, playlistId) } } else null,
+        ),
     )
 }
 
@@ -442,56 +424,36 @@ internal fun PodcastDetailRouteHost(
     val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
 
     PodcastDetailScreen(
-        podcastSummary = podcastRouteState.summary,
-        podcastDetail = podcastRouteState.detail,
-        isLoading = podcastRouteState.isLoading,
-        sortOrder = sortOrder,
-        onSelectSortOrder = { nextOrder ->
-            libraryBrowseViewModel.setPodcastSortOrder(serverId, podcastId, nextOrder)
-        },
-        episodeResumeMap = scopedPluginLibrary?.episodeResumeMap ?: persistentMapOf(),
-        currentPlayingSongId = trackIndicator.songId,
-        isPlaying = trackIndicator.isPlaying,
+        podcastSummary = podcastRouteState.summary, podcastDetail = podcastRouteState.detail,
+        loadStatus = DetailLoadStatusState(
+            isLoading = podcastRouteState.isLoading, errorMessage = podcastRouteState.errorMessage, errorRemediation = podcastRouteState.errorRemediation,
+            onRetry = { libraryBrowseViewModel.refreshPodcastRoute(serverId, podcastId) },
+            onOpenPluginAuth = if (serverId.isPluginId) { { tab -> pluginAuthLauncher?.open(initialTab = tab, serverId = serverId, onAuthChanged = { libraryBrowseViewModel.refreshPodcastRoute(serverId, podcastId) }) } } else null,
+        ),
+        episodeDisplay = PodcastEpisodeDisplayState(
+            sortOrder = sortOrder,
+            onSelectSortOrder = { nextOrder -> libraryBrowseViewModel.setPodcastSortOrder(serverId, podcastId, nextOrder) },
+            episodeResumeMap = scopedPluginLibrary?.episodeResumeMap ?: persistentMapOf(),
+        ),
+        playbackState = DetailPlaybackState(currentPlayingSongId = trackIndicator.songId, isPlaying = trackIndicator.isPlaying),
         onBack = onBack,
-        onPlayEpisodes = libraryBrowseViewModel::playPodcastEpisodes,
-        onPlayLatestEpisode = libraryBrowseViewModel::playPodcastLatestByFetch,
-        showSubscribeAction = showSubscribeAction,
-        isSubscribed = isSubscribed,
-        onToggleSubscribe = if (showSubscribeAction) {
-            libraryBrowseViewModel::toggleSubscribePluginPodcast
-        } else {
-            null
-        },
-        onGoToArtists = onGoToArtists ?: navigator::openArtists,
-        onScrollMinimizedChanged = navState::updateDockMinimized,
-        handleSystemBack = false,
-        listState = listState,
-        hasMoreEpisodes = serverId.isPluginId && podcastPagination.hasMoreSongs,
-        isLoadingMoreEpisodes = serverId.isPluginId && podcastPagination.isLoadingMoreSongs,
-        loadMoreEpisodesError = if (serverId.isPluginId) podcastPagination.songsLoadMoreError else null,
-        onLoadMoreEpisodes = if (serverId.isPluginId) {
-            { libraryBrowseViewModel.loadMorePluginPodcastEpisodes(serverId, podcastId) }
-        } else {
-            null
-        },
-        errorMessage = podcastRouteState.errorMessage,
-        errorRemediation = podcastRouteState.errorRemediation,
-        onRetry = { libraryBrowseViewModel.refreshPodcastRoute(serverId, podcastId) },
-        onOpenPluginAuth = if (serverId.isPluginId) {
-            { tab ->
-                pluginAuthLauncher?.open(
-                    initialTab = tab,
-                    serverId = serverId,
-                    onAuthChanged = { libraryBrowseViewModel.refreshPodcastRoute(serverId, podcastId) },
-                )
-            }
-        } else {
-            null
-        },
-        isZoomTransitioning = isZoomTransitioning,
-        hideHeroArtworkProvider = hideHeroArtworkProvider,
-        topChromeAlphaProvider = topChromeAlphaProvider,
-        onHeroArtworkLocalBoundsChanged = onHeroArtworkLocalBoundsChanged,
-        zoomController = zoomController,
+        detailActions = PodcastDetailActions(
+            onPlayEpisodes = libraryBrowseViewModel::playPodcastEpisodes, onPlayLatestEpisode = libraryBrowseViewModel::playPodcastLatestByFetch,
+            onGoToArtists = onGoToArtists ?: navigator::openArtists,
+        ),
+        subscribeState = PodcastSubscribeState(
+            showSubscribeAction = showSubscribeAction, isSubscribed = isSubscribed,
+            onToggleSubscribe = if (showSubscribeAction) libraryBrowseViewModel::toggleSubscribePluginPodcast else null,
+        ),
+        onScrollMinimizedChanged = navState::updateDockMinimized, handleSystemBack = false, listState = listState,
+        pagination = DetailPaginationState(
+            hasMore = serverId.isPluginId && podcastPagination.hasMoreSongs, isLoadingMore = serverId.isPluginId && podcastPagination.isLoadingMoreSongs,
+            loadMoreError = if (serverId.isPluginId) podcastPagination.songsLoadMoreError else null,
+            onLoadMore = if (serverId.isPluginId) { { libraryBrowseViewModel.loadMorePluginPodcastEpisodes(serverId, podcastId) } } else null,
+        ),
+        zoomTransition = DetailZoomTransitionState(
+            isZoomTransitioning = isZoomTransitioning, hideHeroArtworkProvider = hideHeroArtworkProvider,
+            topChromeAlphaProvider = topChromeAlphaProvider, onHeroArtworkLocalBoundsChanged = onHeroArtworkLocalBoundsChanged, zoomController = zoomController,
+        ),
     )
 }

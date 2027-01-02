@@ -94,18 +94,18 @@ import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidmenu.LocalLiquidMenuDragSession
-import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.PodcastEpisodeSortOrder
-import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.podcastEpisodeMeta
-import com.amplayer.navidrome.core.source.EpisodeResumeProgress
 import com.amplayer.navidrome.core.source.PluginPodcastDetail
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.DetailLazyListPrefetchEffect
+import com.amplayer.navidrome.ui.common.DetailPaginationState
+import com.amplayer.navidrome.ui.common.DetailPlaybackState
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.PluginAndPodcastIcons
+import com.amplayer.navidrome.ui.common.SongActions
 import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import com.amplayer.navidrome.ui.common.computeEpisodeResumeFraction
 import com.amplayer.navidrome.ui.common.findEpisodeResumeProgress
@@ -115,9 +115,9 @@ import com.amplayer.navidrome.ui.common.formatPodcastSubscriberCount
 import com.amplayer.navidrome.ui.common.fromPodcast
 import com.amplayer.navidrome.ui.common.podcast
 import com.amplayer.navidrome.ui.common.resolveEpisodeResumePositionMs
-import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
+import com.amplayer.navidrome.ui.navigation.DetailZoomTransitionState
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomHeroPreview
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
@@ -127,10 +127,9 @@ import com.amplayer.navidrome.ui.navigation.albumPagePullToDismiss
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.navigation.isAlbumListSettledAtTop
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
-import com.amplayer.navidrome.ui.plugin.PluginAuthTab
+import com.amplayer.navidrome.ui.plugin.DetailLoadStatusState
 import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
 import com.amplayer.navidrome.ui.plugin.toInitialAuthTab
-import kotlinx.collections.immutable.ImmutableList
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.basic.Text
@@ -144,41 +143,29 @@ private const val PODCAST_DETAIL_MORE_ANCHOR_ID = "podcast_detail_more_menu"
 fun PodcastDetailScreen(
     podcastSummary: Podcast?,
     podcastDetail: PluginPodcastDetail?,
-    isLoading: Boolean,
-    sortOrder: PodcastEpisodeSortOrder,
-    onSelectSortOrder: (PodcastEpisodeSortOrder) -> Unit,
-    episodeResumeMap: Map<String, EpisodeResumeProgress>,
-    currentPlayingSongId: String?,
-    isPlaying: Boolean,
+    loadStatus: DetailLoadStatusState = DetailLoadStatusState(),
+    episodeDisplay: PodcastEpisodeDisplayState = PodcastEpisodeDisplayState(),
+    playbackState: DetailPlaybackState = DetailPlaybackState(),
     onBack: () -> Unit,
-    onPlayEpisodes: (Podcast, List<Song>, startIndex: Int) -> Unit,
-    onPlayLatestEpisode: ((Podcast) -> Unit)? = null,
-    showSubscribeAction: Boolean = false,
-    isSubscribed: Boolean = false,
-    onToggleSubscribe: ((Podcast) -> Unit)? = null,
-    onPlayNext: (Song) -> Unit = LocalSongActions.current::playNext,
-    onPlayLater: (Song) -> Unit = LocalSongActions.current::playLater,
-    onToggleStar: (Song) -> Unit = LocalSongActions.current::toggleStar,
-    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit = LocalSongActions.current::goToArtists,
-    onShowMediaInfo: (Song) -> Unit = LocalSongActions.current::showMediaInfo,
+    detailActions: PodcastDetailActions,
+    subscribeState: PodcastSubscribeState = PodcastSubscribeState(),
+    songActions: SongActions = LocalSongActions.current,
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
     handleSystemBack: Boolean = true,
     listState: LazyListState = rememberLazyListState(),
-    hasMoreEpisodes: Boolean = false,
-    isLoadingMoreEpisodes: Boolean = false,
-    loadMoreEpisodesError: String? = null,
-    onLoadMoreEpisodes: (() -> Unit)? = null,
-    errorMessage: String? = null,
-    errorRemediation: PluginErrorRemediation? = null,
-    onRetry: (() -> Unit)? = null,
-    onOpenPluginAuth: ((PluginAuthTab?) -> Unit)? = null,
-    isZoomTransitioning: Boolean = false,
-    hideHeroArtworkProvider: (() -> Boolean)? = null,
-    topChromeAlphaProvider: (() -> Float)? = null,
-    onHeroArtworkLocalBoundsChanged: ((Rect) -> Unit)? = null,
-    zoomController: AlbumZoomController? = null,
+    pagination: DetailPaginationState = DetailPaginationState(),
+    zoomTransition: DetailZoomTransitionState = DetailZoomTransitionState(),
     modifier: Modifier = Modifier,
 ) {
+    val (isLoading, errorMessage, errorRemediation, onRetry, onOpenPluginAuth) = loadStatus
+    val (sortOrder, onSelectSortOrder, episodeResumeMap) = episodeDisplay
+    val (currentPlayingSongId, isPlaying) = playbackState
+    val (onPlayEpisodes, onPlayLatestEpisode, customOnGoToArtists) = detailActions
+    val onGoToArtists = customOnGoToArtists ?: songActions::goToArtists
+    val (showSubscribeAction, isSubscribed, onToggleSubscribe) = subscribeState
+    val (hasMoreEpisodes, isLoadingMoreEpisodes, loadMoreEpisodesError, onLoadMoreEpisodes) = pagination
+    val (isZoomTransitioning, hideHeroArtworkProvider, _, topChromeAlphaProvider, onHeroArtworkLocalBoundsChanged, zoomController, _) = zoomTransition
+
     if (handleSystemBack) {
         BackHandler(onBack = onBack)
     }
@@ -190,7 +177,6 @@ fun PodcastDetailScreen(
     val contextMenu = LocalAmContextMenuState.current
     val appMenuBackdrop = LocalLiquidBackdrop.current
     val playlistActions = LocalPlaylistActions.current
-    val songActions = LocalSongActions.current
 
     BindDockScrollMinimization(
         listState = listState,
@@ -783,14 +769,14 @@ fun PodcastDetailScreen(
                                     isDarkSurface = colors.isDark,
                                     backdrop = appMenuBackdrop,
                                     accentColor = colors.brandPrimary,
-                                    onPlayNext = onPlayNext,
-                                    onPlayLater = onPlayLater,
+                                    onPlayNext = songActions::playNext,
+                                    onPlayLater = songActions::playLater,
                                     showQueueActions = true,
-                                    onToggleStar = onToggleStar,
+                                    onToggleStar = songActions::toggleStar,
                                     onAddToPlaylist = { playlistActions.add(listOf(it)) },
                                     onGoToPodcast = songActions::goToPodcast,
                                     onGoToArtists = onGoToArtists,
-                                    onShowMediaInfo = onShowMediaInfo,
+                                    onShowMediaInfo = songActions::showMediaInfo,
                                 )
                             }
 
@@ -798,9 +784,9 @@ fun PodcastDetailScreen(
                                 TrackSwipeActionRow(
                                     itemKey = "podcast_ep_${index}_${episode.id}",
                                     song = episode,
-                                    onPlayNext = { onPlayNext(episode) },
-                                    onPlayLater = { onPlayLater(episode) },
-                                    onToggleFavorite = { onToggleStar(episode) },
+                                    onPlayNext = { songActions.playNext(episode) },
+                                    onPlayLater = { songActions.playLater(episode) },
+                                    onToggleFavorite = { songActions.toggleStar(episode) },
                                     onAddToPlaylist = { playlistActions.add(listOf(episode)) },
                                 ) {
                                     Row(

@@ -107,13 +107,14 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiEmptyState
-import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.Playlist
-import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.DetailLazyListPrefetchEffect
+import com.amplayer.navidrome.ui.common.DetailPaginationState
+import com.amplayer.navidrome.ui.common.DetailPlaybackState
+import com.amplayer.navidrome.ui.common.SongActions
 import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
@@ -138,43 +139,33 @@ import com.amplayer.navidrome.ui.navigation.shouldSuppressSourceTopChromeBackdro
 import com.amplayer.navidrome.ui.navigation.mochiCardExpandSharedTarget
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
-import com.amplayer.navidrome.ui.plugin.PluginAuthTab
+import com.amplayer.navidrome.ui.plugin.DetailLoadStatusState
 import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
 import com.amplayer.navidrome.ui.plugin.toInitialAuthTab
-import kotlinx.collections.immutable.ImmutableList
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PlaylistDetailScreen(
     playlistSummary: Playlist?,
     playlistDetail: PlaylistWithSongs?,
-    isLoading: Boolean,
-    currentPlayingSongId: String?,
-    isPlaying: Boolean,
+    loadStatus: DetailLoadStatusState = DetailLoadStatusState(),
+    playbackState: DetailPlaybackState = DetailPlaybackState(),
     onBack: () -> Unit,
     onPlayPlaylist: (Playlist, List<Song>, startIndex: Int, shuffle: Boolean) -> Unit,
-    onPlayNext: (Song) -> Unit = LocalSongActions.current::playNext,
-    onPlayLater: (Song) -> Unit = LocalSongActions.current::playLater,
-    onToggleStar: (Song) -> Unit = LocalSongActions.current::toggleStar,
-    onGoToAlbum: (ServerId, String) -> Unit = LocalSongActions.current::goToAlbum,
-    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit = LocalSongActions.current::goToArtists,
-    onShowMediaInfo: (Song) -> Unit = LocalSongActions.current::showMediaInfo,
+    songActions: SongActions = LocalSongActions.current,
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
     handleSystemBack: Boolean = true,
     listState: LazyListState = rememberLazyListState(),
-    hasMoreSongs: Boolean = false,
-    isLoadingMoreSongs: Boolean = false,
-    loadMoreSongsError: String? = null,
-    onLoadMoreSongs: (() -> Unit)? = null,
+    pagination: DetailPaginationState = DetailPaginationState(),
     onRemoveSongFromPlaylist: ((Playlist, Song, Int) -> Unit)? = null,
     pluginMutations: PlaylistPluginMutationState = PlaylistPluginMutationState(),
     trackDownloadState: PlaylistTrackDownloadState = PlaylistTrackDownloadState(),
-    errorMessage: String? = null,
-    errorRemediation: PluginErrorRemediation? = null,
-    onRetry: (() -> Unit)? = null,
-    onOpenPluginAuth: ((PluginAuthTab?) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val (isLoading, errorMessage, errorRemediation, onRetry, onOpenPluginAuth) = loadStatus
+    val (currentPlayingSongId, isPlaying) = playbackState
+    val (hasMoreSongs, isLoadingMoreSongs, loadMoreSongsError, onLoadMoreSongs) = pagination
+
     if (handleSystemBack) {
         BackHandler(onBack = onBack)
     }
@@ -187,7 +178,6 @@ fun PlaylistDetailScreen(
     val toastController = LocalWeiloToastController.current
     val appMenuBackdrop = LocalLiquidBackdrop.current
     val playlistActions = LocalPlaylistActions.current
-    val songActions = LocalSongActions.current
     val customArtworkState = LocalCustomArtworkState.current
     val customArtworkController = LocalCustomArtworkController.current
     BindDockScrollMinimization(
@@ -289,12 +279,12 @@ fun PlaylistDetailScreen(
         PlaylistTrackMenuLabels(moveUpTrackLabel, moveDownTrackLabel, removeSongLabel, moveUpIcon, moveDownIcon, trashIcon)
     }
     val trackMenuCallbacks = PlaylistTrackMenuCallbacks(
-        onPlayNext = onPlayNext,
-        onPlayLater = onPlayLater,
-        onToggleStar = onToggleStar,
-        onGoToAlbum = onGoToAlbum,
-        onGoToArtists = onGoToArtists,
-        onShowMediaInfo = onShowMediaInfo,
+        onPlayNext = songActions::playNext,
+        onPlayLater = songActions::playLater,
+        onToggleStar = songActions::toggleStar,
+        onGoToAlbum = songActions::goToAlbum,
+        onGoToArtists = songActions::goToArtists,
+        onShowMediaInfo = songActions::showMediaInfo,
         onRemoveSongFromPlaylist = onRemoveSongFromPlaylist,
         onReorderTrack = pluginMutations.onReorderTrack,
     )
@@ -810,9 +800,9 @@ fun PlaylistDetailScreen(
                         TrackSwipeActionRow(
                             itemKey = trackRowKey,
                             song = song,
-                            onPlayNext = { onPlayNext(song) },
-                            onPlayLater = { onPlayLater(song) },
-                            onToggleFavorite = { onToggleStar(song) },
+                            onPlayNext = { songActions.playNext(song) },
+                            onPlayLater = { songActions.playLater(song) },
+                            onToggleFavorite = { songActions.toggleStar(song) },
                             onAddToPlaylist = { playlistActions.add(listOf(song)) },
                             onDownloadOffline = downloadSong?.let { download -> { download(song) } },
                             isDownloadSupported = downloadSong != null && !song.serverId.isLocalFolderId,
