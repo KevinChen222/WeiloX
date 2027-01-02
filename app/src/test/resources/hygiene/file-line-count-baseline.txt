@@ -3,7 +3,7 @@
 app/src/main/kotlin/com/amplayer/navidrome/data/AppUiPreferences.kt=953
 app/src/main/kotlin/com/amplayer/navidrome/data/CustomFontManager.kt=584
 app/src/main/kotlin/com/amplayer/navidrome/ui/AlbumDetailScreen.kt=846
-app/src/main/kotlin/com/amplayer/navidrome/ui/AmbientArtworkLoader.kt=652
+app/src/main/kotlin/com/amplayer/navidrome/ui/AmbientArtworkLoader.kt=616
 app/src/main/kotlin/com/amplayer/navidrome/ui/AppShellBrowseHost.kt=1138
 app/src/main/kotlin/com/amplayer/navidrome/ui/AppShellModalSheetsHost.kt=861
 app/src/main/kotlin/com/amplayer/navidrome/ui/AppleMusicAppShell.kt=1163

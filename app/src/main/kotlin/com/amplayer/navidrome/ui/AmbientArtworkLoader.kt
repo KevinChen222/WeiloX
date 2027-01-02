@@ -2,6 +2,7 @@ package com.amplayer.navidrome.ui
 
 import android.graphics.Bitmap
 import android.net.ConnectivityManager
+import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -59,22 +60,16 @@ internal class AmbientBitmapLruCache<V : Any>(
     fun get(key: String): V? = map[key]
 
     @Synchronized
-    fun put(key: String, value: V) {
-        map[key] = value
-    }
+    fun put(key: String, value: V) { map[key] = value }
 
     @Synchronized
-    fun remove(key: String) {
-        map.remove(key)
-    }
+    fun remove(key: String) { map.remove(key) }
 
     @Synchronized
     fun size(): Int = map.size
 
     @Synchronized
-    fun clear() {
-        map.clear()
-    }
+    fun clear() { map.clear() }
 }
 
 private val SharedPaletteExtractor = ArtworkPaletteExtractor(maxCacheEntries = 128)
@@ -168,11 +163,8 @@ internal fun resolveAlbumBackdropFallback(
 }
 
 // Palette and fluid rendering only need reduced artwork, including on a cache-only hit.
-private val AmbientSourceTiers = listOf(
-    CoverArtTier.THUMBNAIL_240,
-    CoverArtTier.GRID_400,
-    CoverArtTier.DETAIL_640,
-    CoverArtTier.AMBIENT_64,
+internal val AmbientSourceTiers = listOf(
+    CoverArtTier.THUMBNAIL_240, CoverArtTier.GRID_400, CoverArtTier.DETAIL_640, CoverArtTier.AMBIENT_64,
 )
 
 private fun extractSyncAmbientFromCoilMemoryCache(
@@ -187,14 +179,9 @@ private fun extractSyncAmbientFromCoilMemoryCache(
     for (tier in AmbientSourceTiers) {
         val key = SubsonicCoverRequest(serverId, coverArtId, tier).stableCacheKey
         val cachedImage = memoryCache[MemoryCache.Key(key)]?.image ?: continue
-        val bmp64 = cachedImage.toBitmap().toAmbientBitmap64() ?: continue
+        val bmp64 = runCatching { cachedImage.toBitmap().toAmbientBitmap64() }.getOrNull() ?: continue
         SharedAmbientBitmapCache.put(cacheId, bmp64)
-        val palette = SharedPaletteExtractor.extractFromBitmap(
-            coverArtId = cacheId,
-            bitmap = bmp64,
-            isOledMode = isOledMode,
-            isDarkTheme = isDarkTheme,
-        )
+        val palette = SharedPaletteExtractor.extractFromBitmap(cacheId, bmp64, isOledMode, isDarkTheme)
         return AmbientArtworkState(palette = palette, bitmap = AmStableBitmap(bmp64))
     }
     null
@@ -234,22 +221,11 @@ fun rememberAmbientArtwork(
             null
         } else {
             val bmp = SharedAmbientBitmapCache.get(cacheId)?.takeIf { !it.isRecycled }
-            val pal = SharedPaletteExtractor.getCached(
-                coverArtId = cacheId,
-                isOledMode = isOledMode,
-                isDarkTheme = effectiveDark,
-            )
+            val pal = SharedPaletteExtractor.getCached(cacheId, isOledMode, effectiveDark)
             if (bmp != null && pal != null) {
                 AmbientArtworkState(palette = pal, bitmap = AmStableBitmap(bmp))
             } else {
-                extractSyncAmbientFromCoilMemoryCache(
-                    context = context,
-                    serverId = serverId,
-                    coverArtId = coverArtId,
-                    cacheId = cacheId,
-                    isOledMode = isOledMode,
-                    isDarkTheme = effectiveDark,
-                )
+                extractSyncAmbientFromCoilMemoryCache(context, serverId, coverArtId, cacheId, isOledMode, effectiveDark)
             }
         }
     }
@@ -259,11 +235,7 @@ fun rememberAmbientArtwork(
             resolveFrameZeroAmbientState(
                 cacheId = cacheId,
                 cachedPalette = warmHit?.palette ?: cacheId?.let {
-                    SharedPaletteExtractor.getCached(
-                        coverArtId = it,
-                        isOledMode = isOledMode,
-                        isDarkTheme = effectiveDark,
-                    )
+                    SharedPaletteExtractor.getCached(it, isOledMode, effectiveDark)
                 },
                 cachedBitmap = warmHit?.bitmap,
                 previousState = null,
@@ -291,12 +263,7 @@ fun rememberAmbientArtwork(
 
         if (loaded != null && !loaded.isRecycled) {
             val palette = withContext(Dispatchers.Default) {
-                val extracted = SharedPaletteExtractor.extractFromBitmap(
-                    coverArtId = cacheId,
-                    bitmap = loaded,
-                    isOledMode = isOledMode,
-                    isDarkTheme = effectiveDark,
-                )
+                val extracted = SharedPaletteExtractor.extractFromBitmap(cacheId, loaded, isOledMode, effectiveDark)
                 if (prewarmFluidTexture) {
                     val textureKey = FluidArtworkProcessor.buildTextureCacheKey(
                         palette = extracted,
@@ -305,18 +272,11 @@ fun rememberAmbientArtwork(
                         hasArtworkBitmap = true,
                         bitmapIdentity = FluidArtworkProcessor.bitmapIdentity(loaded),
                     )
-                    FluidArtworkProcessor.prewarmTexture(
-                        cacheKey = textureKey,
-                        palette = extracted,
-                        artworkBitmap = loaded,
-                    )
+                    FluidArtworkProcessor.prewarmTexture(textureKey, extracted, loaded)
                 }
                 extracted
             }
-            retainedState = AmbientArtworkState(
-                palette = palette,
-                bitmap = AmStableBitmap(loaded),
-            )
+            retainedState = AmbientArtworkState(palette = palette, bitmap = AmStableBitmap(loaded))
         }
     }
 
@@ -336,11 +296,7 @@ fun rememberAmbientArtwork(
             )
             if (FluidArtworkProcessor.getCachedTexture(textureKey) == null) {
                 withContext(Dispatchers.Default) {
-                    FluidArtworkProcessor.prewarmTexture(
-                        cacheKey = textureKey,
-                        palette = resolvedState.palette,
-                        artworkBitmap = bmp,
-                    )
+                    FluidArtworkProcessor.prewarmTexture(textureKey, resolvedState.palette, bmp)
                 }
             }
         }
@@ -405,20 +361,34 @@ suspend fun prewarmAmbientArtwork(
     val bmp = existingBmp ?: withContext(Dispatchers.IO) {
         loadAmbientBitmap64(context = context, serverId = serverId, coverArtId = coverArtId)
     }?.also { SharedAmbientBitmapCache.put(cacheId, it) }
-    if (bmp != null && !bmp.isRecycled && SharedPaletteExtractor.getCached(
-            coverArtId = cacheId,
-            isOledMode = isOledMode,
-            isDarkTheme = effectiveDark,
-        ) == null
-    ) {
+    if (bmp != null && !bmp.isRecycled && SharedPaletteExtractor.getCached(cacheId, isOledMode, effectiveDark) == null) {
         withContext(Dispatchers.Default) {
-            SharedPaletteExtractor.extractFromBitmap(
-                coverArtId = cacheId,
-                bitmap = bmp,
-                isOledMode = isOledMode,
-                isDarkTheme = effectiveDark,
-            )
+            SharedPaletteExtractor.extractFromBitmap(cacheId, bmp, isOledMode, effectiveDark)
         }
+    }
+}
+
+internal suspend inline fun <T : Any> resolveAmbientBitmap64WithFallback(
+    tiers: List<CoverArtTier> = AmbientSourceTiers,
+    tryTierFromCache: (CoverArtTier) -> T?,
+    decodeFallbackAmbient64: suspend () -> T?,
+): T? {
+    for (tier in tiers) {
+        val hit = try {
+            tryTierFromCache(tier)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (hit != null) return hit
+    }
+    return try {
+        decodeFallbackAmbient64()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
 }
 
@@ -427,36 +397,65 @@ private suspend fun loadAmbientBitmap64(
     serverId: ServerId,
     coverArtId: String,
 ): Bitmap? {
-    return try {
-        val imageLoader = SingletonImageLoader.get(context)
-        val memoryCache = imageLoader.memoryCache
-        for (tier in AmbientSourceTiers) {
-            val key = SubsonicCoverRequest(serverId, coverArtId, tier).stableCacheKey
-            val cachedImage = memoryCache?.get(MemoryCache.Key(key))?.image ?: continue
-            cachedImage.toBitmap().toAmbientBitmap64()?.let { return it }
-        }
-
-        val request = SubsonicCoverRequest(serverId, coverArtId, CoverArtTier.AMBIENT_64)
-            .toCoilImageRequest(context = context, crossfadeMillis = 0)
-        val result = imageLoader.execute(request) as? SuccessResult ?: return null
-        result.image.toBitmap(width = 64, height = 64).toAmbientBitmap64()
+    val imageLoader = try {
+        SingletonImageLoader.get(context)
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
-        null
+        return null
+    }
+    val memoryCache = imageLoader.memoryCache
+    return resolveAmbientBitmap64WithFallback(
+        tryTierFromCache = { tier ->
+            val key = SubsonicCoverRequest(serverId, coverArtId, tier).stableCacheKey
+            memoryCache?.get(MemoryCache.Key(key))?.image?.toBitmap()?.toAmbientBitmap64()
+        },
+        decodeFallbackAmbient64 = {
+            val request = SubsonicCoverRequest(serverId, coverArtId, CoverArtTier.AMBIENT_64)
+                .toCoilImageRequest(context = context, crossfadeMillis = 0)
+            val result = imageLoader.execute(request) as? SuccessResult ?: return@resolveAmbientBitmap64WithFallback null
+            result.image.toBitmap(width = 64, height = 64).toAmbientBitmap64()
+        },
+    )
+}
+
+internal inline fun <T : Any> convertToAmbientBitmap64(
+    source: T,
+    isRecycled: (T) -> Boolean,
+    width: (T) -> Int,
+    height: (T) -> Int,
+    isHardware: (T) -> Boolean,
+    copyToSoftware: (T) -> T?,
+    scaleTo64: (T) -> T,
+    recycle: (T) -> Unit,
+): T? {
+    if (isRecycled(source) || width(source) <= 0 || height(source) <= 0) return null
+    val softwareCopy = if (isHardware(source)) copyToSoftware(source) ?: return null else source
+    var scaled: T? = null
+    return try {
+        if (isRecycled(softwareCopy) || width(softwareCopy) <= 0 || height(softwareCopy) <= 0) {
+            null
+        } else {
+            scaled = if (width(softwareCopy) == 64 && height(softwareCopy) == 64) softwareCopy else scaleTo64(softwareCopy)
+            scaled
+        }
+    } finally {
+        if (softwareCopy !== source && softwareCopy !== scaled && !isRecycled(softwareCopy)) {
+            recycle(softwareCopy)
+        }
     }
 }
 
-private fun Bitmap.toAmbientBitmap64(): Bitmap? {
-    if (isRecycled) return null
-    val scaled = if (width == 64 && height == 64) this else Bitmap.createScaledBitmap(this, 64, 64, true)
-    if (scaled.config != Bitmap.Config.HARDWARE) return scaled
-    return try {
-        scaled.copy(Bitmap.Config.ARGB_8888, false)
-    } finally {
-        if (scaled !== this) scaled.recycle()
-    }
-}
+private fun Bitmap.toAmbientBitmap64(): Bitmap? = convertToAmbientBitmap64(
+    source = this,
+    isRecycled = Bitmap::isRecycled,
+    width = Bitmap::getWidth,
+    height = Bitmap::getHeight,
+    isHardware = { Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && it.config == Bitmap.Config.HARDWARE },
+    copyToSoftware = { it.copy(Bitmap.Config.ARGB_8888, false) },
+    scaleTo64 = { Bitmap.createScaledBitmap(it, 64, 64, true) },
+    recycle = Bitmap::recycle,
+)
 
 @Immutable
 internal data class ArtistBackdropLoadState(
@@ -482,11 +481,8 @@ private fun extractSyncArtistBackdropFromMemory(
         )
         for (key in customKeys) {
             val cachedImage = memoryCache[MemoryCache.Key(key)]?.image ?: continue
-            val bmp64 = cachedImage.toBitmap().toAmbientBitmap64() ?: continue
-            return SharedPaletteExtractor.extractArtistBackdropFromBitmap(
-                artworkKey = artworkKey,
-                bitmap = bmp64,
-            )
+            val bmp64 = runCatching { cachedImage.toBitmap().toAmbientBitmap64() }.getOrNull() ?: continue
+            return SharedPaletteExtractor.extractArtistBackdropFromBitmap(artworkKey, bmp64)
         }
         return null
     }
@@ -495,22 +491,16 @@ private fun extractSyncArtistBackdropFromMemory(
     val subsonicCacheId = "${serverId.value}:$coverArtId"
     val cachedAmbientBmp = SharedAmbientBitmapCache.get(subsonicCacheId)?.takeIf { !it.isRecycled }
     if (cachedAmbientBmp != null) {
-        return SharedPaletteExtractor.extractArtistBackdropFromBitmap(
-            artworkKey = artworkKey,
-            bitmap = cachedAmbientBmp,
-        )
+        return SharedPaletteExtractor.extractArtistBackdropFromBitmap(artworkKey, cachedAmbientBmp)
     }
 
     val memoryCache = SingletonImageLoader.get(context).memoryCache ?: return null
     for (tier in AmbientSourceTiers) {
         val key = SubsonicCoverRequest(serverId, coverArtId, tier).stableCacheKey
         val cachedImage = memoryCache[MemoryCache.Key(key)]?.image ?: continue
-        val bmp64 = cachedImage.toBitmap().toAmbientBitmap64() ?: continue
+        val bmp64 = runCatching { cachedImage.toBitmap().toAmbientBitmap64() }.getOrNull() ?: continue
         SharedAmbientBitmapCache.put(subsonicCacheId, bmp64)
-        return SharedPaletteExtractor.extractArtistBackdropFromBitmap(
-            artworkKey = artworkKey,
-            bitmap = bmp64,
-        )
+        return SharedPaletteExtractor.extractArtistBackdropFromBitmap(artworkKey, bmp64)
     }
     null
 }.getOrNull()
@@ -568,16 +558,8 @@ internal fun rememberArtistBackdrop(
     }
 
     val warmHit = remember(artworkKey, cleanCustomPath, serverId, cleanCoverId) {
-        if (artworkKey == null) {
-            null
-        } else {
-            extractSyncArtistBackdropFromMemory(
-                context = context,
-                artworkKey = artworkKey,
-                customImagePath = cleanCustomPath,
-                serverId = serverId,
-                coverArtId = cleanCoverId,
-            )
+        artworkKey?.let {
+            extractSyncArtistBackdropFromMemory(context, it, cleanCustomPath, serverId, cleanCoverId)
         }
     }
 
@@ -585,14 +567,8 @@ internal fun rememberArtistBackdrop(
         mutableStateOf(
             when {
                 warmHit != null -> ArtistBackdropLoadState(palette = warmHit, isExtracted = true)
-                artworkKey == null && !isLoadingArtist -> ArtistBackdropLoadState(
-                    palette = deterministicFallback,
-                    isExtracted = true,
-                )
-                else -> ArtistBackdropLoadState(
-                    palette = ArtistBackdropPalette.Default,
-                    isExtracted = false,
-                )
+                artworkKey == null && !isLoadingArtist -> ArtistBackdropLoadState(deterministicFallback, isExtracted = true)
+                else -> ArtistBackdropLoadState(ArtistBackdropPalette.Default, isExtracted = false)
             },
         )
     }
@@ -604,10 +580,7 @@ internal fun rememberArtistBackdrop(
         }
         if (artworkKey == null) {
             if (!isLoadingArtist) {
-                retainedState = ArtistBackdropLoadState(
-                    palette = deterministicFallback,
-                    isExtracted = true,
-                )
+                retainedState = ArtistBackdropLoadState(deterministicFallback, isExtracted = true)
             }
             return@LaunchedEffect
         }
@@ -618,11 +591,8 @@ internal fun rememberArtistBackdrop(
                 serverId != null && cleanCoverId != null -> {
                     val subsonicCacheId = "${serverId.value}:$cleanCoverId"
                     val cached = SharedAmbientBitmapCache.get(subsonicCacheId)?.takeIf { !it.isRecycled }
-                    cached ?: loadAmbientBitmap64(
-                        context = context,
-                        serverId = serverId,
-                        coverArtId = cleanCoverId,
-                    )?.also { SharedAmbientBitmapCache.put(subsonicCacheId, it) }
+                    cached ?: loadAmbientBitmap64(context, serverId, cleanCoverId)
+                        ?.also { SharedAmbientBitmapCache.put(subsonicCacheId, it) }
                 }
                 else -> null
             }
@@ -630,17 +600,11 @@ internal fun rememberArtistBackdrop(
 
         if (bitmap64 != null && !bitmap64.isRecycled) {
             val extracted = withContext(Dispatchers.Default) {
-                SharedPaletteExtractor.extractArtistBackdropFromBitmap(
-                    artworkKey = artworkKey,
-                    bitmap = bitmap64,
-                )
+                SharedPaletteExtractor.extractArtistBackdropFromBitmap(artworkKey, bitmap64)
             }
             retainedState = ArtistBackdropLoadState(palette = extracted, isExtracted = true)
         } else if (!isLoadingArtist) {
-            retainedState = ArtistBackdropLoadState(
-                palette = deterministicFallback,
-                isExtracted = true,
-            )
+            retainedState = ArtistBackdropLoadState(deterministicFallback, isExtracted = true)
         }
     }
 
