@@ -3341,9 +3341,9 @@ class AlbumZoomControllerTransitionTest {
         assertFalse(shouldRecordAlbumZoomUnderlayBlurSnapshot(false, true, vp, false, IntSize.Zero, null, "k1"))
 
         assertTrue(
-            "Dynamic CLOSING Frame 0 (p=1.0, offset=0) hides 100%-occluded Layer 0 browse grid",
+            "CLOSING Frame 0 (p=1.0, offset=0) hides 100%-occluded Layer 0 browse grid for both dynamic and static",
             shouldHideOccludedBrowseUnderlayOnCloseLaunch(
-                isActive = true, phase = JellyZoomPhase.CLOSING, hasActiveDynamicClosingCard = true,
+                isActive = true, phase = JellyZoomPhase.CLOSING,
                 isHandingOffToNavPush = false, isOffscreenDissolving = false, isUserScrolling = false,
                 progress = 1f, dissolveAlpha = 1f, retiringUnderlayFactor = 0f, offsetPx = Offset.Zero,
             ),
@@ -3351,7 +3351,7 @@ class AlbumZoomControllerTransitionTest {
         assertFalse(
             "Below p=0.995 (edges uncovering) Layer 0 MUST be visible",
             shouldHideOccludedBrowseUnderlayOnCloseLaunch(
-                isActive = true, phase = JellyZoomPhase.CLOSING, hasActiveDynamicClosingCard = true,
+                isActive = true, phase = JellyZoomPhase.CLOSING,
                 isHandingOffToNavPush = false, isOffscreenDissolving = false, isUserScrolling = false,
                 progress = 0.99f, dissolveAlpha = 1f, retiringUnderlayFactor = 0f, offsetPx = Offset.Zero,
             ),
@@ -3359,16 +3359,16 @@ class AlbumZoomControllerTransitionTest {
         assertFalse(
             "User scrolling must never hide Layer 0 (prevents liquidBackdrop blank capture)",
             shouldHideOccludedBrowseUnderlayOnCloseLaunch(
-                isActive = true, phase = JellyZoomPhase.CLOSING, hasActiveDynamicClosingCard = true,
+                isActive = true, phase = JellyZoomPhase.CLOSING,
                 isHandingOffToNavPush = false, isOffscreenDissolving = false, isUserScrolling = true,
                 progress = 1f, dissolveAlpha = 1f, retiringUnderlayFactor = 0f, offsetPx = Offset.Zero,
             ),
         )
         assertFalse(
-            "Static album closing does not hide Layer 0",
+            "Offscreen dissolving closing must never hide Layer 0",
             shouldHideOccludedBrowseUnderlayOnCloseLaunch(
-                isActive = true, phase = JellyZoomPhase.CLOSING, hasActiveDynamicClosingCard = false,
-                isHandingOffToNavPush = false, isOffscreenDissolving = false, isUserScrolling = false,
+                isActive = true, phase = JellyZoomPhase.CLOSING,
+                isHandingOffToNavPush = false, isOffscreenDissolving = true, isUserScrolling = false,
                 progress = 1f, dissolveAlpha = 1f, retiringUnderlayFactor = 0f, offsetPx = Offset.Zero,
             ),
         )

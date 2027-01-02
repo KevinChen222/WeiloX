@@ -57,7 +57,7 @@ import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import androidx.compose.runtime.derivedStateOf
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.Album
@@ -99,6 +99,8 @@ import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandRegistry
 import com.amplayer.navidrome.ui.navigation.RootTabReselectOutcome
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
+import com.amplayer.navidrome.ui.navigation.shouldFreezeSourceTopChromeBackdropForTransitions
+import com.amplayer.navidrome.ui.navigation.shouldSuppressSourceTopChromeBackdropForAlbumZoom
 import com.amplayer.navidrome.ui.navigation.rememberBrowseScrollAnchor
 import com.amplayer.navidrome.ui.navigation.resolveRootTabReselectOutcome
 import com.amplayer.navidrome.ui.navigation.smoothScrollToTop
@@ -477,9 +479,7 @@ fun LibraryRootScreen(
     val albumZoomController = LocalAlbumZoomController.current
     val anchorRegistry = LocalAnchorCardRegistry.current
     val mochiCardRegistry = LocalMochiCardExpandRegistry.current
-    val isOccludedByAlbumZoom = albumZoomController != null &&
-        albumZoomController.isActive &&
-        albumZoomController.phase == JellyZoomPhase.SETTLED
+    val isOccludedByAlbumZoom by remember(albumZoomController) { derivedStateOf { shouldSuppressSourceTopChromeBackdropForAlbumZoom(albumZoomController) } }
     val topBarBackdrop = rememberLiquidBackdrop()
     val statusBarInsets = WindowInsets.statusBars
     val topBarMaxRecordHeightProvider = remember(statusBarInsets, density) {
@@ -551,10 +551,10 @@ fun LibraryRootScreen(
                             backdrop = topBarBackdrop,
                             enabled = topBarBackdropEnabled,
                             freezeRecording = {
-                                isNavTransitioning && anchorRegistry?.activeTopChromeKey != rootTopChromeKey &&
-                                    anchorRegistry?.isActiveFlightClosing != true &&
-                                    mochiCardRegistry?.activeTopChromeKey != rootTopChromeKey &&
-                                    mochiCardRegistry?.isActiveFlightClosing != true
+                                shouldFreezeSourceTopChromeBackdropForTransitions(
+                                    isNavTransitioning, albumZoomController?.shouldFreezeSourceTopChromeBackdrop(rootTopChromeKey) == true,
+                                    anchorRegistry?.activeTopChromeKey == rootTopChromeKey, anchorRegistry?.isActiveFlightClosing == true, mochiCardRegistry?.activeTopChromeKey == rootTopChromeKey, mochiCardRegistry?.isActiveFlightClosing == true,
+                                )
                             },
                             onDrawOverlay = if (needsTopChromePatch) {
                                 { backdropOriginInRoot ->

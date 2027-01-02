@@ -315,40 +315,25 @@ internal fun resolveAlbumZoomDetailTopChromeAlpha(
     frameTopChromeAlpha: Float,
 ): Float = if (!isSessionActive) 0f else if (isHandingOffToNavPush || isClosing) 1f else frameTopChromeAlpha
 
-internal fun shouldResetClosingDetailLayerCapture(
-    isClosing: Boolean,
-    isPredictiveBackPreWarm: Boolean,
-): Boolean = !isClosing && !isPredictiveBackPreWarm
+internal fun shouldResetClosingDetailLayerCapture(isClosing: Boolean, isPredictiveBackPreWarm: Boolean): Boolean = !isClosing && !isPredictiveBackPreWarm
 
 internal fun shouldRecordClosingDetailLayer(
-    widthPx: Int,
-    heightPx: Int,
-    hasRecorded: Boolean,
-    recordedSize: IntSize,
-    currentSize: IntSize,
-    recordedWithSuppressedBacking: Boolean,
-    suppressNow: Boolean,
-): Boolean = widthPx > 0 && heightPx > 0 &&
-    (!hasRecorded || recordedSize != currentSize || recordedWithSuppressedBacking != suppressNow)
+    widthPx: Int, heightPx: Int, hasRecorded: Boolean, recordedSize: IntSize, currentSize: IntSize,
+    recordedWithSuppressedBacking: Boolean, suppressNow: Boolean,
+    recordedWithHiddenHero: Boolean = false, hideHeroNow: Boolean = false,
+): Boolean = widthPx > 0 && heightPx > 0 && (
+    !hasRecorded || recordedSize != currentSize || recordedWithSuppressedBacking != suppressNow || (!suppressNow && recordedWithHiddenHero != hideHeroNow)
+)
 
 private class ClosingDetailRecordState {
     var hasRecorded: Boolean by mutableStateOf(false)
     var preWarmFlushed: Boolean by mutableStateOf(false)
     var recordedSize: IntSize = IntSize.Zero; var recordedScaleX: Float = 1f; var recordedScaleY: Float = 1f
-    var recordedWithSuppressedBacking: Boolean = false
+    var recordedWithSuppressedBacking: Boolean = false; var recordedWithHiddenHero: Boolean = false
 }
 
-internal fun shouldFetchZoomDetailUpgrade(
-    matchedCacheKeyName: String?,
-    originalCacheKey: String?,
-    detailCacheKey: String?,
-): Boolean {
-    if (detailCacheKey.isNullOrBlank()) return false
-    if (matchedCacheKeyName != null && (matchedCacheKeyName == originalCacheKey || matchedCacheKeyName == detailCacheKey)) {
-        return false
-    }
-    return true
-}
+internal fun shouldFetchZoomDetailUpgrade(matchedCacheKeyName: String?, originalCacheKey: String?, detailCacheKey: String?): Boolean =
+    !detailCacheKey.isNullOrBlank() && (matchedCacheKeyName == null || (matchedCacheKeyName != originalCacheKey && matchedCacheKeyName != detailCacheKey))
 
 private fun resolveTargetMemoryCacheHit(
     context: android.content.Context,
@@ -778,8 +763,12 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         val hasDynamicOpeningCard = isOpening && effectiveDynamicFrame != null && effectiveDynamicBlend > 0.002f
         val hasDynamicDragCard = isDraggingOrCanceling && effectiveDynamicFrame != null && effectiveDynamicBlend > 0.002f
         val hasDynamicClosingCard = isClosing && !controller.closingFromScrolledHero && effectiveDynamicFrame != null && effectiveDynamicBlend > 0.002f
-        val isPredictiveBackPreWarm = !isClosing && !isOpening && !isDraggingOrCanceling && controller.hasPredictiveBackPreCapturedFrame &&
-            !controller.closingFromScrolledHero && effectiveDynamicFrame != null && effectiveDynamicBlend > 0.002f
+        val isSettledPredictiveBackPreWarm = !isClosing && !isOpening && !isDraggingOrCanceling && controller.hasPredictiveBackPreCapturedFrame
+        val isDynamicPredictiveBackPreWarm = isSettledPredictiveBackPreWarm && !controller.closingFromScrolledHero && effectiveDynamicFrame != null && effectiveDynamicBlend > 0.002f
+        val isStaticPredictiveBackPreWarm = isSettledPredictiveBackPreWarm && !isDynamicPredictiveBackPreWarm
+        val wouldUseScrolledHeroClose = isStaticPredictiveBackPreWarm && shouldUseScrolledHeroClose(controller.phase, controller.isHeroArtworkComposed, controller.heroArtworkBoundsInRoot, fullH, heroVisibleTopBoundaryPx)
+        val canHandOffStaticHeroForPreWarm = shouldPreWarmStaticClosingDetailHeroHandoff(isStaticPredictiveBackPreWarm, wouldUseScrolledHeroClose, controller.heroArtworkBoundsInRoot?.let { !it.isEmpty } == true, sharedCoverPainter != null || target.coverArtId.isNullOrBlank())
+        val isPredictiveBackPreWarm = shouldPreWarmClosingDetailLayer(isDynamicPredictiveBackPreWarm, isStaticPredictiveBackPreWarm, wouldUseScrolledHeroClose, canHandOffStaticHeroForPreWarm)
         val isDynamicFullBleed = hasDynamicOpeningCard || hasDynamicDragCard || hasDynamicClosingCard
         val shouldMountDetailContent = shouldKeepAlbumDetailMountedDuringClose(isClosing, isClosingDetailFadeActive, hasDynamicClosingCard, controller.isOffscreenDissolving)
 
@@ -834,7 +823,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         SideEffect {
             if (shouldResetClosingDetailLayerCapture(isClosing, isPredictiveBackPreWarm)) {
                 closingDetailRecorded.hasRecorded = false; closingDetailRecorded.preWarmFlushed = false
-                closingDetailRecorded.recordedSize = IntSize.Zero; closingDetailRecorded.recordedWithSuppressedBacking = false
+                closingDetailRecorded.recordedSize = IntSize.Zero; closingDetailRecorded.recordedWithSuppressedBacking = false; closingDetailRecorded.recordedWithHiddenHero = false
             }
         }
         LaunchedEffect(isPredictiveBackPreWarm, closingDetailRecorded.hasRecorded) {
@@ -863,8 +852,10 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                     alpha = 1f
                 },
             ) {
+                val hasDynamicLayerABacking = effectiveDynamicBlend > 0.002f && (effectiveDynamicBacking != null || effectiveDynamicFrame != null)
                 Box(
                     modifier = Modifier.fillMaxSize().graphicsLayer {
+                        compositingStrategy = resolveAlbumZoomLayerABackingCompositingStrategy(hasDynamicLayerABacking)
                         if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) { clip = false; alpha = 0f; return@graphicsLayer }
                         val frame = currentFrame()
                         val containerAlpha = when {
@@ -876,7 +867,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                         else { shape = AnalyticZoomCardShape(frame.containerRect, frame.containerCornerRadiusPx); clip = true; alpha = containerAlpha }
                     },
                 ) {
-                    if (effectiveDynamicBlend > 0.002f && (effectiveDynamicBacking != null || effectiveDynamicFrame != null)) {
+                    if (hasDynamicLayerABacking) {
                         val blendedBacking = effectiveDynamicBacking?.let { lerpColor(effectiveCardBackingColor, it, effectiveDynamicBlend) } ?: effectiveCardBackingColor
                         Box(
                             Modifier.fillMaxSize()
@@ -1003,32 +994,34 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                                 if (!isClosingDetailFadeActive) return@onDrawWithContent
                                 val alreadyRecorded = Snapshot.withoutReadObservation { closingDetailRecorded.hasRecorded }
                                 val suppressNow = Snapshot.withoutReadObservation { suppressDynamicStageBackingProvider() }
+                                val hideHeroNow = Snapshot.withoutReadObservation { !currentFrame().isHeroArtworkVisible }
                                 if (
-                                    shouldRecordClosingDetailLayer(widthPx, heightPx, alreadyRecorded, closingDetailRecorded.recordedSize, currentSize, closingDetailRecorded.recordedWithSuppressedBacking, suppressNow) &&
+                                    shouldRecordClosingDetailLayer(widthPx, heightPx, alreadyRecorded, closingDetailRecorded.recordedSize, currentSize, closingDetailRecorded.recordedWithSuppressedBacking, suppressNow, closingDetailRecorded.recordedWithHiddenHero, hideHeroNow) &&
                                     Snapshot.withoutReadObservation { currentFrame().detailContentAlpha > 0.001f }
                                 ) {
                                     val recSize = resolveAlbumZoomClosingDetailRecordSize(currentSize)
                                     val sx = recSize.width.toFloat() / widthPx.toFloat(); val sy = recSize.height.toFloat() / heightPx.toFloat()
                                     closingDetailLayer.record(size = recSize) { scale(sx, sy, pivot = Offset.Zero) { this@onDrawWithContent.drawContent() } }
                                     closingDetailRecorded.recordedSize = currentSize; closingDetailRecorded.recordedScaleX = sx; closingDetailRecorded.recordedScaleY = sy
-                                    closingDetailRecorded.recordedWithSuppressedBacking = suppressNow; closingDetailRecorded.hasRecorded = true
+                                    closingDetailRecorded.recordedWithSuppressedBacking = suppressNow; closingDetailRecorded.recordedWithHiddenHero = hideHeroNow; closingDetailRecorded.hasRecorded = true
                                 }
                             } else if (isPredictiveBackPreWarm) {
                                 val alreadyRecorded = Snapshot.withoutReadObservation { closingDetailRecorded.hasRecorded }
-                                if (shouldRecordClosingDetailLayer(widthPx, heightPx, alreadyRecorded, closingDetailRecorded.recordedSize, currentSize, closingDetailRecorded.recordedWithSuppressedBacking, suppressNow = true)) {
+                                val suppressPreWarm = isDynamicPredictiveBackPreWarm; val hideHeroPreWarm = canHandOffStaticHeroForPreWarm
+                                if (shouldRecordClosingDetailLayer(widthPx, heightPx, alreadyRecorded, closingDetailRecorded.recordedSize, currentSize, closingDetailRecorded.recordedWithSuppressedBacking, suppressPreWarm, closingDetailRecorded.recordedWithHiddenHero, hideHeroPreWarm)) {
                                     val recSize = resolveAlbumZoomClosingDetailRecordSize(currentSize)
                                     val sx = recSize.width.toFloat() / widthPx.toFloat(); val sy = recSize.height.toFloat() / heightPx.toFloat()
-                                    recordingSuppressedPreWarm[0] = true
+                                    if (suppressPreWarm) recordingSuppressedPreWarm[0] = true
                                     try { closingDetailLayer.record(size = recSize) { scale(sx, sy, pivot = Offset.Zero) { this@onDrawWithContent.drawContent() } } }
-                                    finally { recordingSuppressedPreWarm[0] = false }
+                                    finally { if (suppressPreWarm) recordingSuppressedPreWarm[0] = false }
                                     closingDetailRecorded.recordedSize = currentSize; closingDetailRecorded.recordedScaleX = sx; closingDetailRecorded.recordedScaleY = sy
-                                    closingDetailRecorded.recordedWithSuppressedBacking = true; closingDetailRecorded.hasRecorded = true
+                                    closingDetailRecorded.recordedWithSuppressedBacking = suppressPreWarm; closingDetailRecorded.recordedWithHiddenHero = hideHeroPreWarm; closingDetailRecorded.hasRecorded = true
                                 }
                                 drawContent()
                             } else {
                                 if (Snapshot.withoutReadObservation { closingDetailRecorded.hasRecorded }) {
                                     closingDetailRecorded.hasRecorded = false; closingDetailRecorded.preWarmFlushed = false; closingDetailRecorded.recordedSize = IntSize.Zero
-                                    closingDetailRecorded.recordedScaleX = 1f; closingDetailRecorded.recordedScaleY = 1f; closingDetailRecorded.recordedWithSuppressedBacking = false
+                                    closingDetailRecorded.recordedScaleX = 1f; closingDetailRecorded.recordedScaleY = 1f; closingDetailRecorded.recordedWithSuppressedBacking = false; closingDetailRecorded.recordedWithHiddenHero = false
                                 }
                                 drawContent()
                             }
@@ -1043,8 +1036,8 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                     content(
                         target,
                         controller.isTransitioning,
-                        { if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) false else !currentFrame().isHeroArtworkVisible },
-                        { shouldHideAlbumHeroShadow(controller.isSessionActive(sessionId), isHandingOffToNavPush, currentFrame().isSharedArtworkVisible) },
+                        { shouldHideAlbumDetailHeroArtwork(controller.isSessionActive(sessionId), isHandingOffToNavPush, currentFrame().isHeroArtworkVisible, controller.hasPredictiveBackPreCapturedFrame && canHandOffStaticHeroForPreWarm) },
+                        { shouldHideAlbumHeroShadow(controller.isSessionActive(sessionId), isHandingOffToNavPush, currentFrame().isSharedArtworkVisible || (controller.hasPredictiveBackPreCapturedFrame && canHandOffStaticHeroForPreWarm)) },
                         { resolveAlbumZoomDetailTopChromeAlpha(controller.isSessionActive(sessionId), isHandingOffToNavPush, isClosing, currentFrame().topChromeAlpha) },
                         { localRect ->
                             if (
@@ -1088,12 +1081,12 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                     alpha = 1f
                 },
             ) {
-                val closingBacking = if (hasDynamicClosingCard || isPredictiveBackPreWarm) {
+                val closingBacking = if (hasDynamicClosingCard || isDynamicPredictiveBackPreWarm) {
                     lerpColor(effectiveCardBackingColor, effectiveDynamicBacking ?: effectiveCardBackingColor, effectiveDynamicBlend)
                 } else effectiveCardBackingColor
 
                 // z = 0: Dynamic closing backing wrapping the full-bleed card until near landing (0.28 -> 0.08).
-                if (hasDynamicClosingCard || isPredictiveBackPreWarm) {
+                if (hasDynamicClosingCard || isDynamicPredictiveBackPreWarm) {
                     Box(
                         modifier = Modifier.fillMaxSize().zIndex(0f)
                             .graphicsLayer {
@@ -1112,9 +1105,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                             if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) return@drawBehind
                             val frame = currentFrame()
                             val shadowGate = (1f - effectiveDynamicBlend).coerceIn(0f, 1f)
-                            val effectiveAlpha = if (frame.isSharedArtworkVisible) {
-                                frame.sharedArtworkAlpha * controller.dissolveAlpha * currentDynamicHandoff().sharedCoverAlpha * shadowGate
-                            } else 0f
+                            val effectiveAlpha = resolveLayerCStaticArtworkAlpha(frame.isSharedArtworkVisible, frame.sharedArtworkAlpha, controller.hasPredictiveBackPreCapturedFrame && canHandOffStaticHeroForPreWarm, controller.dissolveAlpha, currentDynamicHandoff().sharedCoverAlpha * shadowGate)
                             if (effectiveAlpha <= 0.002f) return@drawBehind
                             val shadowStrength = computeAlbumHeroShadowStrength(controller.effectiveVisualProgress)
                             if (shadowStrength <= 0.002f) return@drawBehind
@@ -1136,9 +1127,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                             .graphicsLayer {
                                 if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) { alpha = 0f; return@graphicsLayer }
                                 val frame = currentFrame()
-                                val effectiveAlpha = if (frame.isSharedArtworkVisible) {
-                                    frame.sharedArtworkAlpha * controller.dissolveAlpha * currentDynamicHandoff().sharedCoverAlpha
-                                } else 0f
+                                val effectiveAlpha = resolveLayerCStaticArtworkAlpha(frame.isSharedArtworkVisible, frame.sharedArtworkAlpha, controller.hasPredictiveBackPreCapturedFrame && canHandOffStaticHeroForPreWarm, controller.dissolveAlpha, currentDynamicHandoff().sharedCoverAlpha)
                                 if (effectiveAlpha <= 0.001f) alpha = 0f
                                 else {
                                     val a = currentMorphCoverRect(frame)
@@ -1160,9 +1149,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                                 drawContent()
                                 if (!controller.isSessionActive(sessionId) || isHandingOffToNavPush) return@drawWithContent
                                 val frame = currentFrame()
-                                val effectiveAlpha = if (frame.isSharedArtworkVisible) {
-                                    frame.sharedArtworkAlpha * controller.dissolveAlpha * currentDynamicHandoff().sharedCoverAlpha
-                                } else 0f
+                                val effectiveAlpha = resolveLayerCStaticArtworkAlpha(frame.isSharedArtworkVisible, frame.sharedArtworkAlpha, controller.hasPredictiveBackPreCapturedFrame && canHandOffStaticHeroForPreWarm, controller.dissolveAlpha, currentDynamicHandoff().sharedCoverAlpha)
                                 if (effectiveAlpha <= 0.001f) return@drawWithContent
                                 val effectiveP = controller.effectiveVisualProgress
                                 val borderT = JellyPhysics.smoothstep(effectiveP.coerceIn(0f, 1f))
@@ -1200,7 +1187,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
 
                 // z = 2: Single-contour dynamic morph cover clipping BOTH opaque C2 (alpha ≡ 1.0f) and C0 inside morphCoverRect.
                 // Pre-mounted silently (alpha = 0f) during predictive-back lead-in so Commit Frame 0 has 0 cold compose/measure cost.
-                if ((hasDynamicClosingCard || isPredictiveBackPreWarm) && effectiveDynamicFrame != null) {
+                if ((hasDynamicClosingCard || isDynamicPredictiveBackPreWarm) && effectiveDynamicFrame != null) {
                     DynamicMorphCoverLayer(
                         spec = DynamicMorphCoverSpec(
                             sharedCoverPainter, isPodcastTarget, target.title, colors.artworkPlaceholder, colors.labelTertiary,
@@ -1221,7 +1208,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                 // z = 0.5 (static, behind C2) or 3 (dynamic transparent foreground, above morphCoverRect): Sub-layer C1 (closingDetailLayer).
                 if ((isClosing && isClosingDetailFadeActive) || isPredictiveBackPreWarm) {
                     Box(
-                        modifier = Modifier.fillMaxSize().zIndex(resolveAlbumZoomClosingDetailZIndex(hasDynamicClosingCard || isPredictiveBackPreWarm))
+                        modifier = Modifier.fillMaxSize().zIndex(resolveAlbumZoomClosingDetailZIndex(hasDynamicClosingCard || isDynamicPredictiveBackPreWarm))
                             .graphicsLayer {
                                 compositingStrategy = GraphicsCompositingStrategy.ModulateAlpha
                                 if (!isClosing || !isClosingDetailFadeActive || !controller.isSessionActive(sessionId)) { alpha = 0f; return@graphicsLayer }

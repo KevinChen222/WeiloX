@@ -232,7 +232,7 @@ internal fun AppShellBrowseHost(
                     pendingDynamicCloseDismiss = albumZoomController.pendingDynamicCloseDismiss || albumZoomController.hasPredictiveBackPreCapturedFrame,
                     hasDynamicClosingCard = albumZoomController.hasActiveDynamicClosingCard,
                     isOffscreenDissolving = albumZoomController.isOffscreenDissolving,
-                    closeProgress = albumZoomController.effectiveVisualProgress, isUserScrolling = false,
+                    closeProgress = albumZoomController.effectiveVisualProgress, isUserScrolling = albumZoomController.hasActiveSourceScrolled(),
                     targetBottomInHostPx = targetBottomInHostPx, viewportHeightPx = albumZoomController.hostViewportSize.height,
                     dockExclusionHeightPx = dockExclusionHeightPx,
                 )
@@ -672,9 +672,9 @@ private fun SignedInBrowseHost(
                         albumZoomController.currentUnderlayScale = albumScale
                         scaleX = albumScale; scaleY = albumScale
                         alpha = if (shouldHideOccludedBrowseUnderlayOnCloseLaunch(
-                                albumZoomController.isActive, albumZoomController.phase, albumZoomController.hasActiveDynamicClosingCard,
+                                albumZoomController.isActive, albumZoomController.phase,
                                 albumZoomController.isHandingOffToNavPush, albumZoomController.isOffscreenDissolving,
-                                anchorRegistryHolder.isLayer0UserScrolling, albumZoomController.effectiveVisualProgress,
+                                anchorRegistryHolder.isLayer0UserScrolling || albumZoomController.hasActiveSourceScrolled(), albumZoomController.effectiveVisualProgress,
                                 albumZoomController.dissolveAlpha, albumZoomController.maxRetiringUnderlayFactor, albumZoomController.offsetPx,
                             )
                         ) 0f else 1f

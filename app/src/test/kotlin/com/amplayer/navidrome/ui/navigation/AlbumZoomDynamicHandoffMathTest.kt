@@ -542,32 +542,34 @@ class AlbumZoomDynamicHandoffMathTest {
                 isUserScrolling = false, targetBottomInHostPx = Float.NaN, viewportHeightPx = viewportH, dockExclusionHeightPx = dockH,
             ),
         )
-        // 6. B2-b: Dynamic CLOSING stays frozen across the ENTIRE flight (p = 0.95, 0.80, 0.40, 0.05) until clearState(),
-        //    while immediately unfreezing on user scroll, offscreen dissolve, or static close outside close-tail.
+        // 6. Dynamic & static CLOSING stay frozen across the ENTIRE flight (p = 1.0..0.0) until clearState(),
+        //    while immediately unfreezing on user scroll or offscreen dissolve.
         for (p in listOf(1.0f, 0.95f, 0.85f, 0.84f, 0.80f, 0.40f, 0.15f, 0.05f, 0.0f)) {
-            assertTrue(
-                "Dynamic CLOSING must keep Layer 0 frozen throughout flight at p=$p",
-                shouldFreezeBrowseBackdropForAlbumZoom(
-                    phase = JellyZoomPhase.CLOSING, hasRetiringFlights = false, isHandingOffToNavPush = false,
-                    activeDetailIdleDynamicAtTop = false, hasDynamicClosingCard = true, isOffscreenDissolving = false,
-                    closeProgress = p, isUserScrolling = false, targetBottomInHostPx = behindDockBottom,
-                    viewportHeightPx = viewportH, dockExclusionHeightPx = dockH,
-                ),
-            )
-            assertFalse(
-                "User scrolling during dynamic CLOSING must immediately unfreeze at p=$p",
-                shouldFreezeBrowseBackdropForAlbumZoom(
-                    phase = JellyZoomPhase.CLOSING, hasRetiringFlights = false, isHandingOffToNavPush = false,
-                    activeDetailIdleDynamicAtTop = false, hasDynamicClosingCard = true, isOffscreenDissolving = false,
-                    closeProgress = p, isUserScrolling = true, targetBottomInHostPx = behindDockBottom,
-                    viewportHeightPx = viewportH, dockExclusionHeightPx = dockH,
-                ),
-            )
+            for (isDynamic in listOf(true, false)) {
+                assertTrue(
+                    "CLOSING (dynamic=$isDynamic) must keep Layer 0 frozen throughout flight at p=$p",
+                    shouldFreezeBrowseBackdropForAlbumZoom(
+                        phase = JellyZoomPhase.CLOSING, hasRetiringFlights = false, isHandingOffToNavPush = false,
+                        activeDetailIdleDynamicAtTop = false, hasDynamicClosingCard = isDynamic, isOffscreenDissolving = false,
+                        closeProgress = p, isUserScrolling = false, targetBottomInHostPx = behindDockBottom,
+                        viewportHeightPx = viewportH, dockExclusionHeightPx = dockH,
+                    ),
+                )
+                assertFalse(
+                    "User scrolling during CLOSING (dynamic=$isDynamic) must immediately unfreeze at p=$p",
+                    shouldFreezeBrowseBackdropForAlbumZoom(
+                        phase = JellyZoomPhase.CLOSING, hasRetiringFlights = false, isHandingOffToNavPush = false,
+                        activeDetailIdleDynamicAtTop = false, hasDynamicClosingCard = isDynamic, isOffscreenDissolving = false,
+                        closeProgress = p, isUserScrolling = true, targetBottomInHostPx = behindDockBottom,
+                        viewportHeightPx = viewportH, dockExclusionHeightPx = dockH,
+                    ),
+                )
+            }
         }
         assertFalse(
             shouldFreezeBrowseBackdropForAlbumZoom(
                 phase = JellyZoomPhase.CLOSING, hasRetiringFlights = false, isHandingOffToNavPush = false,
-                activeDetailIdleDynamicAtTop = false, hasDynamicClosingCard = false, isOffscreenDissolving = false,
+                activeDetailIdleDynamicAtTop = false, hasDynamicClosingCard = false, isOffscreenDissolving = true,
                 closeProgress = 0.95f, isUserScrolling = false, targetBottomInHostPx = behindDockBottom,
                 viewportHeightPx = viewportH, dockExclusionHeightPx = dockH,
             ),
@@ -580,7 +582,7 @@ class AlbumZoomDynamicHandoffMathTest {
                 viewportHeightPx = viewportH, dockExclusionHeightPx = dockH,
             ),
         )
-        // 7. Existing close-tail freeze still triggers for above-dock (p <= 0.22) and final landing (p <= 0.06)
+        // 7. Static close above-dock (p = 0.20) and final landing (p = 0.05) stay frozen when un-scrolled
         assertTrue(
             shouldFreezeBrowseBackdropForAlbumZoom(
                 phase = JellyZoomPhase.CLOSING, hasRetiringFlights = false, isHandingOffToNavPush = false,

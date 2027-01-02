@@ -79,7 +79,7 @@ import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCol
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import androidx.compose.runtime.derivedStateOf
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
@@ -118,6 +118,8 @@ import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.RootTabReselectOutcome
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
+import com.amplayer.navidrome.ui.navigation.shouldFreezeSourceTopChromeBackdropForTransitions
+import com.amplayer.navidrome.ui.navigation.shouldSuppressSourceTopChromeBackdropForAlbumZoom
 import com.amplayer.navidrome.ui.navigation.resolveRootTabReselectOutcome
 import com.amplayer.navidrome.ui.navigation.smoothScrollToTop
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
@@ -419,9 +421,7 @@ fun ListenNowScreen(
     val isNavTransitioning = LocalIsNavTransitioning.current
     val albumZoomController = LocalAlbumZoomController.current
     val anchorRegistry = LocalAnchorCardRegistry.current
-    val isOccludedByAlbumZoom = albumZoomController != null &&
-        albumZoomController.isActive &&
-        albumZoomController.phase == JellyZoomPhase.SETTLED
+    val isOccludedByAlbumZoom by remember(albumZoomController) { derivedStateOf { shouldSuppressSourceTopChromeBackdropForAlbumZoom(albumZoomController) } }
     val density = LocalDensity.current
     val statusBarInsets = WindowInsets.statusBars
     val topBarMaxRecordHeightProvider = remember(statusBarInsets, density) {
@@ -472,9 +472,7 @@ fun ListenNowScreen(
                         backdrop = topBarBackdrop,
                         enabled = topBarBackdropEnabled,
                         freezeRecording = {
-                            isNavTransitioning &&
-                                anchorRegistry?.activeTopChromeKey != homeTopChromeKey &&
-                                anchorRegistry?.isActiveFlightClosing != true
+                            shouldFreezeSourceTopChromeBackdropForTransitions(isNavTransitioning, albumZoomController?.shouldFreezeSourceTopChromeBackdrop(homeTopChromeKey) == true, anchorRegistry?.activeTopChromeKey == homeTopChromeKey, anchorRegistry?.isActiveFlightClosing == true)
                         },
                         onDrawOverlay = if (needsTopChromePatch) {
                             { backdropOriginInRoot ->

@@ -102,7 +102,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
-import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import androidx.compose.runtime.derivedStateOf
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
@@ -136,6 +136,8 @@ import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandRegistry
 import com.amplayer.navidrome.ui.navigation.MochiCardExpandKey
 import com.amplayer.navidrome.ui.navigation.MochiCardExpandSharedSlot
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
+import com.amplayer.navidrome.ui.navigation.shouldFreezeSourceTopChromeBackdropForTransitions
+import com.amplayer.navidrome.ui.navigation.shouldSuppressSourceTopChromeBackdropForAlbumZoom
 import com.amplayer.navidrome.ui.navigation.mochiCardExpandSharedTarget
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
@@ -202,9 +204,7 @@ fun PlaylistDetailScreen(
     val playlistScrollBackdrop = rememberLiquidBackdrop()
     val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
     val albumZoomController = LocalAlbumZoomController.current
-    val isOccludedByAlbumZoom = albumZoomController != null &&
-        albumZoomController.isActive &&
-        albumZoomController.phase == JellyZoomPhase.SETTLED
+    val isOccludedByAlbumZoom by remember(albumZoomController) { derivedStateOf { shouldSuppressSourceTopChromeBackdropForAlbumZoom(albumZoomController) } }
     val topBarBackdropEnabled = !isOccludedByAlbumZoom && browseBackdropAllowed()
     val cornerGlassSpec = remember(colors.isDark) {
         resolveDetailCornerGlassSpec(isLightSurface = !colors.isDark)
@@ -406,7 +406,7 @@ fun PlaylistDetailScreen(
                 .liquidGlassSource(
                     backdrop = playlistScrollBackdrop,
                     enabled = topBarBackdropEnabled,
-                    freezeRecording = { isNavTransitioning },
+                    freezeRecording = { shouldFreezeSourceTopChromeBackdropForTransitions(isNavTransitioning, albumZoomController?.shouldFreezeSourceTopChromeBackdrop(playlistTopChromeKey) == true) },
                     onDrawOverlay = if (albumZoomController?.isActive == true) {
                         { backdropOriginInRoot ->
                             albumZoomController.drawPatchedSourceArtworkInBackdrop(

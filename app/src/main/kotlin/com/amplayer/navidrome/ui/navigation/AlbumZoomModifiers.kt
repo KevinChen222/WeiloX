@@ -331,10 +331,10 @@ internal fun computeAlbumZoomUnderlayBlurOverlayAlpha(
 }
 
 internal fun shouldHideOccludedBrowseUnderlayOnCloseLaunch(
-    isActive: Boolean, phase: JellyZoomPhase, hasActiveDynamicClosingCard: Boolean,
+    isActive: Boolean, phase: JellyZoomPhase,
     isHandingOffToNavPush: Boolean, isOffscreenDissolving: Boolean, isUserScrolling: Boolean,
     progress: Float, dissolveAlpha: Float, retiringUnderlayFactor: Float, offsetPx: Offset,
-): Boolean = isActive && phase == JellyZoomPhase.CLOSING && hasActiveDynamicClosingCard &&
+): Boolean = isActive && phase == JellyZoomPhase.CLOSING &&
     !isHandingOffToNavPush && !isOffscreenDissolving && !isUserScrolling &&
     progress.isFinite() && progress >= ALBUM_ZOOM_HIDE_UNDERLAY_OCCLUSION_PROGRESS &&
     dissolveAlpha.isFinite() && dissolveAlpha >= 0.99f &&

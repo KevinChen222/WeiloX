@@ -440,9 +440,10 @@ internal const val ALBUM_ZOOM_FULL_OCCLUSION_PROGRESS: Float = 0.94f
 
 /**
  * Unified Layer-0 `liquidBackdrop` freeze gate for [AlbumZoomController]: freezes idle dynamic
- * `AlbumDetailScreen` at scroll top (or pending Frame-0 dynamic close), the entire dynamic
- * `CLOSING` flight until `clearState()` settles, and quiet static close tails via
- * [shouldFreezeBrowseBackdropDuringCloseTail]. Immediately unfreezes on user scroll.
+ * `AlbumDetailScreen` at scroll top (or pending Frame-0 close / predictive-back lead-in) and the
+ * entire un-scrolled non-dissolving `CLOSING` flight (both dynamic and static) until `clearState()`
+ * settles so bottom-dock `SharedBlurredBackdropNode` skips 120Hz re-baking. Immediately unfreezes
+ * on user scroll, offscreen dissolve, retiring flights, nav handoff, or IDLE.
  */
 internal fun shouldFreezeBrowseBackdropForAlbumZoom(
     phase: JellyZoomPhase, hasRetiringFlights: Boolean, isHandingOffToNavPush: Boolean,
@@ -452,8 +453,8 @@ internal fun shouldFreezeBrowseBackdropForAlbumZoom(
 ): Boolean {
     if (isUserScrolling || hasRetiringFlights || isHandingOffToNavPush) return false
     if (phase == JellyZoomPhase.SETTLED && (activeDetailIdleDynamicAtTop || pendingDynamicCloseDismiss)) return true
-    if (phase != JellyZoomPhase.CLOSING) return false
-    if (hasDynamicClosingCard && !isOffscreenDissolving) return true
+    if (phase != JellyZoomPhase.CLOSING || isOffscreenDissolving) return false
+    if (hasDynamicClosingCard || closeProgress.isFinite()) return true
     return shouldFreezeBrowseBackdropDuringCloseTail(
         isClosing = true, closeProgress = closeProgress, isUserScrolling = false,
         targetBottomInHostPx = targetBottomInHostPx, viewportHeightPx = viewportHeightPx, dockExclusionHeightPx = dockExclusionHeightPx,
