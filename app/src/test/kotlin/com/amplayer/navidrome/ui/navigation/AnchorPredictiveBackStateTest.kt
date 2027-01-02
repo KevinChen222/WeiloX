@@ -1,18 +1,14 @@
 package com.amplayer.navidrome.ui.navigation
 
-import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.ui.geometry.Rect
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.ui.LibrarySubPage
-import kotlin.coroutines.resume
-import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -22,36 +18,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AnchorPredictiveBackStateTest {
-
-    private class ManualFrameClock : MonotonicFrameClock {
-        private var frameTimeNanos: Long = 1_000_000_000L
-        private val waiters = ArrayDeque<Pair<CancellableContinuation<Any?>, (Long) -> Any?>>()
-
-        override suspend fun <R> withFrameNanos(onFrame: (frameTimeNanos: Long) -> R): R =
-            suspendCancellableCoroutine { cont ->
-                @Suppress("UNCHECKED_CAST")
-                val entry = (cont as CancellableContinuation<Any?>) to (onFrame as (Long) -> Any?)
-                waiters.addLast(entry)
-                cont.invokeOnCancellation { waiters.remove(entry) }
-            }
-
-        fun advanceFrame(deltaMs: Long = 8L) {
-            frameTimeNanos += deltaMs * 1_000_000L
-            val batch = ArrayList<Pair<CancellableContinuation<Any?>, (Long) -> Any?>>(waiters.size)
-            while (waiters.isNotEmpty()) {
-                batch.add(waiters.removeFirst())
-            }
-            for ((cont, cb) in batch) {
-                if (cont.isActive) {
-                    cont.resume(cb(frameTimeNanos))
-                }
-            }
-        }
-
-        fun advanceFrames(count: Int, deltaMs: Long = 8L) {
-            repeat(count) { advanceFrame(deltaMs) }
-        }
-    }
 
     private val playlistA = AnchorCardKey.Playlist(ServerId("srv-1"), "pl-a")
     private val dailyRecs = AnchorCardKey.Playlist(ServerId("srv-1"), "pl-hero")

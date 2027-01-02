@@ -1,6 +1,5 @@
 package com.amplayer.navidrome.ui.navigation
 
-import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -9,13 +8,10 @@ import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.jelly.JellyZoomTransitionMath
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ServerId
-import kotlin.coroutines.resume
-import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.suspendCancellableCoroutine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -27,36 +23,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AlbumZoomFrameResolverTest {
-
-    private class ManualFrameClock : MonotonicFrameClock {
-        private var frameTimeNanos: Long = 1_000_000_000L
-        private val waiters = ArrayDeque<Pair<CancellableContinuation<Any?>, (Long) -> Any?>>()
-
-        override suspend fun <R> withFrameNanos(onFrame: (frameTimeNanos: Long) -> R): R =
-            suspendCancellableCoroutine { cont ->
-                @Suppress("UNCHECKED_CAST")
-                val entry = (cont as CancellableContinuation<Any?>) to (onFrame as (Long) -> Any?)
-                waiters.addLast(entry)
-                cont.invokeOnCancellation { waiters.remove(entry) }
-            }
-
-        fun advanceFrame(deltaMs: Long = 8L) {
-            frameTimeNanos += deltaMs * 1_000_000L
-            val batch = ArrayList<Pair<CancellableContinuation<Any?>, (Long) -> Any?>>(waiters.size)
-            while (waiters.isNotEmpty()) {
-                batch.add(waiters.removeFirst())
-            }
-            for ((cont, cb) in batch) {
-                if (cont.isActive) {
-                    cont.resume(cb(frameTimeNanos))
-                }
-            }
-        }
-
-        fun advanceFrames(count: Int, deltaMs: Long = 8L) {
-            repeat(count) { advanceFrame(deltaMs) }
-        }
-    }
 
     private fun testAlbum(id: String): Album = Album(
         id = id,
