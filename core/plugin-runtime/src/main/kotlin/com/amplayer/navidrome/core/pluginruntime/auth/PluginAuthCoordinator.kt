@@ -13,7 +13,6 @@ import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedCookieJ
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedFileStore
 import com.amplayer.navidrome.core.pluginruntime.security.PluginUserVariablesStore
 import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
-import com.amplayer.navidrome.core.source.PluginAccountInfo
 import com.amplayer.navidrome.core.source.PluginAuthSpec
 import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
@@ -25,68 +24,12 @@ import com.amplayer.navidrome.core.source.PluginQrSession
 import com.amplayer.navidrome.core.source.PluginQrStatus
 import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.PluginWebAuthSessionMetadata
-import java.util.Locale
 import kotlinx.coroutines.CancellationException
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
-
-@Serializable
-private data class PersistedAuthStateDto(
-    val loggedIn: Boolean = false,
-    val accountId: String? = null,
-    val nickname: String? = null,
-    val avatarUrl: String? = null,
-    val vipLabel: String? = null,
-    val message: String? = null,
-    val updatedAtMs: Long = 0L,
-    val sessionUserAgent: String? = null,
-    val sessionAcceptLanguage: String? = null,
-) {
-    fun toDomain(): PluginAuthState = PluginAuthState(
-        loggedIn = loggedIn,
-        account = if (accountId != null || nickname != null || avatarUrl != null || vipLabel != null) {
-            PluginAccountInfo(
-                id = accountId,
-                nickname = nickname,
-                avatarUrl = avatarUrl,
-                vipLabel = vipLabel,
-            )
-        } else {
-            null
-        },
-        message = message,
-        updatedAtMs = updatedAtMs,
-    )
-
-    fun toSessionMetadata(): PluginWebAuthSessionMetadata? {
-        val ua = sessionUserAgent?.trim()?.takeIf { it.isNotEmpty() }
-        val lang = sessionAcceptLanguage?.trim()?.takeIf { it.isNotEmpty() }
-        if (ua == null && lang == null) return null
-        return PluginWebAuthSessionMetadata(userAgent = ua, acceptLanguage = lang)
-    }
-
-    companion object {
-        fun fromDomain(
-            state: PluginAuthState,
-            sessionMetadata: PluginWebAuthSessionMetadata? = null,
-        ): PersistedAuthStateDto = PersistedAuthStateDto(
-            loggedIn = state.loggedIn,
-            accountId = state.account?.id,
-            nickname = state.account?.nickname,
-            avatarUrl = state.account?.avatarUrl,
-            vipLabel = state.account?.vipLabel,
-            message = state.message,
-            updatedAtMs = state.updatedAtMs,
-            sessionUserAgent = sessionMetadata?.userAgent?.trim()?.takeIf { it.isNotEmpty() },
-            sessionAcceptLanguage = sessionMetadata?.acceptLanguage?.trim()?.takeIf { it.isNotEmpty() },
-        )
-    }
-}
 
 /**
  * Generic MeiloX 3-state authentication host coordinator:
@@ -260,10 +203,10 @@ class PluginAuthCoordinator(
         val obj = raw as? JsonObject
             ?: return PluginQrPollResult(status = PluginQrStatus.ERROR, message = "Empty QR poll response") to null
 
-        var status = parseQrStatus(obj.str("status"))
+        var status = PluginAuthParsingSupport.parseQrStatus(obj.str("status"))
         var message = obj.str("message")
-        var account = parseAccountInfo(obj["account"] as? JsonObject)
-            ?: parseTopLevelAccountFallback(obj)
+        var account = PluginAuthParsingSupport.parseAccountInfo(obj["account"] as? JsonObject)
+            ?: PluginAuthParsingSupport.parseTopLevelAccountFallback(obj)
         var updatedAuthState: PluginAuthState? = null
 
         if (status == PluginQrStatus.AUTHORIZED) {
@@ -309,7 +252,10 @@ class PluginAuthCoordinator(
                     val refreshed = runSuspendCatching {
                         refreshAuthStatus(pluginId, scriptCode, authSpec, codeBundle = codeBundle)
                     }.getOrNull()
-                    val resolvedAccount = mergeQrAndRefreshedAccount(pollAccount = account, refreshed = refreshed)
+                    val resolvedAccount = PluginAuthParsingSupport.mergeQrAndRefreshedAccount(
+                        pollAccount = account,
+                        refreshed = refreshed,
+                    )
                     if (refreshed != null && refreshed.loggedIn && resolvedAccount != null) {
                         account = resolvedAccount
                         refreshed.copy(
@@ -429,7 +375,7 @@ class PluginAuthCoordinator(
             when {
                 raw != null -> PluginAuthState(
                     loggedIn = raw.bool("loggedIn") ?: false,
-                    account = parseAccountInfo(raw["account"] as? JsonObject),
+                    account = PluginAuthParsingSupport.parseAccountInfo(raw["account"] as? JsonObject),
                     message = raw.str("message"),
                     updatedAtMs = now,
                 )
@@ -464,20 +410,6 @@ class PluginAuthCoordinator(
             ).joinToString(" ").takeIf { it.isNotEmpty() },
         )
         return state
-    }
-
-    private fun mergeQrAndRefreshedAccount(
-        pollAccount: PluginAccountInfo,
-        refreshed: PluginAuthState?,
-    ): PluginAccountInfo? {
-        if (refreshed == null || !refreshed.loggedIn) return null
-        val refreshedAccount = refreshed.account ?: return pollAccount
-        return PluginAccountInfo(
-            id = refreshedAccount.id?.trim()?.takeIf { it.isNotEmpty() } ?: pollAccount.id,
-            nickname = refreshedAccount.nickname?.trim()?.takeIf { it.isNotEmpty() } ?: pollAccount.nickname,
-            avatarUrl = refreshedAccount.avatarUrl ?: pollAccount.avatarUrl,
-            vipLabel = refreshedAccount.vipLabel ?: pollAccount.vipLabel,
-        )
     }
 
     private fun preserveAccountOnOfflineInference(
@@ -621,33 +553,6 @@ class PluginAuthCoordinator(
         )
         fileStore.writeEncryptedText(pluginId, AUTH_STATE_FILE_NAME, serialized)
     }
-
-    private fun parseAccountInfo(obj: JsonObject?): PluginAccountInfo? {
-        if (obj == null) return null
-        val id = obj.str("id")
-        val nickname = obj.str("nickname") ?: obj.str("name")
-        val avatarUrl = MusicFreePluginAdapter.normalizeHttpUrl(obj.str("avatarUrl") ?: obj.str("avatar"))
-        val vipLabel = obj.str("vipLabel")
-        if (id == null && nickname == null && avatarUrl == null && vipLabel == null) return null
-        return PluginAccountInfo(id = id, nickname = nickname, avatarUrl = avatarUrl, vipLabel = vipLabel)
-    }
-
-    private fun parseTopLevelAccountFallback(obj: JsonObject): PluginAccountInfo? {
-        val nickname = obj.str("nickname")
-        val avatarUrl = MusicFreePluginAdapter.normalizeHttpUrl(obj.str("avatarUrl") ?: obj.str("avatar"))
-        val vipLabel = obj.str("vipLabel")
-        if (nickname == null && avatarUrl == null && vipLabel == null) return null
-        return PluginAccountInfo(id = null, nickname = nickname, avatarUrl = avatarUrl, vipLabel = vipLabel)
-    }
-
-    private fun parseQrStatus(raw: String?): PluginQrStatus =
-        when (raw?.trim()?.uppercase(Locale.ROOT)) {
-            "WAITING" -> PluginQrStatus.WAITING
-            "SCANNED" -> PluginQrStatus.SCANNED
-            "EXPIRED" -> PluginQrStatus.EXPIRED
-            "AUTHORIZED" -> PluginQrStatus.AUTHORIZED
-            else -> PluginQrStatus.ERROR
-        }
 
     private fun localizedQrInvalidCredentialsMessage(): String =
         if (adapter.currentLanguage().startsWith("zh", ignoreCase = true)) {

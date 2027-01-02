@@ -114,7 +114,7 @@ class DefaultPluginManager private constructor(
         fileStore, jsEngine, httpProxy, musicFreeAdapter, lxEnhancerAdapter, authCoordinator,
         snapshotCacheStore, encryptedStorage, initialUninstallCleanupListeners, clockMs,
         deviceAudioCapabilitiesProvider, diagnosticLogger, networkRegistrar,
-        PluginSnapshotControllerDelegate(snapshotCacheStore), httpCacheManager,
+        PluginSnapshotControllerDelegate(snapshotCacheStore, httpCacheManager), httpCacheManager,
     )
 
     private val json = Json {
@@ -238,13 +238,6 @@ class DefaultPluginManager private constructor(
         httpCacheManager?.trimOpenCaches(keepActivePluginId)
     }
 
-    override suspend fun clearSnapshotCache(serverId: ServerId?): Long {
-        val snapshotFreed = snapshotDelegate.clearSnapshotCache(serverId)
-        val httpFreed = if (serverId == null) httpCacheManager?.clearAll() ?: 0L
-        else serverId.pluginIdOrNull?.let { httpCacheManager?.clearPlugin(it) } ?: 0L
-        return snapshotFreed + httpFreed
-    }
-
     override fun deviceAudioCapabilities(): DeviceAudioCapabilities =
         deviceAudioCapabilitiesProvider()
 
@@ -360,19 +353,19 @@ class DefaultPluginManager private constructor(
     }
 
     override suspend fun deleteInstance(instanceScopeKey: String): Result<Unit> = runSuspendCatching {
-        registryStore.removeInstance(instanceScopeKey, ::cleanupInstanceLocked)?.let { notifyUninstallListeners(instanceScopeKey, it) }; Unit
+        registryStore.removeInstance(instanceScopeKey, ::cleanupInstanceLocked)?.let { snapshotDelegate.notifyUninstallListeners(instanceScopeKey, it) }; Unit
     }.onSuccess { logLifecycleInfo(instanceScopeKey, "instance_deleted", "Plugin instance deleted and isolated state cleared") }
 
     override suspend fun pruneUnconfiguredGhostInstances(packageId: String): Int {
         val removed = registryStore.pruneUnconfiguredGhostInstances(packageId, ::cleanupInstanceLocked)
-        for ((scopeKey, serverId) in removed) notifyUninstallListeners(scopeKey, serverId)
+        for ((scopeKey, serverId) in removed) snapshotDelegate.notifyUninstallListeners(scopeKey, serverId)
         if (removed.isNotEmpty()) logLifecycleInfo(packageId, "ghost_instances_pruned", "Pruned ${removed.size} unconfigured placeholder instance(s)")
         return removed.size
     }
 
     override suspend fun uninstallPackage(packageId: String): Result<Unit> = runSuspendCatching {
         for ((scopeKey, serverId) in registryStore.removePackage(packageId, ::cleanupInstanceLocked)) {
-            notifyUninstallListeners(scopeKey, serverId)
+            snapshotDelegate.notifyUninstallListeners(scopeKey, serverId)
         }
     }.onSuccess { logLifecycleInfo(packageId, "package_uninstalled", "Plugin package and all instances uninstalled") }
 
@@ -430,9 +423,9 @@ class DefaultPluginManager private constructor(
             val savedVars = authCoordinator.getUserVariables(pluginId)
             networkRegistrar.onInstanceRegisteredOrUpdated(plugin, savedVars)
             val nextScope = PluginSnapshotCacheStore.accountScopeKey(state)
-            maybeMigrateSameAccountNicknameScope(pluginId, previousAuthState, state)
+            snapshotDelegate.maybeMigrateSameAccountNicknameScope(pluginId, previousAuthState, state)
             if (previousVars != savedVars || previousScope != nextScope) {
-                clearScopeVolatileCaches(pluginId, previousScope, nextScope)
+                snapshotDelegate.clearScopeVolatileCaches(pluginId, previousScope, nextScope)
             }
             streamCoordinator.invalidateStreamsForServer(plugin.serverId)
             streamCoordinator.cancelFlightsForServer(plugin.serverId)
@@ -453,8 +446,8 @@ class DefaultPluginManager private constructor(
         val previousScope = PluginSnapshotCacheStore.accountScopeKey(previousAuthState)
         val (pollResult, updatedState) = authCoordinator.pollQrLogin(pluginId, bundle.entryCode, plugin.authSpec, key, bundle)
         if (updatedState != null) {
-            maybeMigrateSameAccountNicknameScope(pluginId, previousAuthState, updatedState)
-            clearScopeVolatileCaches(pluginId, previousScope, PluginSnapshotCacheStore.accountScopeKey(updatedState))
+            snapshotDelegate.maybeMigrateSameAccountNicknameScope(pluginId, previousAuthState, updatedState)
+            snapshotDelegate.clearScopeVolatileCaches(pluginId, previousScope, PluginSnapshotCacheStore.accountScopeKey(updatedState))
             streamCoordinator.invalidateStreamsForServer(plugin.serverId)
             streamCoordinator.cancelFlightsForServer(plugin.serverId)
             updateAuthState(pluginId, updatedState, forceBumpRevision = pollResult.status == PluginQrStatus.AUTHORIZED)
@@ -480,8 +473,8 @@ class DefaultPluginManager private constructor(
         val state = authCoordinator.submitWebAuthCookies(
             pluginId, bundle.entryCode, plugin.authSpec, cookiesByDomain, rawCookieHeader, bundle, sessionMetadata,
         )
-        maybeMigrateSameAccountNicknameScope(pluginId, previousAuthState, state)
-        clearScopeVolatileCaches(pluginId, previousScope, PluginSnapshotCacheStore.accountScopeKey(state))
+        snapshotDelegate.maybeMigrateSameAccountNicknameScope(pluginId, previousAuthState, state)
+        snapshotDelegate.clearScopeVolatileCaches(pluginId, previousScope, PluginSnapshotCacheStore.accountScopeKey(state))
         streamCoordinator.invalidateStreamsForServer(plugin.serverId)
         streamCoordinator.cancelFlightsForServer(plugin.serverId)
         updateAuthState(pluginId, state, forceBumpRevision = true)
@@ -493,7 +486,7 @@ class DefaultPluginManager private constructor(
         val previousAuthState = plugin.authState
         val state = authCoordinator.refreshAuthStatus(pluginId, bundle.entryCode, plugin.authSpec, bundle)
         if (previousAuthState.loggedIn != state.loggedIn || previousAuthState.account != state.account) {
-            maybeMigrateSameAccountNicknameScope(pluginId, previousAuthState, state)
+            snapshotDelegate.maybeMigrateSameAccountNicknameScope(pluginId, previousAuthState, state)
             val prevScope = PluginSnapshotCacheStore.accountScopeKey(previousAuthState)
             val nextScope = PluginSnapshotCacheStore.accountScopeKey(state)
             httpCacheManager?.clearScope(pluginId, prevScope)
@@ -514,7 +507,7 @@ class DefaultPluginManager private constructor(
         streamCoordinator.invalidateStreamsForServer(plugin.serverId)
         streamCoordinator.cancelFlightsForServer(plugin.serverId)
         snapshotDelegate.markExplicitLogout(pluginId)
-        clearPluginVolatileCaches(pluginId)
+        snapshotDelegate.clearPluginVolatileCaches(pluginId)
         updateAuthState(pluginId, state, forceBumpRevision = true)
         state
     }
@@ -576,7 +569,7 @@ class DefaultPluginManager private constructor(
         for (inst in instances) {
             if (replacedExisting) {
                 jsEngine.cancelPluginTasks(inst.pluginId)
-                clearPluginVolatileCaches(inst.pluginId)
+                snapshotDelegate.clearPluginVolatileCaches(inst.pluginId)
             }
             streamCoordinator.invalidateStreamsForServer(inst.serverId)
             streamCoordinator.cancelFlightsForServer(inst.serverId)
@@ -594,57 +587,7 @@ class DefaultPluginManager private constructor(
         authCoordinator.clearAllAuthData(scopeKey)
         encryptedStorage?.clear(scopeKey)
         fileStore.deletePluginDirectory(scopeKey)
-        deletePluginCachesAndUserState(scopeKey)
-    }
-
-    private fun clearPluginVolatileCaches(pluginId: String) {
-        snapshotCacheStore?.clearPluginVolatileCaches(pluginId)
-        httpCacheManager?.clearPlugin(pluginId)
-    }
-
-    private fun clearScopeVolatileCaches(pluginId: String, previousScope: String, nextScope: String) {
-        snapshotCacheStore?.clearScopeVolatileCaches(pluginId, previousScope)
-        httpCacheManager?.clearScope(pluginId, previousScope)
-        if (nextScope != previousScope) {
-            snapshotCacheStore?.clearScopeVolatileCaches(pluginId, nextScope)
-            httpCacheManager?.clearScope(pluginId, nextScope)
-        }
-    }
-
-    private fun deletePluginCachesAndUserState(pluginId: String) {
-        snapshotDelegate.onPluginDataDeleted(pluginId)
-        snapshotCacheStore?.deletePluginData(pluginId)
-        httpCacheManager?.clearPlugin(pluginId)
-    }
-
-    private suspend fun maybeMigrateSameAccountNicknameScope(
-        pluginId: String,
-        previousAuthState: PluginAuthState,
-        nextAuthState: PluginAuthState,
-    ) {
-        if (!previousAuthState.loggedIn || !nextAuthState.loggedIn) return
-        if (!previousAuthState.account?.id.isNullOrBlank()) return
-        val prevNick = previousAuthState.account?.nickname?.trim()?.takeIf { it.isNotEmpty() } ?: return
-        val nextId = nextAuthState.account?.id?.trim()?.takeIf { it.isNotEmpty() } ?: return
-        val nextNick = nextAuthState.account?.nickname?.trim()?.takeIf { it.isNotEmpty() } ?: return
-        if (prevNick != nextNick) return
-        val fromScope = PluginSnapshotCacheStore.accountScopeKey(loggedIn = true, accountId = prevNick)
-        val toScope = PluginSnapshotCacheStore.accountScopeKey(loggedIn = true, accountId = nextId)
-        if (fromScope != toScope) {
-            snapshotDelegate.migrateSameAccountNicknameScope(
-                pluginId = pluginId,
-                fromScopeKey = fromScope,
-                toScopeKey = toScope,
-                newAccountId = nextId,
-                nickname = nextNick,
-            )
-        }
-    }
-
-    private suspend fun notifyUninstallListeners(scopeKey: String, serverId: ServerId) {
-        for (listener in snapshotDelegate.uninstallCleanupListeners) {
-            runSuspendCatching { listener.onPluginUninstalled(scopeKey, serverId) }
-        }
+        snapshotDelegate.deletePluginCachesAndUserState(scopeKey)
     }
 
     private fun resolveAuthState(pluginId: String): PluginAuthState =
@@ -656,17 +599,8 @@ class DefaultPluginManager private constructor(
     private fun resolveScope(serverId: ServerId): Pair<String, String>? =
         serverId.pluginIdOrNull?.let { it to resolveAccountScope(it) }
 
-    private fun resolveRichScope(serverId: ServerId): ResolvedPluginScope? {
-        val pluginId = serverId.pluginIdOrNull ?: return null
-        val authState = resolveAuthState(pluginId)
-        return ResolvedPluginScope(
-            pluginId = pluginId,
-            scopeKey = PluginSnapshotCacheStore.accountScopeKey(authState),
-            loggedIn = authState.loggedIn,
-            accountId = authState.account?.id?.trim()?.takeIf { it.isNotEmpty() },
-            nickname = authState.account?.nickname?.trim()?.takeIf { it.isNotEmpty() },
-        )
-    }
+    private fun resolveRichScope(serverId: ServerId): ResolvedPluginScope? =
+        serverId.pluginIdOrNull?.let { ResolvedPluginScope.fromAuthState(it, resolveAuthState(it)) }
 
     private suspend fun requirePluginAndBundle(pluginId: String): Pair<InstalledPlugin, PluginCodeBundle> =
         registryStore.withLock {

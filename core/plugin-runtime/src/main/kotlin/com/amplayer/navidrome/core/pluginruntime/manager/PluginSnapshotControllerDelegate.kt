@@ -1,12 +1,15 @@
 package com.amplayer.navidrome.core.pluginruntime.manager
 
+import com.amplayer.navidrome.core.common.coroutines.runSuspendCatching
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.pluginruntime.cache.PluginSnapshotCacheStore
+import com.amplayer.navidrome.core.pluginruntime.http.PluginReadOnlyHttpCacheManager
 import com.amplayer.navidrome.core.source.EpisodeResumeProgress
+import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
 import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
@@ -35,6 +38,16 @@ internal data class ResolvedPluginScope(
             val nickScope = PluginSnapshotCacheStore.accountScopeKey(loggedIn = true, accountId = nick)
             return nickScope.takeIf { it != scopeKey }
         }
+
+    companion object {
+        fun fromAuthState(pluginId: String, authState: PluginAuthState): ResolvedPluginScope = ResolvedPluginScope(
+            pluginId = pluginId,
+            scopeKey = PluginSnapshotCacheStore.accountScopeKey(authState),
+            loggedIn = authState.loggedIn,
+            accountId = authState.account?.id?.trim()?.takeIf { it.isNotEmpty() },
+            nickname = authState.account?.nickname?.trim()?.takeIf { it.isNotEmpty() },
+        )
+    }
 }
 
 /**
@@ -43,6 +56,7 @@ internal data class ResolvedPluginScope(
  */
 internal class PluginSnapshotControllerDelegate(
     private val snapshotCacheStore: PluginSnapshotCacheStore?,
+    private val httpCacheManager: PluginReadOnlyHttpCacheManager? = null,
 ) : PluginSnapshotStorageController {
 
     private data class ConcreteAccountRecord(
@@ -106,6 +120,48 @@ internal class PluginSnapshotControllerDelegate(
         lastConcreteAccountByPlugin.remove(pluginId)
         provisionalAdoptionDisabledByPlugin.remove(pluginId)
         explicitLogoutPendingByPlugin.remove(pluginId)
+    }
+
+    internal fun clearPluginVolatileCaches(pluginId: String) {
+        snapshotCacheStore?.clearPluginVolatileCaches(pluginId)
+        httpCacheManager?.clearPlugin(pluginId)
+    }
+
+    internal fun clearScopeVolatileCaches(pluginId: String, previousScope: String, nextScope: String) {
+        snapshotCacheStore?.clearScopeVolatileCaches(pluginId, previousScope)
+        httpCacheManager?.clearScope(pluginId, previousScope)
+        if (nextScope != previousScope) {
+            snapshotCacheStore?.clearScopeVolatileCaches(pluginId, nextScope)
+            httpCacheManager?.clearScope(pluginId, nextScope)
+        }
+    }
+
+    internal fun deletePluginCachesAndUserState(pluginId: String) {
+        onPluginDataDeleted(pluginId)
+        snapshotCacheStore?.deletePluginData(pluginId)
+        httpCacheManager?.clearPlugin(pluginId)
+    }
+
+    internal suspend fun notifyUninstallListeners(scopeKey: String, serverId: ServerId) {
+        for (listener in uninstallCleanupListeners) {
+            runSuspendCatching { listener.onPluginUninstalled(scopeKey, serverId) }
+        }
+    }
+
+    internal suspend fun maybeMigrateSameAccountNicknameScope(
+        pluginId: String,
+        previousAuthState: PluginAuthState,
+        nextAuthState: PluginAuthState,
+    ) {
+        if (!previousAuthState.loggedIn || !nextAuthState.loggedIn) return
+        if (!previousAuthState.account?.id.isNullOrBlank()) return
+        val prevNick = previousAuthState.account?.nickname?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val nextId = nextAuthState.account?.id?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val nextNick = nextAuthState.account?.nickname?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        if (prevNick != nextNick) return
+        val fromScope = PluginSnapshotCacheStore.accountScopeKey(loggedIn = true, accountId = prevNick)
+        val toScope = PluginSnapshotCacheStore.accountScopeKey(loggedIn = true, accountId = nextId)
+        migrateSameAccountNicknameScope(pluginId, fromScope, toScope, nextId, nextNick)
     }
 
     internal suspend fun migrateSameAccountNicknameScope(
@@ -194,8 +250,15 @@ internal class PluginSnapshotControllerDelegate(
     override suspend fun getSnapshotCacheUsageByServer(): Map<ServerId, Long> =
         snapshotCacheStore?.getSnapshotCacheUsageByServer().orEmpty()
 
-    override suspend fun clearSnapshotCache(serverId: ServerId?): Long =
-        snapshotCacheStore?.clearSnapshotCache(serverId) ?: 0L
+    override suspend fun clearSnapshotCache(serverId: ServerId?): Long {
+        val snapshotFreed = snapshotCacheStore?.clearSnapshotCache(serverId) ?: 0L
+        val httpFreed = if (serverId == null) {
+            httpCacheManager?.clearAll() ?: 0L
+        } else {
+            serverId.pluginIdOrNull?.let { httpCacheManager?.clearPlugin(it) } ?: 0L
+        }
+        return snapshotFreed + httpFreed
+    }
 
     override fun registerPluginUninstallCleanupListener(listener: PluginUninstallCleanupListener) {
         uninstallCleanupListeners.add(listener)
