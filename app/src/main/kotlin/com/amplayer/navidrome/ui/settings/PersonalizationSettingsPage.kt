@@ -188,6 +188,7 @@ internal fun PersonalizationSettingsPage(
                     playPauseFadeDurationMs = playbackSettings.playPauseFadeDurationMs,
                     onSetPlayPauseFadeEnabled = audioActions.onUpdatePlayPauseFadeEnabled,
                     onSetPlayPauseFadeDurationMs = audioActions.onUpdatePlayPauseFadeDurationMs,
+                    onResetPlayPauseFadeDurationMs = audioActions.onResetPlayPauseFadeDurationMs,
                 )
             }
 

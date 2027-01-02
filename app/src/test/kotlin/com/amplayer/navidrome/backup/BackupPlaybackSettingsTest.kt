@@ -114,6 +114,18 @@ class BackupPlaybackSettingsTest {
         val restored = restoredPlaybackSettings(current, decoded)
         assertEquals(false, restored.playPauseFadeEnabled)
         assertEquals(600, restored.playPauseFadeDurationMs)
+
+        // Fresh default settings without fade fields in backup keep the 500 ms default,
+        // while an explicit 200 ms choice in Backup v6 round-trips cleanly as 200 ms.
+        val freshDefault = restoredPlaybackSettings(PlaybackSettings(), legacyPayload)
+        assertEquals(500, freshDefault.playPauseFadeDurationMs)
+
+        val explicit200 = AmPlayerBackupPayload(
+            playPauseFadeEnabled = true,
+            playPauseFadeDurationMs = 200,
+        )
+        val decoded200 = BackupManager.decode(BackupManager.encode(explicit200)).getOrThrow()
+        assertEquals(200, restoredPlaybackSettings(PlaybackSettings(), decoded200).playPauseFadeDurationMs)
     }
 
     @Test

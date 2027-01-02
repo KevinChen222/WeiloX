@@ -7,26 +7,46 @@ import com.amplayer.navidrome.core.playback.PlaybackOutputRoutes
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.usb.UsbExclusiveOutputBridge
 import com.amplayer.navidrome.core.source.SourceCapabilities
-import kotlin.math.PI
 import kotlin.math.roundToInt
-import kotlin.math.sin
+import kotlin.math.sqrt
 
-internal enum class PlayPauseFadePhase { IDLE, PENDING_FADE_IN, FADING_IN, FADING_OUT }
+internal enum class PlayPauseFadePhase {
+    IDLE,
+    PENDING_FADE_IN,
+    AWAITING_AUDIO_START,
+    FADING_IN,
+    FADING_OUT,
+    PAUSED_SILENT,
+}
 
 /** Pure perceptual fade curves and proportional reversal duration helpers. */
 internal object PlayPauseFadeMath {
-    const val FRAME_STEP_MS: Long = 16L
+    const val FRAME_STEP_MS: Long = 12L
     const val UNITY_THRESHOLD: Float = 0.999f
     const val SILENCE_THRESHOLD: Float = 0.001f
 
     fun fadeInGain(startGain: Float, progress: Float): Float {
-        val s = startGain.coerceIn(0f, 1f)
-        return (s + (1f - s) * sin(progress.coerceIn(0f, 1f) * (PI / 2.0)).toFloat()).coerceIn(0f, 1f)
+        val u0 = sqrt(startGain.coerceIn(0f, 1f))
+        val p = progress.coerceIn(0f, 1f)
+        val u = u0 + (1f - u0) * p
+        return (u * u).coerceIn(0f, 1f)
     }
 
     fun fadeOutGain(startGain: Float, progress: Float): Float {
-        val rem = 1f - progress.coerceIn(0f, 1f)
-        return (startGain.coerceIn(0f, 1f) * rem * rem).coerceIn(0f, 1f)
+        val u0 = sqrt(startGain.coerceIn(0f, 1f))
+        val p = progress.coerceIn(0f, 1f)
+        val u = u0 * (1f - p)
+        return (u * u).coerceIn(0f, 1f)
+    }
+
+    fun fadeInDurationMs(fullDurationMs: Int, startGain: Float): Int {
+        val u0 = sqrt(startGain.coerceIn(0f, 1f))
+        return scaleDurationMs(fullDurationMs, 1f - u0)
+    }
+
+    fun fadeOutDurationMs(fullDurationMs: Int, startGain: Float): Int {
+        val u0 = sqrt(startGain.coerceIn(0f, 1f))
+        return scaleDurationMs(fullDurationMs, u0)
     }
 
     fun scaleDurationMs(fullDurationMs: Int, fraction: Float): Int {
@@ -90,7 +110,7 @@ internal class PlayerGainCompositor(
         if (value.isFinite()) value.coerceIn(0f, 1f) else 1f
 }
 
-/** Evaluates whether play/pause fade must be bypassed for bit-perfect, DoP, or non-DSP streams. */
+/** Evaluates whether play/pause fade must be bypassed for bit-perfect, DoP, USB exclusive, or non-DSP streams. */
 internal object PlayPauseFadeBypassPolicy {
     fun shouldBypass(
         settings: PlaybackSettings,
@@ -98,12 +118,14 @@ internal object PlayPauseFadeBypassPolicy {
         activeDsdDeliveryMode: DsdDeliveryMode?,
         isDopAllowedNow: Boolean = PlaybackOutputRoutes.isDopAllowedNow(),
         activeMixerStatus: MixerNegotiationStatus? = PlaybackOutputRoutes.currentTelemetrySnapshot()?.mixerStatus,
+        isUsbExclusiveStreamActive: Boolean = UsbExclusiveOutputBridge.activeStream.value != null,
     ): Boolean {
         if (settings.directBypass) return true
         if (sourceCapabilities != null && (sourceCapabilities.isDelegatedDrm || !sourceCapabilities.supportsDsp)) return true
         if (isDopAllowedNow || activeDsdDeliveryMode == DsdDeliveryMode.DOP ||
             activeDsdDeliveryMode == DsdDeliveryMode.NATIVE_DSD ||
-            UsbExclusiveOutputBridge.isDirectDsdOrDopActive
+            UsbExclusiveOutputBridge.isDirectDsdOrDopActive ||
+            isUsbExclusiveStreamActive
         ) return true
         return activeMixerStatus == MixerNegotiationStatus.BIT_PERFECT_ACTIVE
     }

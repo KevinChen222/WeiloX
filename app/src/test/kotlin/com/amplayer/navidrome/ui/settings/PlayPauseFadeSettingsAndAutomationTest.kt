@@ -24,6 +24,8 @@ class PlayPauseFadeSettingsAndAutomationTest {
         assertEquals(50, resolveAutomationFadeDurationMs(10f))
         assertEquals(1_000, resolveAutomationFadeDurationMs(2_500f))
         assertEquals(PlaybackSettings.DEFAULT_PLAY_PAUSE_FADE_MS, resolveAutomationFadeDurationMs(Float.NaN))
+        assertEquals(500, PlaybackSettings.DEFAULT_PLAY_PAUSE_FADE_MS)
+        assertEquals(500, resolveAutomationFadeDurationMs(Float.NaN))
     }
 
     @Test
@@ -47,6 +49,10 @@ class PlayPauseFadeSettingsAndAutomationTest {
         val reset = targetsById[TARGET_PLAY_PAUSE_FADE_RESET]
         assertNotNull(reset)
         assertEquals(AutomationTargetType.BUTTON.wireName, reset!!.type)
+        assertTrue(
+            "Reset target description should reflect 500 ms default: ${reset.description}",
+            reset.description.contains("500 ms"),
+        )
 
         for (id in listOf(
             TARGET_PLAY_PAUSE_FADE_ENABLED,

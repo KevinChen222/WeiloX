@@ -1,6 +1,8 @@
 package com.amplayer.navidrome.core.playback
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.AudioFormat
@@ -15,6 +17,7 @@ import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.PeqBand
 import com.amplayer.navidrome.core.model.PeqFilterType
 import com.amplayer.navidrome.core.model.ReplayGainMode
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.buffer.AmLoadControlFactory
 import com.amplayer.navidrome.core.playback.di.evictConnectionPoolOffMainThread
@@ -181,9 +184,10 @@ class PlaybackSettingsAndNetworkPolicyTest {
         assertEquals(CrossfadeMode.FIXED, fixedRestored.crossfadeMode)
         assertEquals(PlaybackSettings.DEFAULT_ENABLED_FIXED_CROSSFADE_SEC, fixedRestored.crossfadeDurationSec)
 
-        // Play/pause fade defaults ON at 200ms, clamps/snaps 50..1000 step 50, and retains duration across disable/enable
+        // Play/pause fade defaults ON at 500ms, clamps/snaps 50..1000 step 50, and retains duration across disable/enable
         assertTrue(defaults.playPauseFadeEnabled)
-        assertEquals(PlaybackSettings.DEFAULT_PLAY_PAUSE_FADE_MS, defaults.playPauseFadeDurationMs)
+        assertEquals(500, PlaybackSettings.DEFAULT_PLAY_PAUSE_FADE_MS)
+        assertEquals(500, defaults.playPauseFadeDurationMs)
 
         repository.updatePlayPauseFadeDurationMs(425) // snaps to 450ms
         assertEquals(450, repository.settings.first().playPauseFadeDurationMs)
@@ -203,6 +207,61 @@ class PlaybackSettingsAndNetworkPolicyTest {
         val reEnabledFade = repository.settings.first()
         assertTrue(reEnabledFade.playPauseFadeEnabled)
         assertEquals(350, reEnabledFade.playPauseFadeDurationMs)
+    }
+
+    @Test
+    fun playPauseFadeSettings_resetRemovesKey_preservesExplicit200_andUnrelatedUpdatesDoNotMaterializeDefault() = runTest {
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { tempFolder.newFile("play_pause_fade_settings.preferences_pb") },
+        )
+        val repository = DataStorePlaybackSettingsRepository(dataStore)
+        val keyFadeEnabled = booleanPreferencesKey("play_pause_fade_enabled")
+        val keyFadeDurationMs = intPreferencesKey("play_pause_fade_duration_ms")
+
+        // 1. Fresh store resolves default 500ms without materializing keys on disk
+        val initial = repository.settings.first()
+        assertTrue(initial.playPauseFadeEnabled)
+        assertEquals(500, initial.playPauseFadeDurationMs)
+        assertFalse(keyFadeEnabled in dataStore.data.first())
+        assertFalse(keyFadeDurationMs in dataStore.data.first())
+
+        // 2. Unrelated full updateSettings (legacy backup restore / per-device audio profile) must NOT materialize default keys
+        repository.updateSettings { it.copy(cacheSizeLimitMb = 2048, offlineMode = true) }
+        val afterUnrelatedFullUpdate = dataStore.data.first()
+        assertFalse("Unrelated updateSettings must not materialize play_pause_fade_enabled", keyFadeEnabled in afterUnrelatedFullUpdate)
+        assertFalse("Unrelated updateSettings must not materialize play_pause_fade_duration_ms", keyFadeDurationMs in afterUnrelatedFullUpdate)
+        assertEquals(500, repository.settings.first().playPauseFadeDurationMs)
+
+        // 3. Scrobble partial updates bypass full updateSettings and do not materialize fade keys
+        val serverA = ServerId("srv-scrobble-a")
+        repository.updateScrobbleHistorySyncEnabled(false)
+        repository.updateServerScrobbleSyncEnabled(serverA, false)
+        val afterScrobble = repository.settings.first()
+        assertFalse(afterScrobble.scrobbleHistorySyncEnabled)
+        assertFalse(afterScrobble.isServerScrobbleSyncEnabled(serverA))
+        assertFalse(keyFadeEnabled in dataStore.data.first())
+        assertFalse(keyFadeDurationMs in dataStore.data.first())
+        repository.updateServerScrobbleSyncEnabled(serverA, true)
+        assertTrue(repository.settings.first().isServerScrobbleSyncEnabled(serverA))
+
+        // 4. Explicit user choice of 200ms is persisted and NEVER auto-migrated to 500ms across unrelated updates
+        repository.updatePlayPauseFadeDurationMs(200)
+        assertEquals(200, dataStore.data.first()[keyFadeDurationMs])
+        repository.updateSettings { it.copy(wifiOnlyDownloads = false) }
+        assertEquals(200, dataStore.data.first()[keyFadeDurationMs])
+        assertEquals(200, repository.settings.first().playPauseFadeDurationMs)
+
+        // 5. resetPlayPauseFadeDurationMs removes the persisted key so unset follows DEFAULT_PLAY_PAUSE_FADE_MS (500)
+        repository.resetPlayPauseFadeDurationMs()
+        assertFalse("Reset must remove persisted duration key", keyFadeDurationMs in dataStore.data.first())
+        assertEquals(500, repository.settings.first().playPauseFadeDurationMs)
+
+        // 6. Full updateSettings with explicit non-default values DOES persist them (e.g. Backup v6 restore)
+        repository.updateSettings { it.copy(playPauseFadeEnabled = false, playPauseFadeDurationMs = 200) }
+        val afterExplicitBackup = dataStore.data.first()
+        assertEquals(false, afterExplicitBackup[keyFadeEnabled])
+        assertEquals(200, afterExplicitBackup[keyFadeDurationMs])
     }
 
     @Test

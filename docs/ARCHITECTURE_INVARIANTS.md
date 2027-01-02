@@ -48,7 +48,7 @@ flowchart LR
 - **DSD/DST/SACD ISO、USB DAC 独占输出与播放/暂停淡入淡出**：
   - DSD 管线支持 44.1k/48k 系列 DSD64–512（DSF/DFF）、5.1 声道立体声下混、纯 Kotlin 净室 MPEG-4 DST 解码以及未加密 SACD ISO 虚拟分轨（加密 ISO 显式失败并由 `PlaybackErrorFormatter` 映射用户提示）；
   - USB DAC 独占输出经 UAC1/UAC2 描述符解析与 16 KiB 页对齐原生库（`libweilox_usbaudio.so`）按 PCM / DoP / Native DSD 协商；独占模式启用时以 fail-closed 方式自动旁路软件 DSP、播放/暂停淡入淡出与软件音量，并弹出硬件音量保护提示；
-  - 默认 200ms（50–1000ms 可调）播放/暂停平滑淡入淡出由 `PlayPauseFadeController`、`PlayerGainCompositor` 与 `PlaybackSessionForwardingPlayer` 统一拦截，覆盖应用内、通知栏、蓝牙与 MediaSession 控制。
+  - 默认 500ms（50–1000ms 可调，支持对称凹上 `u²` 曲线与 `C¹` 反转缩放）播放/暂停平滑淡入淡出由 `PlayPauseFadeController`（`IDLE / PENDING_FADE_IN / AWAITING_AUDIO_START / FADING_IN / FADING_OUT / PAUSED_SILENT` 状态机）、`PlayerGainCompositor` 与 `PlaybackSessionForwardingPlayer` 统一拦截，覆盖应用内、通知栏、蓝牙与 MediaSession 控制；淡入前经 `ExoPlayer` `playbackLooper` FIFO 栅栏与 `onAudioPositionAdvancing`（含 `120ms` 兜底超时）对齐硬件起播，淡出后保持 `PAUSED_SILENT` 静音态并在全部退出路径（恢复播放、禁淡入、旁路/USB 独占、外部恢复、切歌/重试/重载、`STATE_IDLE`/`STATE_ENDED`、`onPrimaryPlayerPromoted`、`detach`）保证恢复增益 `1.0f`。
 - **Scrobble 持久化优先、`scrobblePolicy` 与隐私控制**：播放上报先落 Room v18 `pending_scrobbles`（保留完整曲目快照与 `sourcePayloadJson`），再由 `OfflineSyncWorker` 遵循插件可选 `scrobblePolicy`（`supportsNowPlaying`、`threshold`/`track_end` 精准扣除暂停/缓冲/Seek 的真实收听时长、`maxBatchSize`、`requiresAuth`、`supportsPodcastProgress`）与 `RATE_LIMITED`/`AUTH_EXPIRED` 退避异步投递；插队（`UP_NEXT_PRIORITY`）与自动续播（`AUTOPLAY`）绝不误归因到原容器 `sourceId`；关闭全局或按插件回传开关（隐身听歌）时彻底跳过 `now_playing` 与离线入队；一级播客（`ep_`）跳过 Crossfade 与 LX 增强器，仅在插件显式声明 `supportsPodcastProgress: true` 时启用进度与完播回传。
 
 ### 1.4 歌词预加载、多轨结构化歌词与低耗 120Hz 渲染

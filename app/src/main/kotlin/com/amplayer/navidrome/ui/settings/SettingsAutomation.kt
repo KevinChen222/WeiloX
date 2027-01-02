@@ -113,7 +113,7 @@ class SettingsAutomationContributor @Inject constructor() :
         UiTargetDescriptor(
             id = TARGET_PLAY_PAUSE_FADE_RESET,
             category = "settings",
-            description = "Reset play and pause fade duration to default 200 ms inside personalization settings",
+            description = "Reset play and pause fade duration to default 500 ms inside personalization settings",
             supportedActions = listOf("read", UiNavActions.CLICK, UiNavActions.SCROLL),
             supportedVia = listOf("settings", "settings.appearance", "settings.personalization"),
             type = AutomationTargetType.BUTTON.wireName,

@@ -24,6 +24,7 @@ import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.PeqBand
 import com.amplayer.navidrome.core.model.PeqFilterType
 import com.amplayer.navidrome.core.model.ReplayGainMode
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.model.UsbDacDevicePreference
 import com.amplayer.navidrome.core.playback.cache.EncryptedSegmentCacheSettingsCodec
@@ -66,16 +67,10 @@ internal class DataStorePlaybackSettingsRepository(
         }
     }
 
-    override suspend fun updateReplayGainMode(mode: ReplayGainMode) {
-        dataStore.edit { prefs -> prefs[KEY_REPLAY_GAIN_MODE] = mode.name }
-    }
+    override suspend fun updateReplayGainMode(mode: ReplayGainMode) { dataStore.edit { it[KEY_REPLAY_GAIN_MODE] = mode.name } }
 
     override suspend fun updateReplayGainPreAmpDb(preAmpDb: Double) {
-        val clamped = preAmpDb.coerceIn(
-            PlaybackSettings.MIN_PRE_AMP_DB,
-            PlaybackSettings.MAX_PRE_AMP_DB,
-        )
-        dataStore.edit { prefs -> prefs[KEY_REPLAY_GAIN_PRE_AMP_DB] = clamped }
+        dataStore.edit { it[KEY_REPLAY_GAIN_PRE_AMP_DB] = preAmpDb.coerceIn(PlaybackSettings.MIN_PRE_AMP_DB, PlaybackSettings.MAX_PRE_AMP_DB) }
     }
 
     override suspend fun updateCrossfadeDurationSec(seconds: Int) {
@@ -110,22 +105,10 @@ internal class DataStorePlaybackSettingsRepository(
         dataStore.edit { EncryptedSegmentCacheSettingsCodec.writeQuotaMb(it, limitMb) }
     }
 
-    override suspend fun updateOfflineMode(enabled: Boolean) {
-        dataStore.edit { prefs -> prefs[KEY_OFFLINE_MODE] = enabled }
-    }
-
-    override suspend fun updateWifiOnlyDownloads(wifiOnly: Boolean) {
-        dataStore.edit { prefs -> prefs[KEY_WIFI_ONLY_DOWNLOADS] = wifiOnly }
-    }
-
-    override suspend fun updateOfflineDownloadQuality(quality: OfflineDownloadQuality) {
-        dataStore.edit { prefs -> prefs[KEY_OFFLINE_DOWNLOAD_QUALITY] = quality.name }
-    }
-
-    override suspend fun updatePlaybackSpeed(speed: Float) {
-        val sanitized = PlaybackSpeedConfig.sanitizeSpeed(speed)
-        dataStore.edit { prefs -> prefs[KEY_PLAYBACK_SPEED] = sanitized }
-    }
+    override suspend fun updateOfflineMode(enabled: Boolean) { dataStore.edit { it[KEY_OFFLINE_MODE] = enabled } }
+    override suspend fun updateWifiOnlyDownloads(wifiOnly: Boolean) { dataStore.edit { it[KEY_WIFI_ONLY_DOWNLOADS] = wifiOnly } }
+    override suspend fun updateOfflineDownloadQuality(quality: OfflineDownloadQuality) { dataStore.edit { it[KEY_OFFLINE_DOWNLOAD_QUALITY] = quality.name } }
+    override suspend fun updatePlaybackSpeed(speed: Float) { dataStore.edit { it[KEY_PLAYBACK_SPEED] = PlaybackSpeedConfig.sanitizeSpeed(speed) } }
 
     override suspend fun updatePodcastPlaybackSpeed(podcastKey: String, speed: Float) {
         val cleanKey = podcastKey.trim()
@@ -197,10 +180,21 @@ internal class DataStorePlaybackSettingsRepository(
     override suspend fun updateStreamingQualityCeiling(tier: AudioQualityTier) { dataStore.edit { it[KEY_STREAMING_QUALITY_CEILING] = tier.wireKey } }
     override suspend fun updatePlayPauseFadeEnabled(enabled: Boolean) { dataStore.edit { it[KEY_PLAY_PAUSE_FADE_ENABLED] = enabled } }
     override suspend fun updatePlayPauseFadeDurationMs(durationMs: Int) { dataStore.edit { it[KEY_PLAY_PAUSE_FADE_DURATION_MS] = PlaybackSettings.sanitizePlayPauseFadeDurationMs(durationMs) } }
+    override suspend fun resetPlayPauseFadeDurationMs() { dataStore.edit { it.remove(KEY_PLAY_PAUSE_FADE_DURATION_MS) } }
+    override suspend fun updateScrobbleHistorySyncEnabled(enabled: Boolean) { dataStore.edit { it[ScrobbleSettingsCodec.KEY_SCROBBLE_HISTORY_SYNC_ENABLED] = enabled } }
+    override suspend fun updateServerScrobbleSyncEnabled(serverId: ServerId, enabled: Boolean) {
+        dataStore.edit { prefs ->
+            val current = ScrobbleSettingsCodec.readDisabledServerIds(prefs)
+            val next = ScrobbleSettingsCodec.sanitizeServerIds(if (enabled) current - serverId.value else current + serverId.value)
+            if (next.isEmpty()) prefs.remove(ScrobbleSettingsCodec.KEY_DISABLED_SCROBBLE_SERVER_IDS)
+            else prefs[ScrobbleSettingsCodec.KEY_DISABLED_SCROBBLE_SERVER_IDS] = ScrobbleSettingsCodec.encodeServerIds(next)
+        }
+    }
 
     override suspend fun updateSettings(transform: (PlaybackSettings) -> PlaybackSettings) {
         dataStore.edit { prefs ->
-            val updated = transform(prefs.toPlaybackSettings())
+            val current = prefs.toPlaybackSettings()
+            val updated = transform(current)
             prefs[KEY_WIFI_FORMAT] = updated.wifiProfile.format.name
             prefs[KEY_WIFI_BITRATE] = updated.wifiProfile.maxBitRateKbps
             prefs[KEY_WIFI_ESTIMATE_LENGTH] = updated.wifiProfile.estimateContentLength
@@ -231,8 +225,13 @@ internal class DataStorePlaybackSettingsRepository(
             prefs[KEY_DSD_OUTPUT_MODE] = updated.dsdOutputMode.wireKey
             UsbSettingsCodec.writeAll(prefs, updated)
             prefs[KEY_STREAMING_QUALITY_CEILING] = updated.streamingQualityCeiling.wireKey
-            prefs[KEY_PLAY_PAUSE_FADE_ENABLED] = updated.playPauseFadeEnabled
-            prefs[KEY_PLAY_PAUSE_FADE_DURATION_MS] = PlaybackSettings.sanitizePlayPauseFadeDurationMs(updated.playPauseFadeDurationMs)
+            if (KEY_PLAY_PAUSE_FADE_ENABLED in prefs || updated.playPauseFadeEnabled != current.playPauseFadeEnabled) {
+                prefs[KEY_PLAY_PAUSE_FADE_ENABLED] = updated.playPauseFadeEnabled
+            }
+            val fadeDurationMs = PlaybackSettings.sanitizePlayPauseFadeDurationMs(updated.playPauseFadeDurationMs)
+            if (KEY_PLAY_PAUSE_FADE_DURATION_MS in prefs || fadeDurationMs != current.playPauseFadeDurationMs) {
+                prefs[KEY_PLAY_PAUSE_FADE_DURATION_MS] = fadeDurationMs
+            }
             ScrobbleSettingsCodec.writeAll(prefs, updated)
         }
     }

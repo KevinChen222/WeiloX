@@ -59,6 +59,8 @@ internal interface PlaybackEngineHost {
 
     fun isEffectivelyPlaying(exo: ExoPlayer?): Boolean
     fun finalizePendingPauseForSeek()
+    fun cancelPlayPauseFade(reason: String)
+    fun onAudioPositionAdvancing()
     fun activeTranscodeProfile(): TranscodeProfile
     fun withInternalMutation(block: () -> Unit)
     fun refreshUiState(forceSnapClock: Boolean = false, progressOnly: Boolean = false)
@@ -70,12 +72,8 @@ internal interface PlaybackEngineHost {
     fun clearErrorMessage()
     fun retryCurrentPlayback(autoPlay: Boolean = true)
     fun tryPromoteActiveCrossfade(
-        targetQueueItemId: String,
-        outgoingPositionMs: Long? = null,
-        hasExplicitOutgoingPosition: Boolean = false,
-        userSkip: Boolean = false,
-        allowStandbyAtZero: Boolean = false,
-        expectedTargetQueueIndex: Int? = null,
+        targetQueueItemId: String, outgoingPositionMs: Long? = null, hasExplicitOutgoingPosition: Boolean = false,
+        userSkip: Boolean = false, allowStandbyAtZero: Boolean = false, expectedTargetQueueIndex: Int? = null,
     ): Boolean
 }
 
@@ -282,6 +280,7 @@ internal class QueueRestoreCoordinator(
     fun performSkipToQueueIndex(index: Int, userSkip: Boolean) {
         val before = host.queueManager.currentSnapshot
         if (index !in before.items.indices) return
+        host.cancelPlayPauseFade("skip_to_index")
         if (before.currentIndex != index) {
             flushPodcastPauseOrStop(clearTracking = false)
         }

@@ -219,7 +219,7 @@ data class PlaybackSettings(
         const val DEFAULT_PLAY_PAUSE_FADE_ENABLED: Boolean = true
         const val MIN_PLAY_PAUSE_FADE_MS: Int = 50
         const val MAX_PLAY_PAUSE_FADE_MS: Int = 1_000
-        const val DEFAULT_PLAY_PAUSE_FADE_MS: Int = 200
+        const val DEFAULT_PLAY_PAUSE_FADE_MS: Int = 500
         const val PLAY_PAUSE_FADE_STEP_MS: Int = 50
         const val DEFAULT_SCROBBLE_HISTORY_SYNC_ENABLED: Boolean = true
 
@@ -340,6 +340,9 @@ interface PlaybackSettingsRepository {
 
     suspend fun updatePlayPauseFadeDurationMs(durationMs: Int) =
         updateSettings { it.copy(playPauseFadeDurationMs = PlaybackSettings.sanitizePlayPauseFadeDurationMs(durationMs)) }
+
+    suspend fun resetPlayPauseFadeDurationMs() =
+        updateSettings { it.copy(playPauseFadeDurationMs = PlaybackSettings.DEFAULT_PLAY_PAUSE_FADE_MS) }
 
     suspend fun updateScrobbleHistorySyncEnabled(enabled: Boolean) =
         updateSettings { it.copy(scrobbleHistorySyncEnabled = enabled) }

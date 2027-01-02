@@ -577,9 +577,7 @@ class UiSettingsViewModel internal constructor(
         scope.launch { playbackSettingsRepository.updateCellularProfile(profile) }
     }
 
-    fun updateReplayGainMode(mode: ReplayGainMode) {
-        scope.launch { playbackSettingsRepository.updateReplayGainMode(mode) }
-    }
+    fun updateReplayGainMode(mode: ReplayGainMode) { scope.launch { playbackSettingsRepository.updateReplayGainMode(mode) } }
 
     fun updateReplayGainPreAmpDb(preAmpDb: Double) {
         scope.launch { playbackSettingsRepository.updateReplayGainPreAmpDb(preAmpDb) }
@@ -606,6 +604,7 @@ class UiSettingsViewModel internal constructor(
     fun updatePerDeviceProfile(profile: PerDeviceAudioProfile) { scope.launch { playbackSettingsRepository.updatePerDeviceProfile(profile) } }
     fun updatePlayPauseFadeEnabled(enabled: Boolean) { scope.launch { playbackSettingsRepository.updatePlayPauseFadeEnabled(enabled) } }
     fun updatePlayPauseFadeDurationMs(durationMs: Int) { scope.launch { playbackSettingsRepository.updatePlayPauseFadeDurationMs(durationMs) } }
+    fun resetPlayPauseFadeDurationMs() { scope.launch { playbackSettingsRepository.resetPlayPauseFadeDurationMs() } }
 
     // --- Per-Source Storage Breakdown & Scoped Cache Clearing ---
 

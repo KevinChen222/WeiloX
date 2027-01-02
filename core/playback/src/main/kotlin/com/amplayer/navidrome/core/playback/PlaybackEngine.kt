@@ -298,6 +298,8 @@ internal class PlaybackEngine(
         override val isPlayPauseFading: Boolean get() = playPauseFadeController.isFading
         override fun isEffectivelyPlaying(exo: ExoPlayer?): Boolean = playPauseFadeController.isEffectivelyPlaying(exo)
         override fun finalizePendingPauseForSeek() = playPauseFadeController.finalizePendingPauseImmediate(player, "seek")
+        override fun cancelPlayPauseFade(reason: String) = playPauseFadeController.abortImmediate(player, reason)
+        override fun onAudioPositionAdvancing() = playPauseFadeController.onAudioPositionAdvancing()
         override fun activeTranscodeProfile(): TranscodeProfile = networkStreamPolicy.currentProfile(currentSettings)
         override fun withInternalMutation(block: () -> Unit) = this@PlaybackEngine.withInternalMutation(block)
         override fun refreshUiState(forceSnapClock: Boolean, progressOnly: Boolean) =
@@ -309,9 +311,7 @@ internal class PlaybackEngine(
         override fun syncActiveTrackSpeed(snapshot: PlaybackQueueSnapshot) =
             this@PlaybackEngine.syncActiveTrackSpeed(snapshot)
         override fun stopAndClearQueueOnMain() = this@PlaybackEngine.stopAndClearQueueOnMain()
-        override fun updateActiveServerId(serverId: ServerId?) {
-            this@PlaybackEngine.activeServerId = serverId
-        }
+        override fun updateActiveServerId(serverId: ServerId?) { this@PlaybackEngine.activeServerId = serverId }
         override fun clearErrorMessage() = this@PlaybackEngine.clearError()
         override fun retryCurrentPlayback(autoPlay: Boolean) =
             audioOutputFallbackCoordinator.retryCurrentPlayback(autoPlay = autoPlay)
@@ -720,7 +720,7 @@ internal class PlaybackEngine(
                 initialSettingsApplied.complete(Unit)
             }
         }
-        mainScope.launch { usbCoordinator.snapshot.collectLatest { refreshUiState() } }
+        mainScope.launch { usbCoordinator.snapshot.collectLatest { playPauseFadeController.onSettingsUpdated(currentSettings, player); refreshUiState() } }
 
         pluginAuthRevision?.let { revisionFlow ->
             mainScope.launch {
@@ -1011,6 +1011,7 @@ internal class PlaybackEngine(
             val wasEmpty = queueManager.currentSnapshot.items.isEmpty()
             val snapshot = mutateQueue()
             if (wasEmpty) {
+                playPauseFadeController.abortImmediate(player, "enqueue_songs")
                 seekController.onTrackChanged(snapshot.currentItem?.queueItemId)
                 queueRestoreCoordinator.loadSnapshotIntoPlayer(snapshot = snapshot, autoPlay = true, prepareImmediately = true)
                 onActiveTrackBecameCurrent(snapshot, recordHistory = true)
@@ -1028,13 +1029,12 @@ internal class PlaybackEngine(
             val before = queueManager.currentSnapshot
             val removeIdx = before.items.indexOfFirst { it.queueItemId == queueItemId }
             if (removeIdx < 0) return@runQueueMutationWithPlayer
-            if (before.currentItem?.queueItemId == queueItemId) {
-                queueRestoreCoordinator.flushPodcastPauseOrStop(clearTracking = false)
-            }
+            if (before.currentItem?.queueItemId == queueItemId) queueRestoreCoordinator.flushPodcastPauseOrStop(clearTracking = false)
 
             val snapshot = queueManager.removeItem(queueItemId)
             queueRestoreCoordinator.syncMediaItemsWithPlayer(snapshot)
             if (before.currentItem?.queueItemId != snapshot.currentItem?.queueItemId) {
+                playPauseFadeController.abortImmediate(player, "remove_current_item")
                 onActiveTrackBecameCurrent(snapshot, recordHistory = true)
             } else {
                 autoplayQueueFeeder.maybeFetchAutoplayTracks(snapshot)
@@ -1518,6 +1518,7 @@ internal class PlaybackEngine(
     private fun prepareFadeInAndLoadSnapshot(snapshot: PlaybackQueueSnapshot, autoPlay: Boolean, prepareImmediately: Boolean) {
         val exo = player
         if (autoPlay && exo != null && snapshot.items.isNotEmpty()) playPauseFadeController.prepareFadeInForStart(exo)
+        else if (exo != null) playPauseFadeController.abortImmediate(exo, "load_snapshot")
         queueRestoreCoordinator.loadSnapshotIntoPlayer(snapshot = snapshot, autoPlay = autoPlay, prepareImmediately = prepareImmediately)
         if (autoPlay && exo != null) playPauseFadeController.onPlaybackStateChanged(exo, exo.playbackState)
     }
@@ -1583,9 +1584,7 @@ internal class PlaybackEngine(
         }
     }
 
-    private fun settlePlaybackInterruption() {
-        scrobblePlaybackSync.settlePlaybackInterruption(player, isInternalMutation)
-    }
+    private fun settlePlaybackInterruption() = scrobblePlaybackSync.settlePlaybackInterruption(player, isInternalMutation)
 
     private inline fun withInternalMutation(block: () -> Unit) {
         if (isInternalMutation) {

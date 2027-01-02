@@ -119,6 +119,9 @@ internal class AudioOutputFallbackCoordinator(
                 reportPlaybackFailure("preload", error, mediaLoadData.trackFormat)
             }
         }
+
+        override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) =
+            host.onAudioPositionAdvancing()
     }
 
     private fun Timeline.mediaIdForPeriod(uid: Any): String? {
@@ -283,13 +286,10 @@ internal class AudioOutputFallbackCoordinator(
         val currentSong = snapshot.currentItem?.song ?: return
         if (exo.playbackState == Player.STATE_IDLE || snapshot.items.isEmpty()) return
         val currentPos = currentEffectivePositionMs(exo, currentSong)
+        host.cancelPlayPauseFade("reprepare_track")
         host.queueManager.updatePositionMs(currentPos)
         PlaybackOutputRoutes.resetDopProbeCache()
-        queueRestoreProvider().loadSnapshotIntoPlayer(
-            snapshot = host.queueManager.currentSnapshot,
-            autoPlay = exo.playWhenReady,
-            prepareImmediately = true,
-        )
+        queueRestoreProvider().loadSnapshotIntoPlayer(host.queueManager.currentSnapshot, autoPlay = exo.playWhenReady, prepareImmediately = true)
         host.lyricsMetadataPublisher.syncExternalLyricsForCurrentTrack()
     }
 
@@ -311,6 +311,7 @@ internal class AudioOutputFallbackCoordinator(
         val exo = host.player
         val currentIsPreview = isCurrentItemPreview(exo)
         host.audioAnalytics?.clear()
+        host.cancelPlayPauseFade("auth_reprepare")
         host.effects.cancelCrossfade()
         host.effects.resetCrossfadeAttempt()
         if (exo == null || exo.mediaItemCount == 0) {
@@ -423,6 +424,7 @@ internal class AudioOutputFallbackCoordinator(
         val currentItem = snapshot.currentItem ?: return
         val song = currentItem.song
 
+        host.cancelPlayPauseFade("retry_playback")
         host.clearErrorMessage()
         nextTrackPreloader?.cancel()
         host.effects.cancelCrossfade()
@@ -438,11 +440,7 @@ internal class AudioOutputFallbackCoordinator(
         host.queueManager.updatePositionMs(targetPositionMs)
         val currentIndex = exo.indexOfMediaId(currentItem.queueItemId)
         if (exo.mediaItemCount == 0 || currentIndex < 0) {
-            queueRestoreProvider().loadSnapshotIntoPlayer(
-                snapshot = host.queueManager.currentSnapshot,
-                autoPlay = autoPlay,
-                prepareImmediately = true,
-            )
+            queueRestoreProvider().loadSnapshotIntoPlayer(host.queueManager.currentSnapshot, autoPlay = autoPlay, prepareImmediately = true)
         } else {
             val profile = host.activeTranscodeProfile()
             val rebuiltItem = queueRestoreProvider().buildMediaItemForQueueItem(

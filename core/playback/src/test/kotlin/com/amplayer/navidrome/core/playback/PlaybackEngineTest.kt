@@ -19,6 +19,7 @@ import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.datasource.cache.DefaultContentMetadata
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.MediaSource
 import com.amplayer.navidrome.core.database.DownloadStatus
 import com.amplayer.navidrome.core.database.LibraryRepository
@@ -1069,7 +1070,13 @@ class PlaybackEngineTest {
         }
         private val items = mutableListOf<MediaItem>()
         private var listener: Player.Listener? = null
+        private val analyticsListeners = mutableListOf<AnalyticsListener>()
         val mediaItems: List<MediaItem> get() = items.toList()
+
+        fun dispatchAudioPositionAdvancing() {
+            val eventTime = AnalyticsListener.EventTime(0L, timeline, 0, null, 0L, timeline, 0, null, 0L, 0L)
+            analyticsListeners.toList().forEach { it.onAudioPositionAdvancing(eventTime, 0L) }
+        }
 
         var activePlayerError: PlaybackException? = null
             private set
@@ -1259,6 +1266,8 @@ class PlaybackEngineTest {
                 }
                 "addListener" -> Unit.also { listener = args[0] as Player.Listener }
                 "removeListener" -> Unit.also { listener = null }
+                "addAnalyticsListener" -> Unit.also { analyticsListeners += args[0] as AnalyticsListener }
+                "removeAnalyticsListener" -> Unit.also { analyticsListeners.remove(args[0] as AnalyticsListener) }
                 "moveMediaItem" -> {
                     val active = items.getOrNull(lastStartIndex)
                     items.add(args[1] as Int, items.removeAt(args[0] as Int))
@@ -3740,6 +3749,88 @@ class PlaybackEngineTest {
             assertEquals(1f, h.engine.currentPlayerVolume, 1e-5f)
         } finally {
             PlaybackOutputRoutes.stop()
+            h.close()
+        }
+    }
+
+    @Test
+    fun playPauseFade_trackSkipRetryReprepareAndEnqueueCancelFadeOutAndRestoreFromPausedSilent() = runTest {
+        val h = createHarness(
+            scheduler = testScheduler,
+            initialServer = serverA,
+            emitPlaybackEvents = true,
+        )
+        try {
+            h.attachPlayer()
+            testScheduler.runCurrent()
+
+            val tracks = listOf(song(serverA.id, "t1"), song(serverA.id, "t2"))
+            h.engine.playSongs(tracks, startIndex = 0)
+            testScheduler.runCurrent()
+            // AnalyticsListener.onAudioPositionAdvancing unlocks AWAITING_AUDIO_START into FADING_IN
+            assertEquals(0f, h.player.volume, 1e-5f)
+            h.player.dispatchAudioPositionAdvancing()
+            testScheduler.advanceTimeBy(600L)
+            testScheduler.runCurrent()
+            assertEquals(1f, h.player.volume, 1e-5f)
+            assertTrue(h.engine.uiState.value.isPlaying)
+
+            // 1. Skip to next track mid-FADING_OUT cancels pending pause so skipped track keeps playing at 1f
+            h.engine.pause()
+            testScheduler.advanceTimeBy(150L)
+            testScheduler.runCurrent()
+            assertTrue("Mid fade-out should be attenuated: ${h.player.volume}", h.player.volume < 0.9f)
+
+            h.engine.skipToQueueIndex(1)
+            testScheduler.runCurrent()
+            assertEquals(1f, h.player.volume, 1e-5f)
+            testScheduler.advanceTimeBy(600L)
+            testScheduler.runCurrent()
+            assertTrue("Skipped track must NOT be paused by stale fade-out job", h.player.playWhenReady)
+            assertTrue(h.engine.uiState.value.isPlaying)
+            assertEquals("t2", h.engine.uiState.value.currentSong?.id)
+            assertEquals(1f, h.player.volume, 1e-5f)
+
+            // 2. Complete fade-out into PAUSED_SILENT (0f), then skipToQueueIndex restores 1f
+            h.engine.pause()
+            testScheduler.advanceTimeBy(600L)
+            testScheduler.runCurrent()
+            assertFalse(h.player.playWhenReady)
+            assertEquals(0f, h.player.volume, 1e-5f)
+
+            h.engine.skipToQueueIndex(0)
+            testScheduler.runCurrent()
+            assertTrue(h.player.playWhenReady)
+            assertEquals(1f, h.player.volume, 1e-5f)
+
+            // 3. retryCurrentPlayback cancels in-flight FADING_OUT and restores 1f
+            h.engine.pause()
+            testScheduler.advanceTimeBy(150L)
+            testScheduler.runCurrent()
+            assertTrue(h.player.volume < 0.9f)
+            h.engine.retryCurrentPlayback()
+            testScheduler.advanceTimeBy(600L)
+            testScheduler.runCurrent()
+            assertTrue("Retried track must stay playing", h.player.playWhenReady)
+            assertEquals(1f, h.player.volume, 1e-5f)
+
+            // 4. reprepareCurrentTrackPreservingPosition (via cellular/wifi profile change) exits PAUSED_SILENT to 1f
+            h.engine.pause()
+            testScheduler.advanceTimeBy(600L)
+            testScheduler.runCurrent()
+            assertEquals(0f, h.player.volume, 1e-5f)
+            h.settingsRepo.updateWifiProfile(TranscodeProfile(AudioFormat.OPUS, 192))
+            testScheduler.runCurrent()
+            assertEquals(1f, h.player.volume, 1e-5f)
+
+            // 5. enqueueSongs (playNext on empty queue) restores 1f cleanly
+            h.engine.stopAndClearQueue()
+            testScheduler.runCurrent()
+            h.engine.playNext(listOf(song(serverA.id, "t3")))
+            testScheduler.runCurrent()
+            assertTrue(h.player.playWhenReady)
+            assertEquals(1f, h.player.volume, 1e-5f)
+        } finally {
             h.close()
         }
     }

@@ -18,6 +18,7 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.data.AppUiPrefsSnapshot
 import com.amplayer.navidrome.ui.LibraryBrowseViewModel
@@ -214,6 +215,7 @@ data class SettingsAudioActions(
     val onUpdatePerDeviceProfile: (PerDeviceAudioProfile) -> Unit = {},
     val onUpdatePlayPauseFadeEnabled: (Boolean) -> Unit = {},
     val onUpdatePlayPauseFadeDurationMs: (Int) -> Unit = {},
+    val onResetPlayPauseFadeDurationMs: () -> Unit = { onUpdatePlayPauseFadeDurationMs(PlaybackSettings.DEFAULT_PLAY_PAUSE_FADE_MS) },
 )
 
 @Immutable
@@ -269,6 +271,7 @@ internal fun bindSettingsAudioActions(
     onUpdatePerDeviceProfile = uiSettingsViewModel::updatePerDeviceProfile,
     onUpdatePlayPauseFadeEnabled = uiSettingsViewModel::updatePlayPauseFadeEnabled,
     onUpdatePlayPauseFadeDurationMs = uiSettingsViewModel::updatePlayPauseFadeDurationMs,
+    onResetPlayPauseFadeDurationMs = uiSettingsViewModel::resetPlayPauseFadeDurationMs,
 )
 
 internal fun bindSettingsNavigationActions(

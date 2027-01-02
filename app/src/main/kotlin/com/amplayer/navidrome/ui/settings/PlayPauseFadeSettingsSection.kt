@@ -57,6 +57,7 @@ internal fun PlayPauseFadeSettingsSection(
     onSetPlayPauseFadeEnabled: (Boolean) -> Unit,
     onSetPlayPauseFadeDurationMs: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    onResetPlayPauseFadeDurationMs: () -> Unit = { onSetPlayPauseFadeDurationMs(PlaybackSettings.DEFAULT_PLAY_PAUSE_FADE_MS) },
 ) {
     val colors = AmTheme.colors
     val minMs = PlaybackSettings.MIN_PLAY_PAUSE_FADE_MS
@@ -82,6 +83,15 @@ internal fun PlayPauseFadeSettingsSection(
             lastCommittedMs = snapped
             DebugEventRecorder.log("SETTINGS", "PlayPauseFadeDurationMs -> $snapped")
             onSetPlayPauseFadeDurationMs(snapped)
+        }
+    }
+
+    fun resetDuration() {
+        draftMs = null
+        if (lastCommittedMs != defaultMs || sanitizedPersistedMs != defaultMs) {
+            lastCommittedMs = defaultMs
+            DebugEventRecorder.log("SETTINGS", "PlayPauseFadeDurationMs -> reset($defaultMs)")
+            onResetPlayPauseFadeDurationMs()
         }
     }
 
@@ -124,7 +134,7 @@ internal fun PlayPauseFadeSettingsSection(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
                 headerTrailing = {
                     WeiloMochiButton(
-                        onClick = { commitDuration(defaultMs) },
+                        onClick = ::resetDuration,
                         enabled = isResetEnabled,
                         style = MochiButtonStyle.Text,
                         minHeight = 34.dp,
@@ -137,7 +147,7 @@ internal fun PlayPauseFadeSettingsSection(
                                 label = resetLabel,
                                 enabled = isResetEnabled,
                                 value = defaultMs.toString(),
-                                onClick = { commitDuration(defaultMs) },
+                                onClick = ::resetDuration,
                             )
                             .testTag("settings_play_pause_fade_reset"),
                     ) {
