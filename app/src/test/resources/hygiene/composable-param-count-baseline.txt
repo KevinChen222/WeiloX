@@ -1,13 +1,10 @@
 # Ratchet baseline: legacy @Composable functions with >15 parameters (monotonic decrease only).
 # Format: <repo-relative-path>::<functionName>[#index]=<max-allowed-params>
-app/src/main/kotlin/com/amplayer/navidrome/ui/AlbumDetailScreen.kt::AlbumDetailScreen=41
 app/src/main/kotlin/com/amplayer/navidrome/ui/AppShellNowPlayingOverlayHost.kt::AppShellPlayerOverlayHost=20
 app/src/main/kotlin/com/amplayer/navidrome/ui/AppShellNowPlayingOverlayHost.kt::NowPlayingFullScreenHost=20
 app/src/main/kotlin/com/amplayer/navidrome/ui/LibraryScreen.kt::LibraryRootScreen=37
 app/src/main/kotlin/com/amplayer/navidrome/ui/LibrarySongsScreen.kt::LibrarySongsScreen=25
 app/src/main/kotlin/com/amplayer/navidrome/ui/PlayerSheetScaffold.kt::PlayerSheetOverlay=21
-app/src/main/kotlin/com/amplayer/navidrome/ui/PlaylistDetailScreen.kt::PlaylistDetailScreen=28
-app/src/main/kotlin/com/amplayer/navidrome/ui/PodcastDetailScreen.kt::PodcastDetailScreen=36
 app/src/main/kotlin/com/amplayer/navidrome/ui/SearchScreen.kt::SearchScreen=36
 app/src/main/kotlin/com/amplayer/navidrome/ui/SearchScreen.kt::SearchActiveContent=30
 app/src/main/kotlin/com/amplayer/navidrome/ui/ServerConnectionFormSection.kt::ServerConnectionFormCard=17
