@@ -36,13 +36,11 @@ import com.amplayer.navidrome.ui.plugin.resolveSyncedPluginPlaylistSongCount
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 
 /**
  * Coordinates route-scoped Album, Artist, Playlist, and Podcast detail caches, optimistic star
@@ -133,11 +131,11 @@ internal class DetailRouteCoordinator(
     private val podcastSortOrders =
         MutableStateFlow<Map<DetailRouteKey, PodcastEpisodeSortOrder>>(emptyMap())
 
-    private val artistAlbumsLoadMoreJobs = mutableMapOf<DetailRouteKey, Job>()
-    private val artistSongsLoadMoreJobs = mutableMapOf<DetailRouteKey, Job>()
-    private val playlistSongsLoadMoreJobs = mutableMapOf<DetailRouteKey, Job>()
-    private val albumSongsLoadMoreJobs = mutableMapOf<DetailRouteKey, Job>()
-    private val podcastEpisodesLoadMoreJobs = mutableMapOf<DetailRouteKey, Job>()
+    private val loadMoreGuard = DetailLoadMoreGuard(
+        scope = scope,
+        sessionCoordinator = sessionCoordinator,
+        currentPluginLibraryState = currentPluginLibraryState,
+    )
 
     internal val podcastSortOrderMapSizeForTest: Int
         get() = podcastSortOrders.value.size
@@ -158,11 +156,54 @@ internal class DetailRouteCoordinator(
         podcastSortOrders.value[key] ?: PodcastEpisodeSortOrder.NEWEST_FIRST
 
     fun cancelPlaylistSongsLoadMore(key: DetailRouteKey) {
-        playlistSongsLoadMoreJobs.remove(key)?.cancel()
+        loadMoreGuard.cancel(DetailLoadMoreGuard.Slot.PLAYLIST_SONGS, key) {
+            clearTrackListLoading(playlistPaginationStates, key)
+        }
     }
 
     fun cancelAlbumSongsLoadMore(key: DetailRouteKey) {
-        albumSongsLoadMoreJobs.remove(key)?.cancel()
+        loadMoreGuard.cancel(DetailLoadMoreGuard.Slot.ALBUM_SONGS, key) {
+            clearTrackListLoading(albumPaginationStates, key)
+        }
+    }
+
+    private fun clearArtistLoading(key: DetailRouteKey, albums: Boolean) {
+        artistPaginationStates.update { map ->
+            val current = map[key] ?: return@update map
+            val next = if (albums) {
+                if (!current.isLoadingMoreAlbums) return@update map
+                current.copy(isLoadingMoreAlbums = false)
+            } else {
+                if (!current.isLoadingMoreSongs) return@update map
+                current.copy(isLoadingMoreSongs = false)
+            }
+            map + (key to next)
+        }
+    }
+
+    private fun clearTrackListLoading(
+        flow: MutableStateFlow<Map<DetailRouteKey, PluginTrackListPaginationState>>,
+        key: DetailRouteKey,
+    ) {
+        flow.update { map ->
+            val current = map[key] ?: return@update map
+            if (!current.isLoadingMoreSongs) map else map + (key to current.copy(isLoadingMoreSongs = false))
+        }
+    }
+
+    private fun clearAllLoadMoreLoadingFlags() {
+        artistPaginationStates.update { map ->
+            if (map.values.none { it.isLoadingMoreAlbums || it.isLoadingMoreSongs }) map
+            else map.mapValues { (_, s) ->
+                if (s.isLoadingMoreAlbums || s.isLoadingMoreSongs) s.copy(isLoadingMoreAlbums = false, isLoadingMoreSongs = false) else s
+            }
+        }
+        listOf(playlistPaginationStates, albumPaginationStates, podcastPaginationStates).forEach { flow ->
+            flow.update { map ->
+                if (map.values.none { it.isLoadingMoreSongs }) map
+                else map.mapValues { (_, s) -> if (s.isLoadingMoreSongs) s.copy(isLoadingMoreSongs = false) else s }
+            }
+        }
     }
 
     private fun usesRoomDetailMirror(serverId: ServerId): Boolean =
@@ -258,8 +299,7 @@ internal class DetailRouteCoordinator(
         pluginArtistSectionsCoordinator.onAuthStateChanged(serverId)
         artistExtrasCoordinator.onAuthStateChanged(serverId)
         savedCheckCache.invalidateByServer(serverId)
-        listOf(artistAlbumsLoadMoreJobs, artistSongsLoadMoreJobs, playlistSongsLoadMoreJobs, albumSongsLoadMoreJobs, podcastEpisodesLoadMoreJobs)
-            .forEach { jobs -> jobs.keys.filter { it.serverId == serverId }.forEach { jobs.remove(it)?.cancel() } }
+        loadMoreGuard.cancelByServer(serverId)
         albumDetailCache.invalidateByServer(serverId); artistDetailCache.invalidateByServer(serverId)
         playlistDetailCache.invalidateByServer(serverId); podcastDetailCache.invalidateByServer(serverId)
         artistPaginationStates.update { it.filterKeys { k -> k.serverId != serverId } }
@@ -270,7 +310,7 @@ internal class DetailRouteCoordinator(
     }
 
     fun evictDeletedPlaylist(key: DetailRouteKey) {
-        playlistSongsLoadMoreJobs.remove(key)?.cancel()
+        loadMoreGuard.cancel(DetailLoadMoreGuard.Slot.PLAYLIST_SONGS, key)
         detailRefreshEngine.invalidate(DetailRefreshEngine.DetailType.PLAYLIST, key)
         playlistDetailCache.invalidateKey(key)
         playlistPaginationStates.update { if (key in it) it - key else it }
@@ -281,47 +321,31 @@ internal class DetailRouteCoordinator(
         val registry = sourceRegistry ?: return
         val key = DetailRouteKey(serverId = serverId, entityId = artistId)
         val current = artistPaginationStates.value[key] ?: return
-        if (current.isLoadingMoreAlbums || !current.hasMoreAlbums) return
+        if (current.isLoadingMoreAlbums || !current.hasMoreAlbums || loadMoreGuard.isActive(DetailLoadMoreGuard.Slot.ARTIST_ALBUMS, key)) return
         val nextPage = current.nextAlbumsPageToLoad ?: return
-        val epoch = sessionCoordinator.currentEpoch()
-        if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
         val artistSeed = artistDetailCache.snapshot(key, ArtistWithAlbums::artist).summary
             ?: Artist(id = artistId, serverId = serverId, name = artistId)
 
-        artistAlbumsLoadMoreJobs[key]?.cancel()
-        updateArtistPaginationState(key) {
-            it.copy(isLoadingMoreAlbums = true, albumsLoadMoreError = null)
-        }
-        artistAlbumsLoadMoreJobs[key] = scope.launch {
-            val result = runSuspendCatching {
-                registry.getArtistAlbums(serverId = serverId, artist = artistSeed, page = nextPage).getOrThrow()
-            }
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
-            result.onSuccess { pageResult ->
+        loadMoreGuard.launchFlight(
+            slot = DetailLoadMoreGuard.Slot.ARTIST_ALBUMS,
+            key = key,
+            markLoading = { updateArtistPaginationState(key) { it.copy(isLoadingMoreAlbums = true, albumsLoadMoreError = null) } },
+            clearLoading = { clearArtistLoading(key, albums = true) },
+            fetch = { registry.getArtistAlbums(serverId = serverId, artist = artistSeed, page = nextPage).getOrThrow() },
+            onSuccess = { pageResult ->
                 val existingDetail = artistDetailCache.snapshot(key, ArtistWithAlbums::artist).detail
-                val existingAlbums = existingDetail?.albums.orEmpty()
                 val latestPagination = artistPaginationStates.value[key] ?: current
-                val (mergedAlbums, nextPagination) = latestPagination.mergeAlbumsPageResult(
-                    existingAlbums = existingAlbums,
-                    pageResult = pageResult,
-                )
-                val nextDetail = existingDetail?.copy(albums = mergedAlbums)
-                    ?: ArtistWithAlbums(artist = artistSeed, albums = mergedAlbums)
-                artistDetailCache.putDetail(
-                    key = key,
-                    detail = nextDetail,
-                    extractSummary = ArtistWithAlbums::artist,
-                )
+                val (mergedAlbums, nextPagination) = latestPagination.mergeAlbumsPageResult(existingDetail?.albums.orEmpty(), pageResult)
+                val nextDetail = existingDetail?.copy(albums = mergedAlbums) ?: ArtistWithAlbums(artist = artistSeed, albums = mergedAlbums)
+                artistDetailCache.putDetail(key = key, detail = nextDetail, extractSummary = ArtistWithAlbums::artist)
                 updateArtistPaginationState(key) { nextPagination }
-            }.onFailure { err ->
+            },
+            onFailure = { err ->
                 updateArtistPaginationState(key) {
-                    it.copy(
-                        isLoadingMoreAlbums = false,
-                        albumsLoadMoreError = ErrorMessages.formatDetailLoadError(err, getString),
-                    )
+                    it.copy(isLoadingMoreAlbums = false, albumsLoadMoreError = ErrorMessages.formatDetailLoadError(err, getString))
                 }
-            }
-        }
+            },
+        )
     }
 
     fun loadMorePluginArtistSongs(serverId: ServerId, artistId: String) {
@@ -329,35 +353,26 @@ internal class DetailRouteCoordinator(
         val registry = sourceRegistry ?: return
         val key = DetailRouteKey(serverId = serverId, entityId = artistId)
         val current = artistPaginationStates.value[key] ?: return
-        if (current.isLoadingMoreSongs || !current.hasMoreSongs) return
+        if (current.isLoadingMoreSongs || !current.hasMoreSongs || loadMoreGuard.isActive(DetailLoadMoreGuard.Slot.ARTIST_SONGS, key)) return
         val nextPage = current.nextSongsPageToLoad ?: return
-        val epoch = sessionCoordinator.currentEpoch()
-        if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
         val artistSeed = artistDetailCache.snapshot(key, ArtistWithAlbums::artist).summary
             ?: Artist(id = artistId, serverId = serverId, name = artistId)
 
-        artistSongsLoadMoreJobs[key]?.cancel()
-        updateArtistPaginationState(key) {
-            it.copy(isLoadingMoreSongs = true, songsLoadMoreError = null)
-        }
-        artistSongsLoadMoreJobs[key] = scope.launch {
-            val result = runSuspendCatching {
-                registry.getArtistSongs(serverId = serverId, artist = artistSeed, page = nextPage).getOrThrow()
-            }
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
-            result.onSuccess { pageResult ->
-                updateArtistPaginationState(key) { state ->
-                    state.mergeSongsPageResult(pageResult)
-                }
-            }.onFailure { err ->
+        loadMoreGuard.launchFlight(
+            slot = DetailLoadMoreGuard.Slot.ARTIST_SONGS,
+            key = key,
+            markLoading = { updateArtistPaginationState(key) { it.copy(isLoadingMoreSongs = true, songsLoadMoreError = null) } },
+            clearLoading = { clearArtistLoading(key, albums = false) },
+            fetch = { registry.getArtistSongs(serverId = serverId, artist = artistSeed, page = nextPage).getOrThrow() },
+            onSuccess = { pageResult ->
+                updateArtistPaginationState(key) { state -> state.mergeSongsPageResult(pageResult) }
+            },
+            onFailure = { err ->
                 updateArtistPaginationState(key) {
-                    it.copy(
-                        isLoadingMoreSongs = false,
-                        songsLoadMoreError = ErrorMessages.formatDetailLoadError(err, getString),
-                    )
+                    it.copy(isLoadingMoreSongs = false, songsLoadMoreError = ErrorMessages.formatDetailLoadError(err, getString))
                 }
-            }
-        }
+            },
+        )
     }
 
     private fun updateArtistPaginationState(
@@ -383,38 +398,24 @@ internal class DetailRouteCoordinator(
         val registry = sourceRegistry ?: return
         val key = DetailRouteKey(serverId = serverId, entityId = playlistId)
         val current = playlistPaginationStates.value[key] ?: return
-        if (current.isLoadingMoreSongs || !current.hasMoreSongs) return
+        if (current.isLoadingMoreSongs || !current.hasMoreSongs || loadMoreGuard.isActive(DetailLoadMoreGuard.Slot.PLAYLIST_SONGS, key)) return
         val nextPage = current.nextSongsPageToLoad ?: return
-        val epoch = sessionCoordinator.currentEpoch()
-        if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-        val expectedAuthRevision = currentPluginLibraryState()
-            .takeIf { it.serverId == serverId }
-            ?.authRevision
+        val expectedAuthRevision = currentPluginLibraryState().takeIf { it.serverId == serverId }?.authRevision
         val snapshot = playlistDetailCache.snapshot(key, PlaylistWithSongs::playlist)
-        val playlistSeed = snapshot.detail?.playlist
-            ?: snapshot.summary
-            ?: Playlist(id = playlistId, serverId = serverId, name = playlistId)
+        val playlistSeed = snapshot.detail?.playlist ?: snapshot.summary ?: Playlist(id = playlistId, serverId = serverId, name = playlistId)
 
-        playlistSongsLoadMoreJobs[key]?.cancel()
-        updatePlaylistPaginationState(key) {
-            it.copy(isLoadingMoreSongs = true, songsLoadMoreError = null)
-        }
-        playlistSongsLoadMoreJobs[key] = scope.launch {
-            val result = runSuspendCatching {
-                registry.getPlaylistSongs(serverId = serverId, playlist = playlistSeed, page = nextPage).getOrThrow()
-            }
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
-            result.onSuccess { pageResult ->
+        loadMoreGuard.launchFlight(
+            slot = DetailLoadMoreGuard.Slot.PLAYLIST_SONGS,
+            key = key,
+            markLoading = { updatePlaylistPaginationState(key) { it.copy(isLoadingMoreSongs = true, songsLoadMoreError = null) } },
+            clearLoading = { clearTrackListLoading(playlistPaginationStates, key) },
+            fetch = { registry.getPlaylistSongs(serverId = serverId, playlist = playlistSeed, page = nextPage).getOrThrow() },
+            onSuccess = { pageResult ->
                 val existingDetail = playlistDetailCache.snapshot(key, PlaylistWithSongs::playlist).detail
-                val existingSongs = existingDetail?.songs.orEmpty()
                 val latestPagination = playlistPaginationStates.value[key] ?: current
-                val (mergedSongs, nextPagination) = latestPagination.mergeSongsPageResult(
-                    existingSongs = existingSongs,
-                    pageResult = pageResult,
-                )
+                val (mergedSongs, nextPagination) = latestPagination.mergeSongsPageResult(existingDetail?.songs.orEmpty(), pageResult)
                 val basePlaylist = existingDetail?.playlist ?: playlistSeed
-                val libraryKnownCount = currentPluginLibraryState()
-                    .knownPlaylistSongCount(serverId, playlistId) ?: 0
+                val libraryKnownCount = currentPluginLibraryState().knownPlaylistSongCount(serverId, playlistId) ?: 0
                 val updatedSongCount = resolveSyncedPluginPlaylistSongCount(
                     existingCount = maxOf(basePlaylist.songCount, libraryKnownCount),
                     reportedCount = basePlaylist.songCount,
@@ -423,29 +424,18 @@ internal class DetailRouteCoordinator(
                 )
                 playlistDetailCache.putDetail(
                     key = key,
-                    detail = PlaylistWithSongs(
-                        playlist = basePlaylist.copy(songCount = updatedSongCount),
-                        songs = mergedSongs,
-                    ),
+                    detail = PlaylistWithSongs(playlist = basePlaylist.copy(songCount = updatedSongCount), songs = mergedSongs),
                     extractSummary = PlaylistWithSongs::playlist,
                 )
                 updatePlaylistPaginationState(key) { nextPagination }
-                onPluginPlaylistSongCountSynced(
-                    serverId,
-                    playlistId,
-                    updatedSongCount,
-                    nextPagination.songsIsEnd,
-                    expectedAuthRevision,
-                )
-            }.onFailure { err ->
+                onPluginPlaylistSongCountSynced(serverId, playlistId, updatedSongCount, nextPagination.songsIsEnd, expectedAuthRevision)
+            },
+            onFailure = { err ->
                 updatePlaylistPaginationState(key) {
-                    it.copy(
-                        isLoadingMoreSongs = false,
-                        songsLoadMoreError = ErrorMessages.formatDetailLoadError(err, getString),
-                    )
+                    it.copy(isLoadingMoreSongs = false, songsLoadMoreError = ErrorMessages.formatDetailLoadError(err, getString))
                 }
-            }
-        }
+            },
+        )
     }
 
     fun updatePlaylistPaginationState(
@@ -471,30 +461,24 @@ internal class DetailRouteCoordinator(
         val registry = sourceRegistry ?: return
         val key = DetailRouteKey(serverId = serverId, entityId = albumId)
         val current = albumPaginationStates.value[key] ?: return
-        if (current.isLoadingMoreSongs || !current.hasMoreSongs) return
+        if (current.isLoadingMoreSongs || !current.hasMoreSongs || loadMoreGuard.isActive(DetailLoadMoreGuard.Slot.ALBUM_SONGS, key)) return
         val nextPage = current.nextSongsPageToLoad ?: return
-        val epoch = sessionCoordinator.currentEpoch()
-        if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
         val snapshot = albumDetailCache.snapshot(key, AlbumWithSongs::album)
-        val albumSeed = snapshot.detail?.album
-            ?: snapshot.summary
-            ?: Album(id = albumId, serverId = serverId, title = albumId, displayArtist = "")
+        val albumSeed = snapshot.detail?.album ?: snapshot.summary ?: Album(id = albumId, serverId = serverId, title = albumId, displayArtist = "")
 
-        albumSongsLoadMoreJobs[key]?.cancel()
-        updateAlbumPaginationState(key) {
-            it.copy(isLoadingMoreSongs = true, songsLoadMoreError = null)
-        }
-        albumSongsLoadMoreJobs[key] = scope.launch {
-            val result = runSuspendCatching { registry.getAlbumSongs(serverId, albumSeed, nextPage).getOrThrow() }
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
-            result.onSuccess { pageResult ->
+        loadMoreGuard.launchFlight(
+            slot = DetailLoadMoreGuard.Slot.ALBUM_SONGS,
+            key = key,
+            markLoading = { updateAlbumPaginationState(key) { it.copy(isLoadingMoreSongs = true, songsLoadMoreError = null) } },
+            clearLoading = { clearTrackListLoading(albumPaginationStates, key) },
+            fetch = { registry.getAlbumSongs(serverId, albumSeed, nextPage).getOrThrow() },
+            onSuccess = { pageResult ->
                 val latestSnapshot = albumDetailCache.snapshot(key, AlbumWithSongs::album)
                 val existingDetail = latestSnapshot.detail
                 val latestPagination = albumPaginationStates.value[key] ?: current
                 val (mergedSongs, nextPagination) = latestPagination.mergeSongsPageResult(existingDetail?.songs.orEmpty(), pageResult)
                 val baseAlbum = when {
-                    existingDetail?.album != null && latestSnapshot.summary != null ->
-                        mergeAlbumMetadata(existingDetail.album, latestSnapshot.summary)
+                    existingDetail?.album != null && latestSnapshot.summary != null -> mergeAlbumMetadata(existingDetail.album, latestSnapshot.summary)
                     existingDetail?.album != null -> existingDetail.album
                     latestSnapshot.summary != null -> mergeAlbumMetadata(latestSnapshot.summary, albumSeed)
                     else -> albumSeed
@@ -502,12 +486,13 @@ internal class DetailRouteCoordinator(
                 val updatedSongCount = if (nextPagination.songsIsEnd) mergedSongs.size else maxOf(baseAlbum.songCount, mergedSongs.size)
                 albumDetailCache.putDetail(key, AlbumWithSongs(baseAlbum.copy(songCount = updatedSongCount), mergedSongs), AlbumWithSongs::album)
                 updateAlbumPaginationState(key) { nextPagination }
-            }.onFailure { err ->
+            },
+            onFailure = { err ->
                 updateAlbumPaginationState(key) {
                     it.copy(isLoadingMoreSongs = false, songsLoadMoreError = ErrorMessages.formatDetailLoadError(err, getString))
                 }
-            }
-        }
+            },
+        )
     }
 
     fun updateAlbumPaginationState(
@@ -806,7 +791,9 @@ internal class DetailRouteCoordinator(
         podcastSortOrders.update { map ->
             RouteDetailStateCache.putBounded(map, key, sortOrder, BROWSE_DETAIL_CACHE_LIMIT)
         }
-        podcastEpisodesLoadMoreJobs.remove(key)?.cancel()
+        loadMoreGuard.cancel(DetailLoadMoreGuard.Slot.PODCAST_EPISODES, key) {
+            clearTrackListLoading(podcastPaginationStates, key)
+        }
         launchPodcastRefresh(key = key, force = true)
     }
 
@@ -815,30 +802,24 @@ internal class DetailRouteCoordinator(
         val registry = sourceRegistry ?: return
         val key = DetailRouteKey(serverId = serverId, entityId = podcastId)
         val currentState = podcastPaginationStates.value[key] ?: return
+        if (currentState.isLoadingMoreSongs || !currentState.hasMoreSongs || loadMoreGuard.isActive(DetailLoadMoreGuard.Slot.PODCAST_EPISODES, key)) return
         val nextPage = currentState.nextSongsPageToLoad ?: return
-        if (currentState.isLoadingMoreSongs || podcastEpisodesLoadMoreJobs[key]?.isActive == true) return
         val seed = podcastDetailCache.snapshot(key, PluginPodcastDetail::podcast).let { snap ->
             snap.detail?.podcast ?: snap.summary
         } ?: Podcast(id = podcastId, title = podcastId, serverId = serverId)
         val sortOrder = podcastSortOrders.value[key] ?: PodcastEpisodeSortOrder.NEWEST_FIRST
-        val epoch = sessionCoordinator.currentEpoch()
 
-        updatePodcastPaginationState(key) { it.copy(isLoadingMoreSongs = true, songsLoadMoreError = null) }
-        podcastEpisodesLoadMoreJobs[key] = scope.launch {
-            val result = runSuspendCatching {
-                registry.getPodcastEpisodes(
-                    serverId = serverId,
-                    podcast = seed,
-                    page = nextPage,
-                    sortOrder = sortOrder,
-                ).getOrThrow()
-            }
-            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
-            result.onSuccess { pageResult ->
+        loadMoreGuard.launchFlight(
+            slot = DetailLoadMoreGuard.Slot.PODCAST_EPISODES,
+            key = key,
+            markLoading = { updatePodcastPaginationState(key) { it.copy(isLoadingMoreSongs = true, songsLoadMoreError = null) } },
+            clearLoading = { clearTrackListLoading(podcastPaginationStates, key) },
+            extraCurrentCheck = { (podcastSortOrders.value[key] ?: PodcastEpisodeSortOrder.NEWEST_FIRST) == sortOrder },
+            fetch = { registry.getPodcastEpisodes(serverId = serverId, podcast = seed, page = nextPage, sortOrder = sortOrder).getOrThrow() },
+            onSuccess = { pageResult ->
                 val latestPagination = podcastPaginationStates.value[key] ?: currentState
                 val currentDetail = podcastDetailCache.snapshot(key, PluginPodcastDetail::podcast).detail
-                val existingEpisodes = currentDetail?.episodes.orEmpty()
-                val (merged, updatedPagination) = latestPagination.mergeSongsPageResult(existingEpisodes, pageResult)
+                val (merged, updatedPagination) = latestPagination.mergeSongsPageResult(currentDetail?.episodes.orEmpty(), pageResult)
                 updatePodcastPaginationState(key) { updatedPagination }
                 if (currentDetail != null) {
                     podcastDetailCache.putDetail(
@@ -852,15 +833,13 @@ internal class DetailRouteCoordinator(
                         extractSummary = PluginPodcastDetail::podcast,
                     )
                 }
-            }.onFailure { err ->
+            },
+            onFailure = { err ->
                 updatePodcastPaginationState(key) {
-                    it.copy(
-                        isLoadingMoreSongs = false,
-                        songsLoadMoreError = ErrorMessages.formatDetailLoadError(err, getString),
-                    )
+                    it.copy(isLoadingMoreSongs = false, songsLoadMoreError = ErrorMessages.formatDetailLoadError(err, getString))
                 }
-            }
-        }
+            },
+        )
     }
 
     fun updatePodcastPaginationState(
@@ -891,7 +870,7 @@ internal class DetailRouteCoordinator(
                     else -> Album(id = albumId, serverId = serverId, title = albumId, displayArtist = "")
                 }
                 sourceRegistry?.getAlbumDetail(serverId, seed)?.map { raw ->
-                    albumSongsLoadMoreJobs.remove(key)?.cancel()
+                    loadMoreGuard.cancel(DetailLoadMoreGuard.Slot.ALBUM_SONGS, key)
                     updateAlbumPaginationState(key) { PluginTrackListPaginationState.fromInitialAlbumDetail(raw) }
                     val detail = raw.toAlbumWithSongs()
                     val lib = currentPluginLibraryState()
@@ -996,8 +975,8 @@ internal class DetailRouteCoordinator(
                         null
                     }
                     val effectiveFollowed = checkedFollowed ?: (detail.artist.isStarred || isKnownFollowed)
-                    artistAlbumsLoadMoreJobs.remove(key)?.cancel()
-                    artistSongsLoadMoreJobs.remove(key)?.cancel()
+                    loadMoreGuard.cancel(DetailLoadMoreGuard.Slot.ARTIST_ALBUMS, key)
+                    loadMoreGuard.cancel(DetailLoadMoreGuard.Slot.ARTIST_SONGS, key)
                     val initialPagination = PluginArtistPaginationState.fromInitialDetail(detail)
                     updateArtistPaginationState(key) { initialPagination }
                     ArtistWithAlbums(
@@ -1077,7 +1056,7 @@ internal class DetailRouteCoordinator(
                 val seed = playlistDetailCache.snapshot(key, PlaylistWithSongs::playlist).summary
                     ?: Playlist(id = playlistId, serverId = serverId, name = playlistId)
                 sourceRegistry?.getPlaylistDetail(serverId, seed)?.map { raw ->
-                    playlistSongsLoadMoreJobs.remove(key)?.cancel()
+                    loadMoreGuard.cancel(DetailLoadMoreGuard.Slot.PLAYLIST_SONGS, key)
                     val initialPagination = PluginTrackListPaginationState.fromInitialPlaylistDetail(raw)
                     updatePlaylistPaginationState(key) { initialPagination }
                     val isPaginationComplete = initialPagination.songsIsEnd &&
@@ -1151,7 +1130,7 @@ internal class DetailRouteCoordinator(
                     page = 1,
                     sortOrder = sortOrder,
                 )?.map { raw ->
-                    podcastEpisodesLoadMoreJobs.remove(key)?.cancel()
+                    loadMoreGuard.cancel(DetailLoadMoreGuard.Slot.PODCAST_EPISODES, key)
                     val initialPagination = PluginTrackListPaginationState.fromInitialPodcastDetail(raw)
                     updatePodcastPaginationState(key) { initialPagination }
                     val lib = currentPluginLibraryState()
@@ -1226,11 +1205,7 @@ internal class DetailRouteCoordinator(
         detailRefreshEngine.cancelAll()
         artistExtrasCoordinator.cancelAll()
         pluginArtistSectionsCoordinator.cancelAll()
-        artistAlbumsLoadMoreJobs.values.forEach { it.cancel() }; artistAlbumsLoadMoreJobs.clear()
-        artistSongsLoadMoreJobs.values.forEach { it.cancel() }; artistSongsLoadMoreJobs.clear()
-        playlistSongsLoadMoreJobs.values.forEach { it.cancel() }; playlistSongsLoadMoreJobs.clear()
-        albumSongsLoadMoreJobs.values.forEach { it.cancel() }; albumSongsLoadMoreJobs.clear()
-        podcastEpisodesLoadMoreJobs.values.forEach { it.cancel() }; podcastEpisodesLoadMoreJobs.clear()
+        loadMoreGuard.cancelAll(::clearAllLoadMoreLoadingFlags)
     }
 
     fun clearAllCachesAndPagination() {
