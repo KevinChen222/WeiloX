@@ -66,7 +66,6 @@ import com.amplayer.navidrome.ui.HomeShelfItem
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
 import com.amplayer.navidrome.ui.common.LocalSongActions
-import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
 import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import com.amplayer.navidrome.ui.common.captureEntityPreviewTriggerBounds
@@ -97,7 +96,6 @@ import com.amplayer.navidrome.automation.ui.automationTarget
 import com.amplayer.navidrome.core.automation.registry.AutomationTargetType
 import com.amplayer.navidrome.ui.showAlbumMenu
 import com.amplayer.navidrome.ui.showPodcastMenu
-import com.amplayer.navidrome.ui.showSongMenu
 import kotlin.math.abs
 import kotlinx.collections.immutable.ImmutableList
 import ui.feice.mochi.basic.Text
@@ -354,23 +352,16 @@ internal fun LazyListScope.pluginSearchSongItems(
         val songActions = LocalSongActions.current
         val isCurrent = song.id == currentPlayingSongId
         val openSongMenu: (Float, Rect) -> Unit = { anchorY, anchorBounds ->
-            contextMenu?.showSongMenu(
+            openSearchSongContextMenu(
+                contextMenu = contextMenu,
                 song = song,
-                anchorYFraction = anchorY,
-                anchorBoundsInRoot = anchorBounds,
-                onPlayNext = onPlayNextSong,
-                onPlayLater = onPlayLaterSong,
-                showQueueActions = true,
-                onToggleStar = songActions::toggleStar,
-                onAddToPlaylist = { target ->
-                    onDismissKeyboard()
-                    playlistActions.add(listOf(target))
-                },
-                onGoToAlbum = songActions::goToAlbum,
-                onGoToPodcast = songActions::goToPodcast,
-                onGoToArtists = songActions::goToArtists,
-                onShowMediaInfo = songActions::showMediaInfo,
-                onRateSong = songActions.rateSongCallbackFor(song),
+                anchorY = anchorY,
+                anchorBounds = anchorBounds,
+                songActions = songActions,
+                playlistActions = playlistActions,
+                onPlayNextSong = onPlayNextSong,
+                onPlayLaterSong = onPlayLaterSong,
+                onDismissKeyboard = onDismissKeyboard,
             )
         }
         val subtitle = buildString {
@@ -438,23 +429,16 @@ internal fun LazyListScope.pluginSearchPodcastEpisodeItems(
         val songActions = LocalSongActions.current
         val isCurrent = episode.id == currentPlayingSongId
         val openEpisodeMenu: (Float, Rect) -> Unit = { anchorY, anchorBounds ->
-            contextMenu?.showSongMenu(
+            openSearchSongContextMenu(
+                contextMenu = contextMenu,
                 song = episode,
-                anchorYFraction = anchorY,
-                anchorBoundsInRoot = anchorBounds,
-                onPlayNext = onPlayNextSong,
-                onPlayLater = onPlayLaterSong,
-                showQueueActions = true,
-                onToggleStar = songActions::toggleStar,
-                onAddToPlaylist = { target ->
-                    onDismissKeyboard()
-                    playlistActions.add(listOf(target))
-                },
-                onGoToAlbum = songActions::goToAlbum,
-                onGoToPodcast = songActions::goToPodcast,
-                onGoToArtists = songActions::goToArtists,
-                onShowMediaInfo = songActions::showMediaInfo,
-                onRateSong = songActions.rateSongCallbackFor(episode),
+                anchorY = anchorY,
+                anchorBounds = anchorBounds,
+                songActions = songActions,
+                playlistActions = playlistActions,
+                onPlayNextSong = onPlayNextSong,
+                onPlayLaterSong = onPlayLaterSong,
+                onDismissKeyboard = onDismissKeyboard,
             )
         }
         TrackSwipeActionRow(

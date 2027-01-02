@@ -87,7 +87,6 @@ import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
 import com.amplayer.navidrome.ui.common.SongActions
 import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import com.amplayer.navidrome.ui.common.captureEntityPreviewTriggerBounds
-import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.common.toPreviewCard
 import com.amplayer.navidrome.ui.navigation.BindDockBackdropScrollState
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
@@ -96,7 +95,6 @@ import com.amplayer.navidrome.ui.playlists.PlaylistActions
 import com.amplayer.navidrome.ui.server.avatarInitial
 import com.amplayer.navidrome.ui.server.displayName
 import com.amplayer.navidrome.ui.showAlbumMenu
-import com.amplayer.navidrome.ui.showSongMenu
 import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -518,22 +516,17 @@ internal fun LazyListScope.catalogActiveSearchItems(
             ) { index, song ->
                 val isCurrent = song.id == currentPlayingSongId
                 val openSongMenu: (Float, Rect) -> Unit = { anchorY, anchorBounds ->
-                    contextMenu?.showSongMenu(
+                    openSearchSongContextMenu(
+                        contextMenu = contextMenu,
                         song = song,
-                        anchorYFraction = anchorY,
-                        anchorBoundsInRoot = anchorBounds,
-                        onPlayNext = onPlayNextSong,
-                        onPlayLater = onPlayLaterSong,
-                        showQueueActions = true,
-                        onToggleStar = songActions::toggleStar,
-                        onAddToPlaylist = { target ->
-                            dismissKeyboard()
-                            playlistActions.add(listOf(target))
-                        },
-                        onGoToAlbum = songActions::goToAlbum,
-                        onGoToArtists = songActions::goToArtists,
-                        onShowMediaInfo = songActions::showMediaInfo,
-                        onRateSong = songActions.rateSongCallbackFor(song),
+                        anchorY = anchorY,
+                        anchorBounds = anchorBounds,
+                        songActions = songActions,
+                        playlistActions = playlistActions,
+                        onPlayNextSong = onPlayNextSong,
+                        onPlayLaterSong = onPlayLaterSong,
+                        onDismissKeyboard = dismissKeyboard,
+                        includeGoToPodcast = false,
                     )
                 }
                 TrackSwipeActionRow(
