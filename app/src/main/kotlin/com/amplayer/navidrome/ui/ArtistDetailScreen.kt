@@ -10,6 +10,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
@@ -24,6 +25,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
+import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
@@ -57,10 +59,15 @@ import com.amplayer.navidrome.ui.artist.ArtistTopChromeActions
 import com.amplayer.navidrome.ui.artist.ArtistTopChromeUiState
 import com.amplayer.navidrome.ui.artist.ArtistTopSongsUiState
 import com.amplayer.navidrome.ui.artist.buildArtistUiDiscographySections
+import com.amplayer.navidrome.ui.artist.createArtistTopChromeOverlayPatch
 import com.amplayer.navidrome.ui.artist.ios27.ArtistIos27Content
 import com.amplayer.navidrome.ui.artist.partitionArtistAlbumsAndAppearsOn
 import com.amplayer.navidrome.ui.artist.resolveArtistLayoutMetrics
 import com.amplayer.navidrome.ui.artist.resolveArtistPageSections
+import com.amplayer.navidrome.ui.artist.shouldEnableArtistTopChromeBackdrop
+import com.amplayer.navidrome.ui.artist.shouldFreezeArtistTopChromeBackdrop
+import com.amplayer.navidrome.ui.artist.shouldSampleArtistTopChromeGlass
+import com.amplayer.navidrome.ui.artist.shouldSuppressArtistTopChromeBackdropForAlbumZoom
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.common.rememberCustomImagePicker
@@ -84,6 +91,7 @@ fun ArtistDetailScreen(
 ) {
     val amColors = AmTheme.colors
     val isNavTransitioning = LocalIsNavTransitioning.current
+    val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
     val bottomClearance = LocalAmBottomChromePadding.current
     val dockBackdropSignal = LocalAmDockBackdropScrollSignal.current
     val polarityRegistry = LocalAlbumBackdropPolarityRegistry.current
@@ -273,14 +281,21 @@ fun ArtistDetailScreen(
         val popSection: () -> Unit = remember(artistKey) { { activeSectionRouteKeyState.value = null } }
         val isNavTransitioningState = rememberUpdatedState(isNavTransitioning)
         val showBioState = rememberUpdatedState(showFullBiographyDialog)
-        val albumZoomActiveState = rememberUpdatedState(albumZoomController?.isActive == true)
-        val freezeBackdropProvider = remember(sectionNavHolder) {
-            { (isNavTransitioningState.value || sectionNavHolder.isTransitioning) && !albumZoomActiveState.value }
+        val isOccludedByAlbumZoomState = remember(albumZoomController) {
+            derivedStateOf { shouldSuppressArtistTopChromeBackdropForAlbumZoom(albumZoomController) }
         }
-        val scrimCanSampleProvider = remember(sectionNavHolder) {
-            { !isNavTransitioningState.value && !sectionNavHolder.isTransitioning && !showBioState.value }
+        val topBarBackdropEnabledState = remember(isOccludedByAlbumZoomState, browseBackdropAllowed) {
+            derivedStateOf { shouldEnableArtistTopChromeBackdrop(isOccludedByAlbumZoomState.value, browseBackdropAllowed()) }
         }
-        val buttonsCanSampleProvider = remember { { !showBioState.value } }
+        val freezeBackdropProvider = remember(sectionNavHolder, albumZoomController, artistTopChromeKey) {
+            { shouldFreezeArtistTopChromeBackdrop(isNavTransitioningState.value, sectionNavHolder.isTransitioning, albumZoomController?.shouldFreezeSourceTopChromeBackdrop(artistTopChromeKey) == true) }
+        }
+        val scrimCanSampleProvider = remember(sectionNavHolder, topBarBackdropEnabledState) {
+            { shouldSampleArtistTopChromeGlass(topBarBackdropEnabledState.value, showBioState.value, isNavTransitioningState.value || sectionNavHolder.isTransitioning) }
+        }
+        val buttonsCanSampleProvider = remember(topBarBackdropEnabledState) {
+            { shouldSampleArtistTopChromeGlass(topBarBackdropEnabledState.value, showBioState.value) }
+        }
         val isNavTransitioningProvider = remember { { isNavTransitioningState.value } }
 
         ArtistSectionAutomationAndBackGuard(
@@ -394,19 +409,16 @@ fun ArtistDetailScreen(
                 .testTag("artist_detail_screen"),
         ) {
             val metrics = resolveArtistLayoutMetrics(maxWidth)
-            val overlayPatch: (androidx.compose.ui.graphics.drawscope.DrawScope.(androidx.compose.ui.geometry.Offset) -> Unit)? =
-                if (albumZoomController?.isActive == true) {
-                    { origin -> albumZoomController.drawPatchedSourceArtworkInBackdrop(artistTopChromeKey, origin, this) }
-                } else {
-                    null
-                }
+            val overlayPatch = remember(albumZoomController, artistTopChromeKey) {
+                createArtistTopChromeOverlayPatch(albumZoomController, artistTopChromeKey)
+            }
             CompositionLocalProvider(LocalAlbumZoomTopChromeKey provides artistTopChromeKey) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .liquidGlassSource(
                             backdrop = activeGlassBackdrop,
-                            enabled = true,
+                            enabled = topBarBackdropEnabledState.value,
                             freezeRecording = freezeBackdropProvider,
                             onDrawOverlay = overlayPatch,
                             maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,

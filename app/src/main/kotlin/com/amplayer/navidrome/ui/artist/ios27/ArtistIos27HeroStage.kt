@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -46,6 +47,7 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.source.PluginArtistHeroImage
 import com.amplayer.navidrome.ui.artist.selectBestArtistHeroImage
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import java.io.File
 import kotlinx.collections.immutable.ImmutableList
 import ui.feice.mochi.basic.Text
@@ -78,6 +80,7 @@ internal fun ArtistIos27HeroBackgroundLayer(
     val maxBlurPx = with(density) { IOS27_HERO_MAX_BLUR_DP.toPx() }
     val blurPool = rememberQuantizedBlurEffectPool(maxEntries = 32, stepPx = 2f, clearThreshold = 0.005f)
     val supportsHardwareBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val albumZoomController = LocalAlbumZoomController.current
 
     var customImageFailed by remember(state.customArtistImagePath) { mutableStateOf(false) }
     var lastLoadedMemoryCacheKey by remember(state.artist?.serverId, state.artist?.id) {
@@ -144,79 +147,129 @@ internal fun ArtistIos27HeroBackgroundLayer(
             .clipToBounds()
             .testTag("artist_ios27_hero_background"),
     ) {
-        // Defer scroll parallax, pull-to-zoom, and quantized blur to graphicsLayer so scrolling
-        // never triggers composition recomposition at 120Hz.
+        // Outer renderEffect-free cache wrapper: stays Auto (0 extra VRAM, 0 scroll observation)
+        // at rest, at scroll=0, and under opaque veil; switches to Offscreen only when half-scrolled
+        // with active hardware blur during an un-scrolled AlbumZoom flight so HWUI caches the
+        // post-blur VkImage once across the flight instead of re-blurring on every frame.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val scrollPx = scrollOffsetProvider()
-                    val overscroll = overscrollStateProvider()
-                    val blurProgress = computeIos27HeroBlurProgress(scrollPx, screenWidthPx)
-                    translationY = if (overscroll.foregroundShiftPx > 0f) {
-                        0f
+                    val isZoomTransitioning = supportsHardwareBlur && albumZoomController?.isTransitioning == true
+                    val shouldCachePostBlur = if (isZoomTransitioning) {
+                        val scrollPx = scrollOffsetProvider()
+                        val blurProgress = computeIos27HeroBlurProgress(scrollPx, screenWidthPx)
+                        val scrimProgress = computeIos27HeroScrimProgress(scrollPx, screenWidthPx)
+                        val veilAlpha = computeIos27HeroVeilAlpha(
+                            scrimProgress = scrimProgress,
+                            blurProgress = blurProgress,
+                            supportsHardwareBlur = true,
+                        )
+                        shouldCacheHalfScrolledIos27HeroDuringAlbumZoom(
+                            supportsHardwareBlur = true,
+                            blurProgress = blurProgress,
+                            veilAlpha = veilAlpha,
+                            isAlbumZoomTransitioning = true,
+                            hasAlbumZoomSourceScrolled = albumZoomController.hasActiveSourceScrolled(),
+                            overscrollShiftPx = overscrollStateProvider().foregroundShiftPx,
+                        )
                     } else {
-                        computeIos27HeroParallaxTranslationPx(scrollPx)
+                        false
                     }
-                    transformOrigin = TransformOrigin(0.5f, 0f)
-                    scaleX = overscroll.heroScale
-                    scaleY = overscroll.heroScale
-                    renderEffect = blurPool.getOrNull(
-                        fraction = blurProgress,
-                        maxBlurPx = maxBlurPx,
-                    )
+                    compositingStrategy = if (shouldCachePostBlur) {
+                        CompositingStrategy.Offscreen
+                    } else {
+                        CompositingStrategy.Auto
+                    }
                 },
         ) {
-            if (heroImageRequest == null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(backdropColor),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = initialGlyph,
-                        style = AmTheme.typography.largeTitle.copy(
-                            fontSize = 84.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = state.primaryInk.copy(alpha = 0.28f),
-                    )
-                }
-            } else {
-                AsyncImage(
-                    model = heroImageRequest,
-                    contentDescription = state.artist?.name,
-                    contentScale = ContentScale.Crop,
-                    alignment = heroAlignment,
-                    modifier = Modifier.fillMaxSize(),
-                    onSuccess = { success ->
-                        success.result.memoryCacheKey?.key?.let { lastLoadedMemoryCacheKey = it }
-                        onHeroBitmapLoaded(success.result.image.toBitmap())
-                    },
-                    onError = {
-                        onHeroBitmapLoaded(null)
-                        if (effectiveCustomPath != null) customImageFailed = true
-                    },
-                )
-            }
-
-            // Multi-stop bottom melt starts near 62% down the hero and reaches 100% backdrop color
-            // before the hero boundary so there is never a hard horizontal seam.
+            // Defer scroll parallax, pull-to-zoom, and quantized blur to graphicsLayer so scrolling
+            // never triggers composition recomposition at 120Hz. Once the dissolution veil reaches
+            // full opacity, alpha=0f and renderEffect=null let HWUI skip the 24.dp blur entirely.
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.00f to Color.Transparent,
-                            0.62f to Color.Transparent,
-                            0.74f to backdropColor.copy(alpha = 0.24f),
-                            0.84f to backdropColor.copy(alpha = 0.62f),
-                            0.93f to backdropColor.copy(alpha = 0.90f),
-                            1.00f to backdropColor,
+                    .graphicsLayer {
+                        val scrollPx = scrollOffsetProvider()
+                        val blurProgress = computeIos27HeroBlurProgress(scrollPx, screenWidthPx)
+                        val scrimProgress = computeIos27HeroScrimProgress(scrollPx, screenWidthPx)
+                        val veilAlpha = computeIos27HeroVeilAlpha(
+                            scrimProgress = scrimProgress,
+                            blurProgress = blurProgress,
+                            supportsHardwareBlur = supportsHardwareBlur,
+                        )
+                        if (shouldSkipIos27HeroBlur(veilAlpha)) {
+                            alpha = 0f
+                            renderEffect = null
+                        } else {
+                            val overscroll = overscrollStateProvider()
+                            alpha = 1f
+                            translationY = if (overscroll.foregroundShiftPx > 0f) {
+                                0f
+                            } else {
+                                computeIos27HeroParallaxTranslationPx(scrollPx)
+                            }
+                            transformOrigin = TransformOrigin(0.5f, 0f)
+                            scaleX = overscroll.heroScale
+                            scaleY = overscroll.heroScale
+                            renderEffect = blurPool.getOrNull(
+                                fraction = blurProgress,
+                                maxBlurPx = maxBlurPx,
+                            )
+                        }
+                    },
+            ) {
+                if (heroImageRequest == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(backdropColor),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = initialGlyph,
+                            style = AmTheme.typography.largeTitle.copy(
+                                fontSize = 84.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = state.primaryInk.copy(alpha = 0.28f),
+                        )
+                    }
+                } else {
+                    AsyncImage(
+                        model = heroImageRequest,
+                        contentDescription = state.artist?.name,
+                        contentScale = ContentScale.Crop,
+                        alignment = heroAlignment,
+                        modifier = Modifier.fillMaxSize(),
+                        onSuccess = { success ->
+                            success.result.memoryCacheKey?.key?.let { lastLoadedMemoryCacheKey = it }
+                            onHeroBitmapLoaded(success.result.image.toBitmap())
+                        },
+                        onError = {
+                            onHeroBitmapLoaded(null)
+                            if (effectiveCustomPath != null) customImageFailed = true
+                        },
+                    )
+                }
+
+                // Multi-stop bottom melt starts near 62% down the hero and reaches 100% backdrop color
+                // before the hero boundary so there is never a hard horizontal seam.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.00f to Color.Transparent,
+                                0.62f to Color.Transparent,
+                                0.74f to backdropColor.copy(alpha = 0.24f),
+                                0.84f to backdropColor.copy(alpha = 0.62f),
+                                0.93f to backdropColor.copy(alpha = 0.90f),
+                                1.00f to backdropColor,
+                            ),
                         ),
-                    ),
-            )
+                )
+            }
         }
 
         // Subtle top dark gradient behind the status-bar inset keeps white status icons readable over bright hero artwork.
@@ -266,10 +319,14 @@ internal fun ArtistIos27HeroBackgroundLayer(
                     } else {
                         lerp(backdropColor, Color.Black, depthProgress * 0.03f)
                     }
-                    val apiFallbackBoost = if (supportsHardwareBlur) 0f else blurProgress * 0.45f
-                    val veilAlpha = (scrimProgress * 0.92f + apiFallbackBoost).coerceIn(0f, 1f)
+                    val veilAlpha = computeIos27HeroVeilAlpha(
+                        scrimProgress = scrimProgress,
+                        blurProgress = blurProgress,
+                        supportsHardwareBlur = supportsHardwareBlur,
+                    )
                     if (veilAlpha > 0.001f) {
-                        drawRect(color = depthTarget.copy(alpha = veilAlpha))
+                        val effectiveAlpha = if (shouldSkipIos27HeroBlur(veilAlpha)) 1f else veilAlpha
+                        drawRect(color = depthTarget.copy(alpha = effectiveAlpha))
                     }
                 },
         )

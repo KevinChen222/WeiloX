@@ -37,6 +37,11 @@ private const val OVERSCROLL_INITIAL_DAMPING = 0.55f
 private const val OVERSCROLL_SCALE_PER_DP = 0.00202f
 
 internal val IOS27_HERO_MAX_BLUR_DP: Dp = 24.dp
+internal const val IOS27_HERO_OPAQUE_VEIL_THRESHOLD: Float = 0.999f
+private const val IOS27_HERO_VEIL_BASE_SCALE: Float = 0.92f
+private const val IOS27_HERO_VEIL_TAIL_START: Float = 0.85f
+private const val IOS27_HERO_VEIL_TAIL_BOOST: Float = 1f - IOS27_HERO_VEIL_BASE_SCALE
+private const val IOS27_HERO_BLUR_ACTIVE_THRESHOLD: Float = 0.005f
 internal val IOS27_ACTION_SIDE_BUTTON_SIZE: Dp = 48.dp
 internal val IOS27_ACTION_PLAY_BUTTON_SIZE: Dp = 72.dp
 internal val IOS27_ACTION_ROW_SPACING: Dp = 24.dp
@@ -144,6 +149,54 @@ internal fun computeIos27HeroScrimProgress(
     )
 }
 
+/**
+ * Computes the scroll-driven dissolution veil alpha over the iOS 27 hero stage:
+ * - Preserves the original linear feel (`scrimProgress * 0.92f`) through `scrimProgress <= 0.85f`.
+ * - Adds a C1-continuous smoothstep tail over `[0.85f, 1.0f]` so the veil converges smoothly to
+ *   exact `1.0f` at `scrimProgress = 1.0f` with zero slope discontinuity or seam.
+ * - On API < 31 (`supportsHardwareBlur == false`), keeps the `blurProgress * 0.45f` scrim fallback.
+ */
+internal fun computeIos27HeroVeilAlpha(
+    scrimProgress: Float,
+    blurProgress: Float = 0f,
+    supportsHardwareBlur: Boolean = true,
+): Float {
+    val safeScrim = if (scrimProgress.isFinite()) scrimProgress.coerceIn(0f, 1f) else 0f
+    val safeBlur = if (blurProgress.isFinite()) blurProgress.coerceIn(0f, 1f) else 0f
+    val base = safeScrim * IOS27_HERO_VEIL_BASE_SCALE
+    val tailBoost = IOS27_HERO_VEIL_TAIL_BOOST * smoothstep(IOS27_HERO_VEIL_TAIL_START, 1f, safeScrim)
+    val apiFallbackBoost = if (supportsHardwareBlur) 0f else safeBlur * 0.45f
+    return (base + tailBoost + apiFallbackBoost).coerceIn(0f, 1f)
+}
+
+/**
+ * Returns `true` once the iOS 27 dissolution veil is opaque (`>= 0.999f`), so the hero
+ * `graphicsLayer` can set `alpha = 0f` and `renderEffect = null` and let HWUI skip the
+ * full-viewport `24.dp` Gaussian blur when scrolled into the discography section.
+ */
+internal fun shouldSkipIos27HeroBlur(veilAlpha: Float): Boolean =
+    veilAlpha.isFinite() && veilAlpha >= IOS27_HERO_OPAQUE_VEIL_THRESHOLD
+
+/**
+ * Returns `true` when the iOS 27 hero is partially scrolled with an active hardware `BlurEffect`
+ * still visible during an un-scrolled `AlbumZoom` transition. Wrapping the `Auto` blur-bearing
+ * `RenderNode` in a `renderEffect = null` parent `Offscreen` layer caches the post-blur `VkImage`
+ * across the zoom flight with exact pixel parity and zero idle/settled/full-veil VRAM overhead.
+ */
+internal fun shouldCacheHalfScrolledIos27HeroDuringAlbumZoom(
+    supportsHardwareBlur: Boolean,
+    blurProgress: Float,
+    veilAlpha: Float,
+    isAlbumZoomTransitioning: Boolean,
+    hasAlbumZoomSourceScrolled: Boolean,
+    overscrollShiftPx: Float,
+): Boolean = supportsHardwareBlur &&
+    isAlbumZoomTransitioning &&
+    !hasAlbumZoomSourceScrolled &&
+    blurProgress.isFinite() && blurProgress > IOS27_HERO_BLUR_ACTIVE_THRESHOLD &&
+    !shouldSkipIos27HeroBlur(veilAlpha) &&
+    (!overscrollShiftPx.isFinite() || overscrollShiftPx <= 0.5f)
+
 internal fun computeIos27BackdropDepthDarkening(
     scrollOffsetPx: Float,
     screenWidthPx: Float,
@@ -205,7 +258,7 @@ internal fun computeIos27HeroLightWeight(
     val dissolveProgress = computeIos27HeroScrimProgress(safeScroll, screenWidthPx)
     val depth = computeIos27BackdropDepthDarkening(safeScroll, screenWidthPx)
     val darkenedCanvasLum = safeBackdropLum * (1f - depth * if (isDarkSurface) 0.30f else 0.03f)
-    val veilAlpha = (dissolveProgress * 0.92f).coerceIn(0f, 1f)
+    val veilAlpha = computeIos27HeroVeilAlpha(scrimProgress = dissolveProgress)
     val effectiveLuminance = afterMelt * (1f - veilAlpha) + darkenedCanvasLum * veilAlpha
     val sampledWeight = mapLuminanceToLightWeight(effectiveLuminance)
     val safeReady = if (heroGridReadyFraction.isFinite()) heroGridReadyFraction.coerceIn(0f, 1f) else 1f
