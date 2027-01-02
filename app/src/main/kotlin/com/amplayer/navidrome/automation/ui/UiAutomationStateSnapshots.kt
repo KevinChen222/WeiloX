@@ -137,7 +137,13 @@ internal fun isTargetOccludedByShellState(
     return when (modalOverlay) {
         AppShellModalOverlay.LICENSES -> !(targetId == "settings.licenses" || targetId.startsWith("settings.licenses."))
         AppShellModalOverlay.DOWNLOADS -> !(targetId == "library.downloads" || targetId.startsWith("library.downloads."))
-        AppShellModalOverlay.SETTINGS -> !(targetId == "settings" || targetId.startsWith("settings.") || targetId == "servers" || targetId.startsWith("servers."))
+        AppShellModalOverlay.SETTINGS -> !(
+            targetId == "settings" ||
+                targetId.startsWith("settings.") ||
+                targetId == "servers" ||
+                targetId.startsWith("servers.") ||
+                targetId.startsWith("hifi_dsp.")
+            )
         AppShellModalOverlay.SERVERS -> !(targetId == "servers" || targetId.startsWith("servers."))
         AppShellModalOverlay.NONE -> isOccludedByAlbumZoomOverlay(targetId, activeAlbumZoomPage)
     }

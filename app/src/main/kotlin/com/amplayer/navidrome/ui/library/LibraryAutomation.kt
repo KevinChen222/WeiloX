@@ -240,5 +240,35 @@ class LibraryAutomationContributor @Inject constructor() :
             entryAction = UiNavigationPlanner.STEP_OPEN_SUBPAGE,
             entryParams = mapOf("subPage" to "library.artists"),
         ),
+        NavigationNodeEdge(
+            nodeId = "library.album.detail.metadata",
+            parentId = "library.album.detail",
+            entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+        ),
+        NavigationNodeEdge(
+            nodeId = "library.album.detail.description",
+            parentId = "library.album.detail",
+            entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+        ),
+        NavigationNodeEdge(
+            nodeId = "library.album.detail.description.toggle",
+            parentId = "library.album.detail",
+            entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+        ),
+        NavigationNodeEdge(
+            nodeId = "library.album.detail.footer",
+            parentId = "library.album.detail",
+            entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+        ),
+        NavigationNodeEdge(
+            nodeId = "library.album.detail.copyright",
+            parentId = "library.album.detail",
+            entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+        ),
+        NavigationNodeEdge(
+            nodeId = "library.album.detail.release_info",
+            parentId = "library.album.detail",
+            entryAction = UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+        ),
     )
 }

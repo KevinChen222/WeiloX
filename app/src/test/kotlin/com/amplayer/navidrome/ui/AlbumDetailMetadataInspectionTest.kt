@@ -87,8 +87,10 @@ class AlbumDetailMetadataInspectionTest {
     }
 
     @Test
-    fun `library automation contributor registers all six album detail metadata targets`() {
-        val targets = LibraryAutomationContributor().targets().associateBy { it.id }
+    fun `library automation contributor registers all six album detail metadata targets and navigation edges`() {
+        val contributor = LibraryAutomationContributor()
+        val targets = contributor.targets().associateBy { it.id }
+        val edges = contributor.edges().associateBy { it.nodeId }
         val required = listOf(
             "library.album.detail.metadata",
             "library.album.detail.description",
@@ -103,6 +105,13 @@ class AlbumDetailMetadataInspectionTest {
             assertTrue(
                 "Target '$id' must declare supportedVia library.album.detail",
                 "library.album.detail" in descriptor!!.supportedVia,
+            )
+            val edge = edges[id]
+            assertNotNull("Missing navigation edge for '$id'", edge)
+            assertEquals("library.album.detail", edge!!.parentId)
+            assertEquals(
+                com.amplayer.navidrome.core.automation.navigation.UiNavigationPlanner.STEP_SCROLL_TO_TARGET,
+                edge.entryAction,
             )
         }
     }

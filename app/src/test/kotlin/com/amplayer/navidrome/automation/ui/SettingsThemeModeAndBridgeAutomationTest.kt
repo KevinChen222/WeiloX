@@ -189,4 +189,36 @@ class SettingsThemeModeAndBridgeAutomationTest {
         assertTrue(dispatchedCount >= 4)
         assertTrue(dragOk.value?.startsWith("drag:cancel:") == true)
     }
+
+    @Test
+    fun `settings modal overlay does not occlude hifi_dsp peq controls while keeping home occluded`() {
+        val registry = UiAutomationRegistry()
+        assertFalse(
+            isTargetOccludedByShellState(
+                targetId = "hifi_dsp.peq.preamp.value",
+                modalOverlay = com.amplayer.navidrome.ui.navigation.AppShellModalOverlay.SETTINGS,
+                playerExpanded = false,
+                activeMenuVisible = false,
+                registry = registry,
+            ),
+        )
+        assertFalse(
+            isTargetOccludedByShellState(
+                targetId = "hifi_dsp.peq.band.freq.value",
+                modalOverlay = com.amplayer.navidrome.ui.navigation.AppShellModalOverlay.SETTINGS,
+                playerExpanded = false,
+                activeMenuVisible = false,
+                registry = registry,
+            ),
+        )
+        assertTrue(
+            isTargetOccludedByShellState(
+                targetId = "home.hero.card",
+                modalOverlay = com.amplayer.navidrome.ui.navigation.AppShellModalOverlay.SETTINGS,
+                playerExpanded = false,
+                activeMenuVisible = false,
+                registry = registry,
+            ),
+        )
+    }
 }
