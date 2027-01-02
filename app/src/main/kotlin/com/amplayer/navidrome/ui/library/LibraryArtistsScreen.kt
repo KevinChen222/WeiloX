@@ -17,10 +17,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,6 +47,7 @@ import com.amplayer.navidrome.ui.LibrarySubPageLargeTitle
 import com.amplayer.navidrome.ui.LibrarySubPageScaffold
 import com.amplayer.navidrome.ui.buildLetterIndexMap
 import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
+import com.amplayer.navidrome.ui.common.LibraryLazyListPrefetchEffect
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.LocalMochiCardExpandParentRoute
@@ -64,7 +63,6 @@ import com.amplayer.navidrome.ui.showFavoriteArtistMenu
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentMapOf
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import ui.feice.mochi.basic.MochiEmptyState
 
@@ -111,18 +109,13 @@ internal fun LibraryArtistsScreen(
     val collapseState = rememberLargeTitleCollapseState(listState)
     RegisterAutomationScrollContainer("library.artists", listState = listState, collapseState = collapseState)
 
-    LaunchedEffect(listState, isPluginSource, hasMorePluginArtists, isLoadingPluginArtists, artists.size) {
-        if (!isPluginSource || !hasMorePluginArtists || isLoadingPluginArtists) return@LaunchedEffect
-        snapshotFlow {
-            val info = listState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisible to info.totalItemsCount
-        }.distinctUntilChanged().collect { (lastVisible, total) ->
-            if (total > 0 && lastVisible >= total - 8) {
-                onLoadMorePluginArtists()
-            }
-        }
-    }
+    LibraryLazyListPrefetchEffect(
+        listState = listState,
+        enabled = isPluginSource && hasMorePluginArtists && !isLoadingPluginArtists,
+        triggerKey = artists.size,
+        threshold = 8,
+        onLoadMore = onLoadMorePluginArtists,
+    )
 
     val resolvedArtists = remember(sortedArtists, artists, artistLetterIndexMap) {
         if (artistLetterIndexMap.isNotEmpty() || artists.isEmpty()) {

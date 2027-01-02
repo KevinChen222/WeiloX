@@ -540,14 +540,17 @@ class DetailListPrefetchPolicyTest {
             repoRoot,
             "app/src/main/kotlin/com/amplayer/navidrome/ui/common/LazyListPrefetchEffect.kt",
         )
+        val detailEffectSource = helperSource
+            .substringAfter("fun DetailLazyListPrefetchEffect(")
+            .substringBefore("internal fun LibraryLazyListPrefetchEffect(")
         assertTrue(
             "DetailLazyListPrefetchEffect must preserve exact 5-key LaunchedEffect",
-            helperSource.contains("LaunchedEffect(listState, hasMore, isLoadingMore, loadMoreError, itemCount)"),
+            detailEffectSource.contains("LaunchedEffect(listState, hasMore, isLoadingMore, loadMoreError, itemCount)"),
         )
         assertEquals(
             "DetailLazyListPrefetchEffect must preserve all 4 rememberUpdatedState reads",
             4,
-            Regex("\\brememberUpdatedState\\s*\\(").findAll(helperSource).count(),
+            Regex("\\brememberUpdatedState\\s*\\(").findAll(detailEffectSource).count(),
         )
 
         val screens = listOf(

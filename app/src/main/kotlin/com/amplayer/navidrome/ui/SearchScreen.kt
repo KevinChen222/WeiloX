@@ -64,6 +64,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.source.PluginSearchType
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.shouldTriggerListPrefetch
 import com.amplayer.navidrome.ui.navigation.BindDockBackdropScrollState
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.RequestDockBackdropResampleOnChange
@@ -295,8 +296,7 @@ private fun SearchActiveContent(
         }.distinctUntilChanged().collect { (lastVisible, total) ->
             val state = latestPluginState
             if (
-                total > 0 &&
-                lastVisible >= total - 4 &&
+                shouldTriggerListPrefetch(lastVisibleIndex = lastVisible, totalItemsCount = total, threshold = 4) &&
                 !state.isLoadingInitial &&
                 !state.isLoadingMore &&
                 !state.isCurrentTabEnd() &&

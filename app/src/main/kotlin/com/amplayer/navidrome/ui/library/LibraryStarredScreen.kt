@@ -34,6 +34,7 @@ import com.amplayer.navidrome.ui.FavoritesCategory
 import com.amplayer.navidrome.ui.LibrarySubPageLargeTitle
 import com.amplayer.navidrome.ui.LibrarySubPageScaffold
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.shouldTriggerListPrefetch
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.RequestDockBackdropResampleOnChange
@@ -129,7 +130,7 @@ internal fun LibraryStarredScreen(
             val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
             lastVisible to info.totalItemsCount
         }.distinctUntilChanged().collect { (lastVisible, total) ->
-            if (spec.shouldTrigger(lastVisible, total)) {
+            if (spec.canLoadMore && shouldTriggerListPrefetch(lastVisibleIndex = lastVisible, totalItemsCount = total, threshold = spec.threshold)) {
                 when (spec.target) {
                     StarredLoadMoreTarget.CUSTOM_SECTION -> activeCustomSection?.let(pluginActions.onLoadMoreCustomSection)
                     StarredLoadMoreTarget.SONGS -> pluginActions.onLoadMoreSongs()

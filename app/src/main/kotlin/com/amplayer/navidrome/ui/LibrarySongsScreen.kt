@@ -43,7 +43,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -98,6 +97,7 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
+import com.amplayer.navidrome.ui.common.LibraryLazyListPrefetchEffect
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.RootTabLargeTitleMetrics
 import com.amplayer.navidrome.ui.common.NoOpSongActions
@@ -123,7 +123,6 @@ import com.amplayer.navidrome.ui.plugin.PluginLibrarySignInCard
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiEmptyState
@@ -314,18 +313,13 @@ fun LibrarySongsScreen(
     val showLoadingIndicator = isRefreshing || isInitialPagingLoad
     val showAlphabetIndexBar = !isPluginMode && supportsLibrarySongsAlphabetIndex(selectedSortOrder) && loadedCount > 0
 
-    LaunchedEffect(listState, isPluginMode, pluginHasMore, isRefreshing, loadedCount) {
-        if (!isPluginMode || !pluginHasMore || isRefreshing) return@LaunchedEffect
-        snapshotFlow {
-            val info = listState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisible to info.totalItemsCount
-        }.distinctUntilChanged().collect { (lastVisible, total) ->
-            if (total > 0 && lastVisible >= total - 16) {
-                onLoadMorePluginSongs()
-            }
-        }
-    }
+    LibraryLazyListPrefetchEffect(
+        listState = listState,
+        enabled = isPluginMode && pluginHasMore && !isRefreshing,
+        triggerKey = loadedCount,
+        threshold = 16,
+        onLoadMore = onLoadMorePluginSongs,
+    )
 
     val scope = rememberCoroutineScope()
     val initialOffsetCache = remember(activeServer?.id, selectedSortOrder, displaySongCount) {

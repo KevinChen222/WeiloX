@@ -15,7 +15,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -60,6 +59,7 @@ import com.amplayer.navidrome.ui.LibrarySubPageScrollStates
 import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
 import com.amplayer.navidrome.ui.buildLibraryAlbumLetterIndexMap
 import com.amplayer.navidrome.ui.buildLibraryAlbumSortMenuActions
+import com.amplayer.navidrome.ui.common.LibraryLazyGridPrefetchEffect
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.common.pillLabelRes
@@ -87,7 +87,6 @@ import com.amplayer.navidrome.ui.toLibraryAlbumSortOrder
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.basic.Text
@@ -178,22 +177,17 @@ internal fun LibraryAlbumsScreen(
         },
     )
 
-    LaunchedEffect(
-        gridState, usePluginSavedAlbums, scopedPluginLibrary?.isLoggedIn,
-        scopedPluginLibrary?.savedAlbums?.size, scopedPluginLibrary?.albumsEnd, scopedPluginLibrary?.isLoadingAlbums,
-    ) {
-        if (!usePluginSavedAlbums || scopedPluginLibrary == null) return@LaunchedEffect
-        if (!scopedPluginLibrary.isLoggedIn || scopedPluginLibrary.albumsEnd || scopedPluginLibrary.isLoadingAlbums) return@LaunchedEffect
-        snapshotFlow {
-            val info = gridState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisible to info.totalItemsCount
-        }.distinctUntilChanged().collect { (lastVisible, total) ->
-            if (total > 0 && lastVisible >= total - 4) {
-                onLoadMorePluginAlbums()
-            }
-        }
-    }
+    LibraryLazyGridPrefetchEffect(
+        gridState = gridState,
+        enabled = usePluginSavedAlbums &&
+            scopedPluginLibrary != null &&
+            scopedPluginLibrary.isLoggedIn &&
+            !scopedPluginLibrary.albumsEnd &&
+            !scopedPluginLibrary.isLoadingAlbums,
+        triggerKey = scopedPluginLibrary?.savedAlbums?.size,
+        threshold = 4,
+        onLoadMore = onLoadMorePluginAlbums,
+    )
 
     LaunchedEffect(selectedAlbumSortOrder) {
         val previous = scrollStates.lastAlbumSortOrder

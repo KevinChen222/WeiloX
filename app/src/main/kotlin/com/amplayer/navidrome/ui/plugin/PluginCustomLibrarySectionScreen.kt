@@ -98,6 +98,7 @@ import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.shouldTriggerListPrefetch
 import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
 import com.amplayer.navidrome.ui.common.PluginAndPodcastIcons
@@ -182,15 +183,14 @@ internal fun PluginCustomLibrarySectionScreen(
         if (sectionState.isEnd || sectionState.isLoading || sectionState.page <= 0) return@LaunchedEffect
         snapshotFlow {
             val info = gridState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-            lastVisible to info.totalItemsCount
+            (info.visibleItemsInfo.lastOrNull()?.index ?: -1) to info.totalItemsCount
         }.distinctUntilChanged().collect { (lastVisible, total) ->
             val threshold = when (section.itemType) {
                 PluginItemType.SONG, PluginItemType.PODCAST_EPISODE -> 10
                 PluginItemType.ARTIST -> 8
                 PluginItemType.ALBUM, PluginItemType.PLAYLIST, PluginItemType.PODCAST -> 4
             }
-            if (total > 0 && lastVisible >= total - threshold) {
+            if (shouldTriggerListPrefetch(lastVisibleIndex = lastVisible, totalItemsCount = total, threshold = threshold)) {
                 latestOnLoadMore()
             }
         }

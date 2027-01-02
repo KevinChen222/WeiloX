@@ -58,6 +58,7 @@ import com.amplayer.navidrome.ui.common.captureEntityPreviewTriggerBounds
 import com.amplayer.navidrome.ui.common.formatPodcastCompactMeta
 import com.amplayer.navidrome.ui.common.fromPodcast
 import com.amplayer.navidrome.ui.common.podcast
+import com.amplayer.navidrome.ui.common.shouldTriggerListPrefetch
 import com.amplayer.navidrome.ui.common.toPreviewCard
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
@@ -277,10 +278,9 @@ internal fun LibraryPodcastsScreen(
     ) {
         snapshotFlow {
             val info = gridState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-            lastVisible to info.totalItemsCount
+            (info.visibleItemsInfo.lastOrNull()?.index ?: -1) to info.totalItemsCount
         }.distinctUntilChanged().collect { (lastVisible, total) ->
-            if (total <= 0 || lastVisible < total - 4) return@collect
+            if (!shouldTriggerListPrefetch(lastVisibleIndex = lastVisible, totalItemsCount = total, threshold = 4)) return@collect
             if (supportsSubscribedPodcasts && !showPluginSignInPrompt && hasMoreSubscribed && !isLoadingSubscribed) {
                 latestOnLoadMoreSubscribed()
             } else if (supportsRecommendPodcasts && hasMoreRecommend && !isLoadingRecommend) {

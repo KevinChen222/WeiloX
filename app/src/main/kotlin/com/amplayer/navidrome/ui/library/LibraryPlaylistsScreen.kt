@@ -13,13 +13,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
@@ -56,6 +54,7 @@ import com.amplayer.navidrome.ui.DetailCornerCircleButton
 import com.amplayer.navidrome.ui.LibrarySubPageLargeTitle
 import com.amplayer.navidrome.ui.LibrarySubPageScaffold
 import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
+import com.amplayer.navidrome.ui.common.LibraryLazyListPrefetchEffect
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.common.LocalSongActions
@@ -73,7 +72,6 @@ import com.amplayer.navidrome.ui.plugin.PluginLibrarySignInCard
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import com.amplayer.navidrome.ui.showPlaylistMenu
 import kotlinx.collections.immutable.ImmutableList
-import kotlinx.coroutines.flow.distinctUntilChanged
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.Text
 
@@ -149,21 +147,17 @@ internal fun LibraryPlaylistsScreen(
     val collapseState = rememberLargeTitleCollapseState(listState)
     RegisterAutomationScrollContainer("library.playlists", listState = listState, collapseState = collapseState)
 
-    LaunchedEffect(listState, isPluginSource, scopedPluginLibrary?.isLoggedIn, scopedPluginLibrary?.createdPlaylists?.size, scopedPluginLibrary?.subscribedPlaylists?.size, scopedPluginLibrary?.playlistsEnd, scopedPluginLibrary?.isLoadingPlaylists) {
-        if (!isPluginSource || scopedPluginLibrary == null) return@LaunchedEffect
-        if (!scopedPluginLibrary.isLoggedIn || scopedPluginLibrary.playlistsEnd || scopedPluginLibrary.isLoadingPlaylists) {
-            return@LaunchedEffect
-        }
-        snapshotFlow {
-            val info = listState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisible to info.totalItemsCount
-        }.distinctUntilChanged().collect { (lastVisible, total) ->
-            if (total > 0 && lastVisible >= total - 8) {
-                onLoadMorePluginPlaylists()
-            }
-        }
-    }
+    LibraryLazyListPrefetchEffect(
+        listState = listState,
+        enabled = isPluginSource &&
+            scopedPluginLibrary != null &&
+            scopedPluginLibrary.isLoggedIn &&
+            !scopedPluginLibrary.playlistsEnd &&
+            !scopedPluginLibrary.isLoadingPlaylists,
+        triggerKey = scopedPluginLibrary?.createdPlaylists?.size to scopedPluginLibrary?.subscribedPlaylists?.size,
+        threshold = 8,
+        onLoadMore = onLoadMorePluginPlaylists,
+    )
 
     val canCreatePlaylist = createPlaylistServerId != null
     val deviceOnlyPlaylists = remember(isPluginSource, playlists) {
