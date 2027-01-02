@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -685,7 +686,7 @@ fun NowPlayingFullScreen(
                                 }
                             }
 
-                            val renderQueuePanel: @Composable (Modifier) -> Unit = { queueModifier ->
+                            val renderQueuePanel: @Composable (Modifier, Dp) -> Unit = { queueModifier, queueHorizontalPadding ->
                                 NowPlayingQueueView(
                                     playbackState = playbackState,
                                     recentHistory = recentHistory,
@@ -698,13 +699,12 @@ fun NowPlayingFullScreen(
                                     onRemoveQueueItem = queueActions.onRemoveQueueItem,
                                     onMoveQueueItem = queueActions.onMoveQueueItem,
                                     onPlayHistorySong = queueActions.onPlayHistorySong,
-                                    canSyncRemotePlayQueue = canSyncRemotePlayQueue,
-                                    isSyncingRemotePlayQueue = isSyncingRemotePlayQueue,
-                                    remotePlayQueuePrompt = remotePlayQueuePrompt,
-                                    onSyncRemotePlayQueueNow = queueActions.onSyncRemotePlayQueueNow,
-                                    onAdoptRemotePlayQueue = queueActions.onAdoptRemotePlayQueue,
-                                    onDismissRemotePlayQueuePrompt = queueActions.onDismissRemotePlayQueuePrompt,
-                                    modifier = queueModifier,
+                                    remoteSync = QueueRemoteSyncConfig(
+                                        canSync = canSyncRemotePlayQueue, isSyncing = isSyncingRemotePlayQueue,
+                                        prompt = remotePlayQueuePrompt, onSyncNow = queueActions.onSyncRemotePlayQueueNow,
+                                        onAdoptPrompt = queueActions.onAdoptRemotePlayQueue, onDismissPrompt = queueActions.onDismissRemotePlayQueuePrompt,
+                                    ),
+                                    horizontalPadding = queueHorizontalPadding, modifier = queueModifier,
                                 )
                             }
 

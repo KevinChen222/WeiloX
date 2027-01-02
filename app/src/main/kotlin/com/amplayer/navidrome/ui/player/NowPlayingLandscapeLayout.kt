@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.automation.ui.automationTarget
@@ -48,7 +49,7 @@ internal fun NowPlayingLandscapeLayout(
     transportActions: NowPlayingTransportActions,
     lyricsActions: NowPlayingLyricsActions,
     landscapeActions: NowPlayingLandscapeActions,
-    renderQueuePanel: @Composable (Modifier) -> Unit,
+    renderQueuePanel: @Composable (Modifier, Dp) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberAmHaptics()
@@ -84,8 +85,13 @@ internal fun NowPlayingLandscapeLayout(
                     ),
                 )
             }
-            .padding(start = 28.dp, end = 28.dp, top = 8.dp, bottom = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(28.dp),
+            .padding(
+                start = NOW_PLAYING_HORIZONTAL_PADDING,
+                end = NOW_PLAYING_LANDSCAPE_OUTER_END_PADDING,
+                top = 8.dp,
+                bottom = 20.dp,
+            ),
+        horizontalArrangement = Arrangement.spacedBy(NOW_PLAYING_LANDSCAPE_OUTER_END_PADDING),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         NowPlayingControlsView(
@@ -155,7 +161,11 @@ internal fun NowPlayingLandscapeLayout(
                 listOf(queueTabLabel, if (showNotesActive) showNotesTabLabel else liveLyricsTabLabel)
             }
             val lyricsSegmentLabel = if (showNotesActive) showNotesTabLabel else liveLyricsTabLabel
-            Box(modifier = Modifier.width(220.dp)) {
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = NOW_PLAYING_LANDSCAPE_QUEUE_HORIZONTAL_PADDING)
+                    .width(220.dp),
+            ) {
                 WeiloMochiSegmentedControl(
                     items = widePanelTabLabels,
                     selectedIndex = if (chromeState.wideRightPanel == NowPlayingSubView.LYRICS) 1 else 0,
@@ -215,7 +225,10 @@ internal fun NowPlayingLandscapeLayout(
                     .weight(1f)
                     .fillMaxWidth(),
                 queueContent = {
-                    renderQueuePanel(Modifier.fillMaxSize())
+                    renderQueuePanel(
+                        Modifier.fillMaxSize(),
+                        NOW_PLAYING_LANDSCAPE_QUEUE_HORIZONTAL_PADDING,
+                    )
                 },
                 lyricsContent = {
                     val currentSong = mediaState.currentSong
@@ -226,7 +239,9 @@ internal fun NowPlayingLandscapeLayout(
                             bottomPadding = 24.dp,
                             topFadeHeight = 12.dp,
                             bottomFadeHeight = 28.dp,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = NOW_PLAYING_LANDSCAPE_QUEUE_HORIZONTAL_PADDING),
                         )
                     } else {
                         val density = LocalDensity.current
@@ -261,7 +276,9 @@ internal fun NowPlayingLandscapeLayout(
                             onOpenShareSheet = landscapeActions.onOpenShareSheet,
                             preferredHighRefreshRateHz = chromeState.preferredHighRefreshRateHz,
                             onHighRefreshMotionChanged = landscapeActions.onLyricsHighRefreshMotionChanged,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = NOW_PLAYING_LANDSCAPE_QUEUE_HORIZONTAL_PADDING),
                         )
                     }
                 },

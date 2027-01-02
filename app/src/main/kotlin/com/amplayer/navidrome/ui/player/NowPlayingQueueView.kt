@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import ui.feice.mochi.basic.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -36,19 +37,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -104,13 +105,14 @@ import com.amplayer.navidrome.core.model.QueueSection
 import com.amplayer.navidrome.core.model.RepeatMode
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackUiState
-import com.amplayer.navidrome.core.playback.sync.RemotePlayQueuePrompt
 import kotlin.math.abs
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val QUEUE_ITEM_KEY_PREFIX = "q_"
+
+private val LocalQueueHorizontalMetrics = staticCompositionLocalOf { computeQueueHorizontalMetrics(0f) }
 
 private sealed interface QueueDisplayEntry {
     val key: String
@@ -157,12 +159,8 @@ internal fun NowPlayingQueueView(
     onRemoveQueueItem: (String) -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
     onPlayHistorySong: ((Song) -> Unit)? = null,
-    canSyncRemotePlayQueue: Boolean = false,
-    isSyncingRemotePlayQueue: Boolean = false,
-    remotePlayQueuePrompt: RemotePlayQueuePrompt? = null,
-    onSyncRemotePlayQueueNow: (() -> Unit)? = null,
-    onAdoptRemotePlayQueue: ((RemotePlayQueuePrompt) -> Unit)? = null,
-    onDismissRemotePlayQueuePrompt: (() -> Unit)? = null,
+    remoteSync: QueueRemoteSyncConfig = QueueRemoteSyncConfig(),
+    horizontalPadding: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberAmHaptics()
@@ -172,6 +170,7 @@ internal fun NowPlayingQueueView(
     val listState = rememberLazyListState()
     RegisterAutomationScrollContainer(containerId = "player.queue", listState = listState)
     val swipeCoordinator = rememberQueueSwipeCoordinator()
+    val horizontalMetrics = remember(horizontalPadding) { computeQueueHorizontalMetrics(horizontalPadding) }
 
     val revealWidthPx = with(density) { QueueSwipeRevealMath.REVEAL_WIDTH_DP.dp.toPx() }
     val maxOverswipePx = with(density) { QueueSwipeRevealMath.MAX_OVERSWIPE_DP.dp.toPx() }
@@ -339,9 +338,7 @@ internal fun NowPlayingQueueView(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("now_playing_queue_mode_bar"),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = horizontalPadding).testTag("now_playing_queue_mode_bar"),
             horizontalArrangement = Arrangement.spacedBy(QueueModePillMetrics.PILL_SPACING_DP.dp),
         ) {
             QueueModeGlassPill(
@@ -371,7 +368,7 @@ internal fun NowPlayingQueueView(
         // Header row: left column gets weight(1f) + single-line ellipsis so long album/playlist
         // titles never squish the right-hand History pill into a vertical column.
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = horizontalPadding),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -397,7 +394,7 @@ internal fun NowPlayingQueueView(
                     )
                 }
             }
-            val showCloudQueueButton = canSyncRemotePlayQueue && onSyncRemotePlayQueueNow != null
+            val showCloudQueueButton = remoteSync.canSync && remoteSync.onSyncNow != null
             if (showCloudQueueButton || recentHistory.isNotEmpty()) {
                 val onArtworkBlur = LocalLiquidGlassTuning.current.optics.onArtworkButton.blurRadius
                 Row(
@@ -406,22 +403,18 @@ internal fun NowPlayingQueueView(
                 ) {
                     if (showCloudQueueButton) {
                         val cloudQueueLabel = stringResource(
-                            if (isSyncingRemotePlayQueue) {
-                                R.string.cloud_queue_syncing
-                            } else {
-                                R.string.cloud_queue_sync_button
-                            },
+                            if (remoteSync.isSyncing) R.string.cloud_queue_syncing else R.string.cloud_queue_sync_button,
                         )
                         val cloudQueueCd = stringResource(R.string.cloud_queue_sync_cd)
                         LiquidGlassButton(
                             onClick = {
-                                if (!isSyncingRemotePlayQueue) {
+                                if (!remoteSync.isSyncing) {
                                     swipeCoordinator.closeAll()
                                     haptics.tick()
-                                    onSyncRemotePlayQueueNow.invoke()
+                                    remoteSync.onSyncNow.invoke()
                                 }
                             },
-                            enabled = !isSyncingRemotePlayQueue,
+                            enabled = !remoteSync.isSyncing,
                             shape = AmShapes.Pill,
                             style = LiquidGlassStyle.ON_ARTWORK,
                             blurRadius = onArtworkBlur,
@@ -492,33 +485,26 @@ internal fun NowPlayingQueueView(
             }
         }
 
-        if (remotePlayQueuePrompt != null &&
-            onAdoptRemotePlayQueue != null &&
-            onDismissRemotePlayQueuePrompt != null
-        ) {
+        val prompt = remoteSync.prompt
+        if (prompt != null && remoteSync.onAdoptPrompt != null && remoteSync.onDismissPrompt != null) {
             CloudQueueSyncBanner(
-                prompt = remotePlayQueuePrompt,
-                onResume = {
-                    swipeCoordinator.closeAll()
-                    onAdoptRemotePlayQueue(remotePlayQueuePrompt)
-                },
-                onDismiss = onDismissRemotePlayQueuePrompt,
+                prompt = prompt,
+                onResume = { swipeCoordinator.closeAll(); remoteSync.onAdoptPrompt.invoke(prompt) },
+                onDismiss = remoteSync.onDismissPrompt,
+                modifier = Modifier.padding(horizontal = horizontalPadding),
                 onArtworkGlass = true,
             )
         }
 
         val queueOverscroll = rememberMochiOverscrollEffect()
-        LazyColumn(
-            state = listState,
-            userScrollEnabled = draggedItemId == null,
-            overscrollEffect = if (draggedItemId != null) null else queueOverscroll,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .mochiScrollFadeMask(listState, extent = 28.dp)
-                .testTag("now_playing_queue_list"),
-            contentPadding = PaddingValues(top = 2.dp, bottom = 24.dp),
-        ) {
+        CompositionLocalProvider(LocalQueueHorizontalMetrics provides horizontalMetrics) {
+            LazyColumn(
+                state = listState,
+                userScrollEnabled = draggedItemId == null,
+                overscrollEffect = if (draggedItemId != null) null else queueOverscroll,
+                modifier = Modifier.weight(1f).fillMaxWidth().mochiScrollFadeMask(listState, extent = 28.dp).testTag("now_playing_queue_list"),
+                contentPadding = PaddingValues(start = horizontalMetrics.listHorizontalPadding, end = horizontalMetrics.listHorizontalPadding, top = 4.dp, bottom = 24.dp),
+            ) {
             if (showHistorySection && recentHistory.isNotEmpty()) {
                 item(key = "history_hdr", contentType = "queue_header") {
                     QueueSectionLabel(
@@ -759,10 +745,11 @@ internal fun NowPlayingQueueView(
                         ),
                         style = AmTheme.typography.subhead,
                         color = Color.White.copy(alpha = 0.64f),
-                        modifier = Modifier.padding(vertical = 20.dp),
+                        modifier = Modifier.padding(horizontal = horizontalMetrics.rowBleed, vertical = 20.dp),
                     )
                 }
             }
+        }
         }
     }
 }
@@ -883,6 +870,7 @@ private fun QueueHistoryRow(
 ) {
     val rowInteraction = remember { MutableInteractionSource() }
     val pressIndication = amTrackRowPressIndication(tint = Color.White, alpha = 0.12f)
+    val horizontalMetrics = LocalQueueHorizontalMetrics.current
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -894,7 +882,7 @@ private fun QueueHistoryRow(
                     indication = pressIndication,
                     onClick = onClick,
                 )
-                .padding(horizontal = 4.dp, vertical = 6.dp),
+                .padding(horizontal = horizontalMetrics.rowBleed, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -923,7 +911,8 @@ private fun QueueHistoryRow(
         }
         if (showDivider) {
             AmHairlineDivider(
-                startIndent = 60.dp,
+                startIndent = horizontalMetrics.historyDividerStartIndent,
+                endIndent = horizontalMetrics.historyDividerEndIndent,
                 color = Color.White.copy(alpha = 0.09f),
             )
         }
@@ -961,6 +950,7 @@ private fun QueueTrackRow(
 ) {
     val motionConfig = LocalAmMotionConfig.current
     val viewConfig = LocalViewConfiguration.current
+    val horizontalMetrics = LocalQueueHorizontalMetrics.current
     val rowInteraction = remember { MutableInteractionSource() }
     val pressIndication = amTrackRowPressIndication(tint = Color.White, alpha = 0.12f)
     var rowWidthPx by remember(item.queueItemId) { mutableFloatStateOf(0f) }
@@ -1037,22 +1027,24 @@ private fun QueueTrackRow(
                     }
                     .clip(AmHardwareShapes.SearchField)
                     .drawWithCache {
-                        val outline = AmHardwareShapes.SearchField.createOutline(size, layoutDirection, this)
-                        val borderStroke = Stroke(width = 0.5.dp.toPx())
+                        val strokeWidthPx = NOW_PLAYING_QUEUE_OUTLINE_STROKE_DP.dp.toPx()
+                        val halfStrokePx = strokeWidthPx * 0.5f
+                        val insetSize = Size(
+                            width = (size.width - strokeWidthPx).coerceAtLeast(0f),
+                            height = (size.height - strokeWidthPx).coerceAtLeast(0f),
+                        )
+                        val outline = AmHardwareShapes.SearchField.createOutline(insetSize, layoutDirection, this)
+                        val borderStroke = Stroke(width = strokeWidthPx)
                         onDrawWithContent {
                             val p = dragProgressState.value
                             val surfaceAlpha = 0.18f * p
-                            if (surfaceAlpha > 0.001f) {
-                                drawRect(Color.White.copy(alpha = surfaceAlpha))
-                            }
+                            if (surfaceAlpha > 0.001f) drawRect(Color.White.copy(alpha = surfaceAlpha))
                             drawContent()
                             val borderAlpha = 0.22f * p
                             if (borderAlpha > 0.005f) {
-                                drawOutline(
-                                    outline = outline,
-                                    color = Color.White.copy(alpha = borderAlpha),
-                                    style = borderStroke,
-                                )
+                                translate(left = halfStrokePx, top = halfStrokePx) {
+                                    drawOutline(outline = outline, color = Color.White.copy(alpha = borderAlpha), style = borderStroke)
+                                }
                             }
                         }
                     }
@@ -1074,7 +1066,7 @@ private fun QueueTrackRow(
                         onAutoDeleteTriggered = dispatchRemoveOnce,
                         onSwipeSettled = onSwipeSettled,
                     )
-                    .padding(horizontal = 4.dp, vertical = 7.dp),
+                    .padding(start = horizontalMetrics.rowBleed, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -1166,13 +1158,14 @@ private fun QueueTrackRow(
                                 }
                             }
                         },
-                    contentAlignment = Alignment.Center,
+                    contentAlignment = Alignment.CenterEnd,
                 ) {
                     Image(
                         painter = rememberVectorPainter(AmIcons.DragHandle),
                         contentDescription = null,
                         colorFilter = ColorFilter.tint(Color.White),
                         modifier = Modifier
+                            .padding(end = horizontalMetrics.rowBleed)
                             .size(21.dp)
                             .graphicsLayer {
                                 alpha = 0.58f + 0.38f * dragProgressState.value
@@ -1183,7 +1176,8 @@ private fun QueueTrackRow(
         }
         if (showDivider) {
             AmHairlineDivider(
-                startIndent = 64.dp,
+                startIndent = horizontalMetrics.trackDividerStartIndent,
+                endIndent = horizontalMetrics.trackDividerEndIndent,
                 color = if (hideDividerForDrag || isDragging || isElevated) {
                     Color.Transparent
                 } else {
@@ -1253,12 +1247,13 @@ private fun QueueSectionLabel(
     title: String,
     modifier: Modifier = Modifier,
 ) {
+    val rowBleed = LocalQueueHorizontalMetrics.current.rowBleed
     Text(
         text = title,
         style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
         color = Color.White.copy(alpha = 0.60f),
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = modifier.padding(top = 8.dp, bottom = 4.dp),
+        modifier = modifier.padding(start = rowBleed, end = rowBleed, top = 8.dp, bottom = 4.dp),
     )
 }

@@ -78,7 +78,7 @@ internal fun NowPlayingPortraitStage(
     transportActions: NowPlayingTransportActions,
     lyricsActions: NowPlayingLyricsActions,
     stageActions: NowPlayingPortraitStageActions,
-    renderQueuePanel: @Composable (Modifier) -> Unit,
+    renderQueuePanel: @Composable (Modifier, Dp) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val motionConfig = LocalAmMotionConfig.current
@@ -256,8 +256,8 @@ internal fun NowPlayingPortraitStage(
                             renderQueuePanel(
                                 Modifier
                                     .fillMaxSize()
-                                    .padding(horizontal = NOW_PLAYING_HORIZONTAL_PADDING)
                                     .padding(bottom = consoleMetrics.reservedHeight),
+                                NOW_PLAYING_HORIZONTAL_PADDING,
                             )
                         },
                         lyricsContent = {
