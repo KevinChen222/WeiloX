@@ -8,27 +8,24 @@ import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 
 /**
  * Pure gate deciding whether `ArtistDetailScreen`'s local top-chrome `LiquidBackdrop` recording
- * should be suppressed while an `AlbumZoom` transition completely occludes the artist screen
- * (`SETTLED`, or an un-scrolled non-dissolving `CLOSING` flight), matching
- * `LibrarySubPageScaffold`'s occlusion policy.
+ * should be suppressed while an `AlbumZoom` transition completely occludes the artist screen.
+ *
+ * Strictly returns `true` only during `SETTLED` (full occlusion). Both `OPENING` and `CLOSING`
+ * return `false` so `topBarBackdropEnabled` and glass sampling stay active; performance and zero
+ * Layer 0 re-recording are handled by [shouldFreezeArtistTopChromeBackdrop] (`freezeRecording = true`),
+ * which reuses the frozen cached blur across the closing flight without dropping top-bar glass or
+ * popping back in at `IDLE`.
  */
 internal fun shouldSuppressArtistTopChromeBackdropForAlbumZoom(
     isActive: Boolean,
     phase: JellyZoomPhase,
-    hasActiveSourceScrolled: Boolean,
-    isOffscreenDissolving: Boolean,
-): Boolean = isActive && (
-    phase == JellyZoomPhase.SETTLED ||
-        (phase == JellyZoomPhase.CLOSING && !hasActiveSourceScrolled && !isOffscreenDissolving)
-    )
+): Boolean = isActive && phase == JellyZoomPhase.SETTLED
 
 internal fun shouldSuppressArtistTopChromeBackdropForAlbumZoom(
     controller: AlbumZoomController?,
 ): Boolean = controller != null && shouldSuppressArtistTopChromeBackdropForAlbumZoom(
     isActive = controller.isActive,
     phase = controller.phase,
-    hasActiveSourceScrolled = controller.hasActiveSourceScrolled(),
-    isOffscreenDissolving = controller.isOffscreenDissolving,
 )
 
 internal fun shouldEnableArtistTopChromeBackdrop(
@@ -55,9 +52,10 @@ internal fun shouldFreezeArtistTopChromeBackdrop(
  *   `LocalAmBrowseBackdropAllowed` is `false`) or a blocking overlay (biography dialog) is visible.
  * - Pauses sampling when [isTransitionPaused] is `true` (e.g., `AmTopProgressiveScrim` during
  *   horizontal nav/section slides).
- * - While `activeGlassBackdrop` is frozen during `OPENING` (`isRecordingFrozen == true`), keeping
- *   sampling enabled lets `HalfResLiquidBackdropNode` and `LiquidProgressiveBlur` blit their
- *   already-baked `Offscreen` layers at zero re-bake / 140ms churn cost without dropping glass.
+ * - While `activeGlassBackdrop` is frozen during `OPENING` or un-scrolled `CLOSING`
+ *   (`isRecordingFrozen == true`), keeping sampling enabled lets `HalfResLiquidBackdropNode` and
+ *   `LiquidProgressiveBlur` blit their already-baked `Offscreen` layers at zero re-bake / 140ms
+ *   churn cost without dropping glass.
  */
 internal fun shouldSampleArtistTopChromeGlass(
     topBarBackdropEnabled: Boolean,

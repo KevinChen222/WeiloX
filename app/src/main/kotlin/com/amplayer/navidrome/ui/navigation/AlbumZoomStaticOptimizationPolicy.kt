@@ -88,28 +88,25 @@ internal fun resolveLayerCStaticArtworkAlpha(
 }
 
 /**
- * Unified occlusion gate matching `LibrarySubPageScaffold` and `ArtistDetailScreen`: suppresses a
- * source browse screen's local top-bar `LiquidBackdrop` recording while an `AlbumZoom` session is
- * fully settled or in an un-scrolled non-dissolving `CLOSING` flight (preventing Commit Frame 0
- * re-enable churn while Layer 0 is blurred underneath).
+ * Unified occlusion gate aligning `ListenNowScreen`, `LibraryScreen`, `PlaylistDetailScreen`, and
+ * `ArtistDetailScreen`: suppresses a source browse screen's local top-bar `LiquidBackdrop`
+ * recording strictly while an `AlbumZoom` session is fully `SETTLED`.
+ *
+ * `OPENING` and `CLOSING` intentionally return `false` so top-chrome liquid glass never drops to
+ * flat translucency or pops at `IDLE`; un-scrolled flight cost is eliminated by
+ * [shouldFreezeSourceTopChromeBackdropForTransitions] (`freezeRecording = true`), which skips
+ * Layer 0 re-recording and reuses the frozen cached blur.
  */
 internal fun shouldSuppressSourceTopChromeBackdropForAlbumZoom(
     isActive: Boolean,
     phase: JellyZoomPhase,
-    hasActiveSourceScrolled: Boolean,
-    isOffscreenDissolving: Boolean,
-): Boolean = isActive && (
-    phase == JellyZoomPhase.SETTLED ||
-        (phase == JellyZoomPhase.CLOSING && !hasActiveSourceScrolled && !isOffscreenDissolving)
-    )
+): Boolean = isActive && phase == JellyZoomPhase.SETTLED
 
 internal fun shouldSuppressSourceTopChromeBackdropForAlbumZoom(
     controller: AlbumZoomController?,
 ): Boolean = controller != null && shouldSuppressSourceTopChromeBackdropForAlbumZoom(
     isActive = controller.isActive,
     phase = controller.phase,
-    hasActiveSourceScrolled = controller.hasActiveSourceScrolled(),
-    isOffscreenDissolving = controller.isOffscreenDissolving,
 )
 
 /**

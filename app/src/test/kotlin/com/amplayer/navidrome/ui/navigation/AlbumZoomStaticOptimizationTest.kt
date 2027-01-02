@@ -384,7 +384,17 @@ class AlbumZoomStaticOptimizationTest {
     }
 
     @Test
-    fun `2_3 source top-chrome occlusion and freeze policy align ListenNow, Library, and PlaylistDetail with LibrarySubPageScaffold`() {
+    fun `2_3 source top-chrome occlusion and freeze policy align ListenNow, Library, and PlaylistDetail with ArtistDetail`() {
+        // Pure gate: strictly SETTLED suppresses; CLOSING & all inactive states return false
+        for (phase in JellyZoomPhase.entries) {
+            assertFalse(shouldSuppressSourceTopChromeBackdropForAlbumZoom(isActive = false, phase = phase))
+            assertEquals(
+                phase == JellyZoomPhase.SETTLED,
+                shouldSuppressSourceTopChromeBackdropForAlbumZoom(isActive = true, phase = phase),
+            )
+        }
+        assertFalse(shouldSuppressSourceTopChromeBackdropForAlbumZoom(controller = null))
+
         val clock = ManualFrameClock()
         val (zoom, scope) = createController(clock)
         try {
@@ -410,14 +420,16 @@ class AlbumZoomStaticOptimizationTest {
             assertTrue(shouldSuppressSourceTopChromeBackdropForAlbumZoom(zoom))
             assertTrue(shouldFreezeSourceTopChromeBackdropForTransitions(false, zoom.shouldFreezeSourceTopChromeBackdrop(homeKey)))
 
-            // Un-scrolled CLOSING: stays suppressed & frozen (eliminates Commit Frame 0 re-enable churn)
+            // Un-scrolled CLOSING: NOT suppressed (keeps topBarBackdropEnabled=true & frozen glass sampling active), still FROZEN!
             zoom.dismissWithSpring()
             assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
-            assertTrue(shouldSuppressSourceTopChromeBackdropForAlbumZoom(zoom))
+            assertFalse(zoom.hasActiveSourceScrolled())
+            assertFalse(shouldSuppressSourceTopChromeBackdropForAlbumZoom(zoom))
             assertTrue(shouldFreezeSourceTopChromeBackdropForTransitions(false, zoom.shouldFreezeSourceTopChromeBackdrop(homeKey)))
 
-            // User scrolls source page mid-CLOSING: BOTH occlusion suppression AND freeze lift immediately!
+            // User scrolls source page mid-CLOSING: stays NOT suppressed, and freeze lifts immediately!
             zoom.updateLiveSourceBounds(anchor.sourceKey, Rect(60f, 660f, 480f, 1080f))
+            assertTrue(zoom.hasActiveSourceScrolled())
             assertFalse(shouldSuppressSourceTopChromeBackdropForAlbumZoom(zoom))
             assertFalse(shouldFreezeSourceTopChromeBackdropForTransitions(false, zoom.shouldFreezeSourceTopChromeBackdrop(homeKey)))
 

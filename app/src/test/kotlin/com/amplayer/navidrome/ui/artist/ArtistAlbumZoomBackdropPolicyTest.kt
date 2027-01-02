@@ -1,95 +1,164 @@
 package com.amplayer.navidrome.ui.artist
 
+import androidx.compose.runtime.MonotonicFrameClock
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.ui.artist.ios27.IOS27_HERO_OPAQUE_VEIL_THRESHOLD
 import com.amplayer.navidrome.ui.artist.ios27.computeIos27HeroBlurProgress
 import com.amplayer.navidrome.ui.artist.ios27.computeIos27HeroScrimProgress
 import com.amplayer.navidrome.ui.artist.ios27.computeIos27HeroVeilAlpha
 import com.amplayer.navidrome.ui.artist.ios27.shouldCacheHalfScrolledIos27HeroDuringAlbumZoom
 import com.amplayer.navidrome.ui.artist.ios27.shouldSkipIos27HeroBlur
+import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.suspendCancellableCoroutine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.coroutines.resume
 
 class ArtistAlbumZoomBackdropPolicyTest {
 
+    private class ManualFrameClock : MonotonicFrameClock {
+        private var currentNanos = 0L
+        private val pending = ArrayDeque<Pair<CancellableContinuation<Any?>, (Long) -> Any?>>()
+
+        override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R =
+            suspendCancellableCoroutine { cont ->
+                @Suppress("UNCHECKED_CAST")
+                val entry = (cont as CancellableContinuation<Any?>) to (onFrame as (Long) -> Any?)
+                pending.addLast(entry)
+                cont.invokeOnCancellation { pending.remove(entry) }
+            }
+
+        fun advanceFrames(count: Int, stepNanos: Long = 8_333_333L) {
+            repeat(count) {
+                currentNanos += stepNanos
+                val batch = ArrayList<Pair<CancellableContinuation<Any?>, (Long) -> Any?>>(pending.size)
+                while (pending.isNotEmpty()) batch.add(pending.removeFirst())
+                for ((cont, callback) in batch) {
+                    if (cont.isActive) cont.resume(callback(currentNanos))
+                }
+            }
+        }
+    }
+
     @Test
-    fun `shouldSuppressArtistTopChromeBackdropForAlbumZoom suppresses only SETTLED and quiet CLOSING`() {
+    fun `shouldSuppressArtistTopChromeBackdropForAlbumZoom suppresses strictly SETTLED and keeps CLOSING glass active`() {
         // Inactive zoom never suppresses
         for (phase in JellyZoomPhase.entries) {
             assertFalse(
                 shouldSuppressArtistTopChromeBackdropForAlbumZoom(
                     isActive = false,
                     phase = phase,
-                    hasActiveSourceScrolled = false,
-                    isOffscreenDissolving = false,
                 ),
             )
         }
-        // Active OPENING / DRAGGING / CANCELING never suppress (avoids Frame-0 recomposition & glass pop)
-        for (phase in listOf(JellyZoomPhase.OPENING, JellyZoomPhase.DRAGGING, JellyZoomPhase.CANCELING)) {
+        // Active non-SETTLED phases (including OPENING and CLOSING) never suppress so frozen glass stays visible
+        for (phase in JellyZoomPhase.entries.filter { it != JellyZoomPhase.SETTLED }) {
             assertFalse(
+                "Phase $phase must not suppress top-chrome backdrop",
                 shouldSuppressArtistTopChromeBackdropForAlbumZoom(
                     isActive = true,
                     phase = phase,
-                    hasActiveSourceScrolled = false,
-                    isOffscreenDissolving = false,
                 ),
             )
         }
-        // Active SETTLED suppresses regardless of scroll/dissolve flags
+        // Active SETTLED suppresses while artist screen is fully occluded
         assertTrue(
             shouldSuppressArtistTopChromeBackdropForAlbumZoom(
                 isActive = true,
                 phase = JellyZoomPhase.SETTLED,
-                hasActiveSourceScrolled = false,
-                isOffscreenDissolving = false,
-            ),
-        )
-        assertTrue(
-            shouldSuppressArtistTopChromeBackdropForAlbumZoom(
-                isActive = true,
-                phase = JellyZoomPhase.SETTLED,
-                hasActiveSourceScrolled = true,
-                isOffscreenDissolving = true,
-            ),
-        )
-        // Active CLOSING suppresses when un-scrolled and non-dissolving, restores on scroll or dissolve
-        assertTrue(
-            shouldSuppressArtistTopChromeBackdropForAlbumZoom(
-                isActive = true,
-                phase = JellyZoomPhase.CLOSING,
-                hasActiveSourceScrolled = false,
-                isOffscreenDissolving = false,
-            ),
-        )
-        assertFalse(
-            shouldSuppressArtistTopChromeBackdropForAlbumZoom(
-                isActive = true,
-                phase = JellyZoomPhase.CLOSING,
-                hasActiveSourceScrolled = true,
-                isOffscreenDissolving = false,
-            ),
-        )
-        assertFalse(
-            shouldSuppressArtistTopChromeBackdropForAlbumZoom(
-                isActive = true,
-                phase = JellyZoomPhase.CLOSING,
-                hasActiveSourceScrolled = false,
-                isOffscreenDissolving = true,
             ),
         )
         // Null controller helper returns false
         assertFalse(shouldSuppressArtistTopChromeBackdropForAlbumZoom(controller = null))
+    }
+
+    @Test
+    fun `artist top-chrome stays enabled and frozen during CLOSING regardless of scroll state`() {
+        val clock = ManualFrameClock()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined + clock)
+        try {
+            val controller = AlbumZoomController(scope = scope) { clock.withFrameNanos { } }.apply {
+                hostViewportSize = Size(1080f, 2400f)
+                hostOriginInRoot = Offset.Zero
+                screenCornerRadiusPx = 108f
+                heroVisibleTopBoundaryPx = 220f
+                bottomChromeExclusionPx = 280f
+                densityPxPerDp = 3f
+                isHostComposed = true
+            }
+            val artistKey = AlbumZoomTopChromeKey(stableId = "artist_detail")
+            val anchor = AlbumZoomAnchor(
+                sourceKey = "artist_album_1",
+                boundsInRoot = Rect(60f, 1100f, 480f, 1520f),
+                cornerRadiusDp = 12f,
+                topChromeKey = artistKey,
+            )
+            val album = Album(
+                id = "artist-album-1",
+                serverId = ServerId("srv-artist"),
+                title = "Artist Album",
+                displayArtist = "Artist",
+                coverArtId = "cov-1",
+            )
+
+            // OPENING: glass stays enabled + sampling enabled + frozen
+            controller.open(album, anchor)
+            val openingSuppressed = shouldSuppressArtistTopChromeBackdropForAlbumZoom(controller)
+            val openingEnabled = shouldEnableArtistTopChromeBackdrop(openingSuppressed, browseBackdropAllowed = true)
+            assertFalse(openingSuppressed)
+            assertTrue(openingEnabled)
+            assertTrue(shouldSampleArtistTopChromeGlass(openingEnabled, hasBlockingOverlay = false))
+            assertTrue(shouldFreezeArtistTopChromeBackdrop(false, false, controller.shouldFreezeSourceTopChromeBackdrop(artistKey)))
+
+            // SETTLED: suppressed while fully occluded
+            clock.advanceFrames(120)
+            assertEquals(JellyZoomPhase.SETTLED, controller.phase)
+            val settledSuppressed = shouldSuppressArtistTopChromeBackdropForAlbumZoom(controller)
+            val settledEnabled = shouldEnableArtistTopChromeBackdrop(settledSuppressed, browseBackdropAllowed = true)
+            assertTrue(settledSuppressed)
+            assertFalse(settledEnabled)
+            assertFalse(shouldSampleArtistTopChromeGlass(settledEnabled, hasBlockingOverlay = false))
+            assertTrue(shouldFreezeArtistTopChromeBackdrop(false, false, controller.shouldFreezeSourceTopChromeBackdrop(artistKey)))
+
+            // Un-scrolled CLOSING: NOT suppressed (keeps topBarBackdropEnabled=true & canSample=true), still frozen!
+            controller.dismissWithSpring()
+            assertEquals(JellyZoomPhase.CLOSING, controller.phase)
+            assertFalse(controller.hasActiveSourceScrolled())
+            val closingSuppressed = shouldSuppressArtistTopChromeBackdropForAlbumZoom(controller)
+            val closingEnabled = shouldEnableArtistTopChromeBackdrop(closingSuppressed, browseBackdropAllowed = true)
+            assertFalse(closingSuppressed)
+            assertTrue(closingEnabled)
+            assertTrue(shouldSampleArtistTopChromeGlass(closingEnabled, hasBlockingOverlay = false))
+            assertTrue(shouldFreezeArtistTopChromeBackdrop(false, false, controller.shouldFreezeSourceTopChromeBackdrop(artistKey)))
+
+            // Scrolled CLOSING: still NOT suppressed, and freeze lifts immediately for live scroll glass
+            controller.updateLiveSourceBounds(anchor.sourceKey, Rect(60f, 1180f, 480f, 1600f))
+            assertTrue(controller.hasActiveSourceScrolled())
+            val scrolledClosingSuppressed = shouldSuppressArtistTopChromeBackdropForAlbumZoom(controller)
+            val scrolledClosingEnabled = shouldEnableArtistTopChromeBackdrop(scrolledClosingSuppressed, browseBackdropAllowed = true)
+            assertFalse(scrolledClosingSuppressed)
+            assertTrue(scrolledClosingEnabled)
+            assertTrue(shouldSampleArtistTopChromeGlass(scrolledClosingEnabled, hasBlockingOverlay = false))
+            assertFalse(shouldFreezeArtistTopChromeBackdrop(false, false, controller.shouldFreezeSourceTopChromeBackdrop(artistKey)))
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test
@@ -151,7 +220,7 @@ class ArtistAlbumZoomBackdropPolicyTest {
 
     @Test
     fun `shouldSampleArtistTopChromeGlass honors topBarBackdropEnabled, overlay, and transition pause`() {
-        // Normal live or frozen-OPENING state allows sampling (frozen consumers blit cached layer)
+        // Normal live or frozen OPENING/CLOSING state allows sampling (frozen consumers blit cached layer)
         assertTrue(
             shouldSampleArtistTopChromeGlass(
                 topBarBackdropEnabled = true,
@@ -159,7 +228,7 @@ class ArtistAlbumZoomBackdropPolicyTest {
                 isTransitionPaused = false,
             ),
         )
-        // Suppressed during SETTLED / quiet CLOSING / browseBackdropAllowed=false
+        // Suppressed during SETTLED / browseBackdropAllowed=false
         assertFalse(
             shouldSampleArtistTopChromeGlass(
                 topBarBackdropEnabled = false,
