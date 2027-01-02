@@ -697,29 +697,16 @@ fun LibrarySongsScreen(
                         val rowInteraction = remember { MutableInteractionSource() }
                         val rowIndication = amTrackRowPressIndication(tint = colors.labelPrimary, alpha = 0.11f)
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("library_song_row_${song.id}")
-                                .padding(start = rowStartPadding, end = rowEndPadding),
+                            modifier = Modifier.fillMaxWidth().testTag("library_song_row_${song.id}").padding(start = rowStartPadding, end = rowEndPadding),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(AmShapes.ArtworkCard)
-                                    .clickable(
-                                        interactionSource = rowInteraction,
-                                        indication = rowIndication,
-                                        onClick = {
-                                            haptics.tick()
-                                            launchPlaybackWindow(
-                                                targetIndex = index,
-                                                targetSong = song,
-                                                shuffle = false,
-                                            )
-                                        },
-                                    )
+                                modifier = Modifier.weight(1f).clip(AmShapes.ArtworkCard)
+                                    .clickable(interactionSource = rowInteraction, indication = rowIndication) {
+                                        haptics.tick()
+                                        launchPlaybackWindow(targetIndex = index, targetSong = song, shuffle = false)
+                                    }
                                     .padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),

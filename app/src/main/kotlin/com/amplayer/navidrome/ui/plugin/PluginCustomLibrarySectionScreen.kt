@@ -539,20 +539,11 @@ internal fun LazyGridScope.pluginCustomLibrarySectionGridItems(
                             val rowInteraction = remember { MutableInteractionSource() }
                             val rowIndication = amTrackRowPressIndication()
                             Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(AmHardwareShapes.ListThumb)
-                                    .clickable(
-                                        interactionSource = rowInteraction,
-                                        indication = rowIndication,
-                                        onClick = {
-                                            if (section.itemType == PluginItemType.PODCAST_EPISODE || song.isPodcastEpisode) {
-                                                onPlayPodcastEpisode(song)
-                                            } else {
-                                                onPlaySongsAtIndex(tracks, index, false)
-                                            }
-                                        },
-                                    )
+                                modifier = Modifier.weight(1f).clip(AmHardwareShapes.ListThumb)
+                                    .clickable(interactionSource = rowInteraction, indication = rowIndication) {
+                                        if (section.itemType == PluginItemType.PODCAST_EPISODE || song.isPodcastEpisode) onPlayPodcastEpisode(song)
+                                        else onPlaySongsAtIndex(tracks, index, false)
+                                    }
                                     .padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
