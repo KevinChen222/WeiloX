@@ -11,10 +11,16 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.HomeShelfItem
 import com.amplayer.navidrome.ui.ListenNowLoader
 import java.io.File
+import java.security.MessageDigest
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -155,5 +161,184 @@ class RecentlyPlayedContainerStoreTest {
         }
         assertTrue(store.load(serverId).isEmpty())
         assertTrue(File(dir.path).isDirectory)
+    }
+
+    @Test
+    fun `enforces exact 11 12 and 13 item cap boundaries with truncation counterexample`() = runBlocking {
+        assertEquals(12, RecentlyPlayedContainerStore.MAX_RECENT_CONTAINERS)
+        assertEquals(RecentlyPlayedContainerStore.MAX_RECENT_CONTAINERS, ListenNowLoader.HOME_SECTION_PAGE_SIZE)
+
+        val dir = tempFolder.newFolder("rp-cap-boundaries")
+        val serverId = ServerId("plugin:test.cap")
+        val store = RecentlyPlayedContainerStore(rootDir = dir, ioDispatcher = Dispatchers.Unconfined)
+
+        fun albumItems(count: Int): List<HomeShelfItem> = (1..count).map { idx ->
+            HomeShelfItem.Album(
+                Album(id = "al-$idx", serverId = serverId, title = "Album $idx", displayArtist = "Artist $idx"),
+            )
+        }
+
+        // 11 items -> all 11 retained without truncation
+        store.save(serverId, albumItems(11))
+        val loaded11 = store.load(serverId)
+        assertEquals(11, loaded11.size)
+        assertEquals((1..11).map { "album:al-$it" }, loaded11.map { it.stableKey })
+
+        // 12 items -> exact cap boundary retained
+        store.save(serverId, albumItems(12))
+        val loaded12 = store.load(serverId)
+        assertEquals(12, loaded12.size)
+        assertEquals((1..12).map { "album:al-$it" }, loaded12.map { it.stableKey })
+
+        // 13 items -> counterexample verifying 13th entry is deterministically truncated on save
+        store.save(serverId, albumItems(13))
+        val loaded13 = store.load(serverId)
+        assertEquals(12, loaded13.size)
+        assertEquals((1..12).map { "album:al-$it" }, loaded13.map { it.stableKey })
+        assertFalse("13th item must be truncated past MAX_RECENT_CONTAINERS", loaded13.any { it.stableKey == "album:al-13" })
+
+        // Load-side truncation counterexample: raw JSON v1 file with 13 items must still cap at 12 on read
+        val rawEntries = (1..13).joinToString(",") { idx ->
+            """{"kind":"album","id":"raw-$idx","title":"Raw $idx"}"""
+        }
+        val rawFile = File(dir, expectedFileName(serverId))
+        rawFile.writeText("""{"version":1,"serverId":"${serverId.value}","items":[$rawEntries]}""", Charsets.UTF_8)
+        val loadedRaw13 = store.load(serverId)
+        assertEquals(12, loadedRaw13.size)
+        assertEquals((1..12).map { "album:raw-$it" }, loadedRaw13.map { it.stableKey })
+        assertFalse("13th raw JSON item must be truncated on load", loadedRaw13.any { it.stableKey == "album:raw-13" })
+    }
+
+    @Test
+    fun `dual source serverId isolation with identical entity IDs and mismatched envelope guard`() = runBlocking {
+        val dir = tempFolder.newFolder("rp-dual-source")
+        val store = RecentlyPlayedContainerStore(rootDir = dir, ioDispatcher = Dispatchers.Unconfined)
+        val sourceA = ServerId("plugin:test.a")
+        val sourceB = ServerId("plugin:test.b")
+
+        store.save(
+            sourceA,
+            listOf(
+                HomeShelfItem.Album(Album(id = "shared-1", serverId = sourceA, title = "Alpha Album", displayArtist = "Alpha")),
+                HomeShelfItem.Playlist(Playlist(id = "shared-pl", serverId = sourceA, name = "Alpha Mix")),
+                HomeShelfItem.Podcast(Podcast(id = "shared-pod", title = "Alpha Cast", serverId = sourceA), serverId = sourceA),
+            ),
+        )
+        store.save(
+            sourceB,
+            listOf(
+                HomeShelfItem.Album(Album(id = "shared-1", serverId = sourceB, title = "Beta Album", displayArtist = "Beta")),
+                HomeShelfItem.Playlist(Playlist(id = "shared-pl", serverId = sourceB, name = "Beta Mix")),
+                HomeShelfItem.Podcast(Podcast(id = "shared-pod", title = "Beta Cast", serverId = sourceB), serverId = sourceB),
+            ),
+        )
+
+        val loadedA = store.load(sourceA)
+        val loadedB = store.load(sourceB)
+        assertEquals(listOf("album:shared-1", "playlist:shared-pl", "podcast:shared-pod"), loadedA.map { it.stableKey })
+        assertEquals(listOf("album:shared-1", "playlist:shared-pl", "podcast:shared-pod"), loadedB.map { it.stableKey })
+        assertEquals("Alpha Album", (loadedA[0] as HomeShelfItem.Album).album.title)
+        assertEquals(sourceA, (loadedA[0] as HomeShelfItem.Album).album.serverId)
+        assertEquals("Beta Album", (loadedB[0] as HomeShelfItem.Album).album.title)
+        assertEquals(sourceB, (loadedB[0] as HomeShelfItem.Album).album.serverId)
+
+        // Clearing sourceA leaves sourceB completely intact.
+        store.clear(sourceA)
+        assertTrue(store.load(sourceA).isEmpty())
+        assertEquals("Beta Album", (store.load(sourceB)[0] as HomeShelfItem.Album).album.title)
+
+        // Envelope serverId mismatch must be rejected on load.
+        val fileA = File(dir, expectedFileName(sourceA))
+        fileA.writeText(
+            """{"version":1,"serverId":"${sourceB.value}","items":[{"kind":"album","id":"spoof","title":"Spoof"}]}""",
+            Charsets.UTF_8,
+        )
+        assertTrue("Mismatched envelope serverId must be ignored", store.load(sourceA).isEmpty())
+    }
+
+    @Test
+    fun `preserves JSON v1 on-disk schema compatibility for legacy reads and persisted writes`() = runBlocking {
+        val dir = tempFolder.newFolder("rp-json-v1")
+        val serverId = ServerId("plugin:test.v1")
+        val store = RecentlyPlayedContainerStore(rootDir = dir, ioDispatcher = Dispatchers.Unconfined)
+
+        // 1. Hand-crafted canonical JSON v1 envelope (including an unknown key for forward compatibility).
+        val legacyPayload = """
+            {
+              "version": 1,
+              "serverId": "${serverId.value}",
+              "items": [
+                {
+                  "kind": "album",
+                  "id": "al-v1",
+                  "title": "Legacy Album",
+                  "displayArtist": "Legacy Artist",
+                  "artists": [{"id": "ar-1", "name": "Legacy Artist"}],
+                  "year": 2024,
+                  "genres": ["Ambient"],
+                  "songCount": 9,
+                  "isStarred": true,
+                  "futureField": "ignored"
+                },
+                {
+                  "kind": "playlist",
+                  "id": "pl-v1",
+                  "title": "Legacy Mix",
+                  "owner": "curator",
+                  "isPublic": true,
+                  "songCount": 24,
+                  "subtitleOverride": "Curated"
+                },
+                {
+                  "kind": "podcast",
+                  "id": "pod-v1",
+                  "title": "Legacy Show",
+                  "host": "Host V1",
+                  "episodeCount": 18,
+                  "subscribed": true
+                }
+              ]
+            }
+        """.trimIndent()
+        val targetFile = File(dir, expectedFileName(serverId))
+        targetFile.writeText(legacyPayload, Charsets.UTF_8)
+
+        val decoded = store.load(serverId)
+        assertEquals(listOf("album:al-v1", "playlist:pl-v1", "podcast:pod-v1"), decoded.map { it.stableKey })
+        val decodedAlbum = decoded[0] as HomeShelfItem.Album
+        assertEquals("Legacy Album", decodedAlbum.album.title)
+        assertEquals(2024, decodedAlbum.album.year)
+        assertTrue(decodedAlbum.album.isStarred)
+        val decodedPlaylist = decoded[1] as HomeShelfItem.Playlist
+        assertEquals("Legacy Mix", decodedPlaylist.playlist.name)
+        assertEquals("Curated", decodedPlaylist.subtitleOverride)
+        val decodedPodcast = decoded[2] as HomeShelfItem.Podcast
+        assertEquals("Legacy Show", decodedPodcast.podcast.title)
+        assertEquals("Host V1", decodedPodcast.podcast.host)
+        assertTrue(decodedPodcast.podcast.subscribed)
+
+        // 2. Round-trip save must keep exact v1 JSON structure on disk.
+        store.save(serverId, decoded)
+        val persistedJson = Json.parseToJsonElement(targetFile.readText(Charsets.UTF_8)).jsonObject
+        assertEquals(serverId.value, persistedJson.getValue("serverId").jsonPrimitive.content)
+        val persistedItems = persistedJson.getValue("items").jsonArray
+        assertEquals(3, persistedItems.size)
+        assertEquals(
+            listOf("album", "playlist", "podcast"),
+            persistedItems.map { it.jsonObject.getValue("kind").jsonPrimitive.content },
+        )
+        assertEquals(
+            listOf("al-v1", "pl-v1", "pod-v1"),
+            persistedItems.map { it.jsonObject.getValue("id").jsonPrimitive.content },
+        )
+        // Reload after re-save matches decoded list identically.
+        assertEquals(decoded, store.load(serverId))
+    }
+
+    private fun expectedFileName(serverId: ServerId): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(serverId.value.toByteArray(Charsets.UTF_8))
+        val hex = digest.take(16).joinToString("") { "%02x".format(it) }
+        return "rp_$hex.json"
     }
 }

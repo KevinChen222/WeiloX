@@ -638,7 +638,7 @@ internal class ListenNowLoader(
     }
 
     companion object {
-        const val HOME_SECTION_PAGE_SIZE: Int = 12
+        const val HOME_SECTION_PAGE_SIZE: Int = com.amplayer.navidrome.data.RecentlyPlayedContainerStore.MAX_RECENT_CONTAINERS
         const val HOME_HERO_LIMIT: Int = 6
         const val HOME_RANDOM_SONGS_SIZE: Int = 20
         const val HOME_RANDOM_ARTISTS_SIZE: Int = 16

@@ -9,7 +9,6 @@ import com.amplayer.navidrome.core.model.PluginPayloadSanitizer
 import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.ui.HomeShelfItem
-import com.amplayer.navidrome.ui.ListenNowLoader
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.security.MessageDigest
@@ -70,7 +69,7 @@ class RecentlyPlayedContainerStore(
                         .asSequence()
                         .mapNotNull { it.toDomainOrNull(serverId) }
                         .filter { seen.add(it.stableKey) }
-                        .take(MAX_PERSISTED_ITEMS)
+                        .take(MAX_RECENT_CONTAINERS)
                         .toImmutableList()
                 }
             }
@@ -79,14 +78,14 @@ class RecentlyPlayedContainerStore(
     override suspend fun save(serverId: ServerId, items: List<HomeShelfItem>) {
         runSuspendCatching {
             withContext(ioDispatcher) {
-                val seen = HashSet<String>(minOf(items.size, MAX_PERSISTED_ITEMS))
+                val seen = HashSet<String>(minOf(items.size, MAX_RECENT_CONTAINERS))
                 val dtos = items
                     .asSequence()
                     .mapNotNull { item ->
                         if (!seen.add(item.stableKey)) return@mapNotNull null
                         item.toDtoOrNull()
                     }
-                    .take(MAX_PERSISTED_ITEMS)
+                    .take(MAX_RECENT_CONTAINERS)
                     .toList()
                 val fileName = fileNameFor(serverId)
                 synchronized(fileLocks.computeIfAbsent(fileName) { Any() }) {
@@ -138,8 +137,8 @@ class RecentlyPlayedContainerStore(
 
     companion object {
         const val STORAGE_DIR_NAME: String = "recently_played_containers"
+        const val MAX_RECENT_CONTAINERS: Int = 12
         private const val SCHEMA_VERSION: Int = 1
-        private const val MAX_PERSISTED_ITEMS: Int = ListenNowLoader.HOME_SECTION_PAGE_SIZE
         private const val MAX_PAYLOAD_CHARS: Int = 16_384
         private const val MAX_PAYLOAD_ARRAY_ELEMENTS: Int = 16
     }
